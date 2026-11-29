@@ -17,7 +17,8 @@ interface SearchResult {
 
 interface IndexedItem {
   item: Item;
-  words: Set<string>;
+  // References to the distinct postings this item contributes to.
+  words: Word[];
 }
 
 // One physical line is a common case. Keep repeated hits in ascending order.
@@ -310,7 +311,7 @@ export class SidebarSearchIndex {
       absent.delete(item.id);
       let entry = this.#entries.get(item.id);
       if (!entry) {
-        entry = { item, words: new Set() };
+        entry = { item, words: [] };
         this.#entries.set(item.id, entry);
         this.#addPostings(entry);
         orderChanged = true;
@@ -348,7 +349,6 @@ export class SidebarSearchIndex {
     const lines = plainMarkdown(entry.item.markdown).split(lineBreak);
     for (const [line, source] of lines.entries()) {
       for (const text of new Set(words(source))) {
-        entry.words.add(text);
         let word = this.#words.get(text);
         if (!word) {
           word = { text, points: Array.from(text), postings: new Map() };
@@ -357,24 +357,27 @@ export class SidebarSearchIndex {
         }
 
         const lines = word.postings.get(entry);
-        if (lines === undefined) word.postings.set(entry, line);
-        else if (typeof lines === 'number')
+        if (lines === undefined) {
+          entry.words.push(word);
+          word.postings.set(entry, line);
+        } else if (typeof lines === 'number') {
           word.postings.set(entry, [lines, line]);
-        else lines.push(line);
+        } else {
+          lines.push(line);
+        }
       }
     }
   }
 
   #removePostings(entry: IndexedItem): void {
-    for (const text of entry.words) {
-      const word = this.#words.get(text)!;
+    for (const word of entry.words) {
       word.postings.delete(entry);
       if (!word.postings.size) {
-        this.#words.delete(text);
+        this.#words.delete(word.text);
         this.#vocabulary = undefined;
       }
     }
-    entry.words.clear();
+    entry.words.length = 0;
   }
 
   #postingsFor(term: string): Postings {

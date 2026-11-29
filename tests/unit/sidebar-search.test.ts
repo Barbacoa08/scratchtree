@@ -199,3 +199,38 @@ it('matches the literal destination when Markdown displays an invalid link as te
     { item: note, lineIndex: 1 },
   ]);
 });
+
+it('updates repeated occurrences without removing another note’s shared posting', () => {
+  const repeated = item({
+    id: 'repeated',
+    markdown: 'Beacon beacon signal\nBeacon signal',
+  });
+  const other = item({ id: 'other', markdown: 'Beacon signal' });
+  const index = new SidebarSearchIndex();
+  const query = 'beac sig';
+
+  expect(index.search([repeated, other], query)).toEqual({
+    total: 2,
+    matches: [
+      { item: other, lineIndex: 0 },
+      { item: repeated, lineIndex: 0 },
+    ],
+  });
+
+  const edited = {
+    ...repeated,
+    markdown: 'Signal alone\nBeacon beacon signal\nBeacon signal',
+  };
+  expect(index.search([edited, other], query)).toEqual({
+    total: 2,
+    matches: [
+      { item: other, lineIndex: 0 },
+      { item: edited, lineIndex: 1 },
+    ],
+  });
+
+  expect(index.search([other], query)).toEqual({
+    total: 1,
+    matches: [{ item: other, lineIndex: 0 }],
+  });
+});
