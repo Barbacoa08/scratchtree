@@ -1,17 +1,30 @@
 <script lang="ts">
   import { onMount } from 'svelte';
-  import { renderMarkdownBlocks, externalUrl } from '../domain/markdown';
+  import {
+    renderMarkdownBlocks,
+    prepareMarkdownContext,
+    externalUrl,
+  } from '../domain/markdown';
   let {
     source,
     onopen,
     oncopycode,
+    lineRange,
+    prepared,
   }: {
     source: string;
+    lineRange?: [number, number];
+    prepared?: ReturnType<typeof prepareMarkdownContext>;
     onopen: (url: string) => void;
     oncopycode: (code: string) => void;
   } = $props();
   let host: HTMLDivElement;
-  const rendered = $derived(renderMarkdownBlocks(source));
+  const rendered = $derived(
+    lineRange
+      ? (prepared?.render(...lineRange) ??
+          prepareMarkdownContext(source).render(...lineRange))
+      : renderMarkdownBlocks(source),
+  );
   onMount(() => {
     function activate(event: MouseEvent) {
       const button = (event.target as Element).closest<HTMLButtonElement>(

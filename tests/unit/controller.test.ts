@@ -53,7 +53,7 @@ describe('ordered workspace', () => {
       repo.snapshot.items.filter((x) => x.kind === 'note')[0].markdown,
     ).toBe('beta');
     expect(c.state.query).toBe('alpha');
-    expect(c.visibleNotes).toHaveLength(0);
+    expect(c.state.searchResults?.matches).toHaveLength(0);
     c.dispose();
   });
   it('load failure offers retry, and disposal rejects late view changes', async () => {

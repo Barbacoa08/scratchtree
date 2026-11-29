@@ -128,7 +128,7 @@ import {
   itemLabel,
   createHierarchyPresentation,
 } from '../../src/lib/domain/hierarchy';
-import { filterNotes } from '../../src/lib/domain/search';
+import { ScopedNoteSearch } from '../../src/lib/domain/search';
 import { readFileSync } from 'node:fs';
 it('validates current graph, exact case references, metadata, duplicate positions, and draft keys strictly', () => {
   const valid = {
@@ -181,11 +181,14 @@ it('keeps global saved-source search separate from manual order and excludes inh
       (x) => x.id,
     ),
   ).toEqual([b, a]);
-  expect(filterNotes(items, 'shared').map((x) => x.id)).toEqual([a, b]);
+  const search = new ScopedNoteSearch();
+  expect(
+    search.search(items, 'live', 'shared').matches.map((x) => x.item.id),
+  ).toEqual([b, a]);
   items[0].deletedAt = 0;
   items[1].parentId = a;
-  expect(filterNotes(items, 'shared')).toEqual([]);
-  expect(filterNotes(items, 'shared', 'trash')).toHaveLength(2);
+  expect(search.search([...items], 'live', 'shared').total).toBe(0);
+  expect(search.search(items, 'trash', 'shared').total).toBe(2);
 });
 it('bounds current source previews and handles a deep 20000-item tree without recursive graph walks', () => {
   const items = Array.from({ length: 20000 }, (_, i) =>

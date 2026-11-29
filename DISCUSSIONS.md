@@ -22,6 +22,10 @@ M uses a staged destination dialog for moving selected siblings together within 
 
 Shift-click selects from the original anchor, and Command-click toggles membership. Shift+Up/Down grows the selection at its corresponding edge. X and Command+Backspace act on the selected group. One Undo reverses a recoverable group deletion. Editing, assigning color, and the card action buttons retain one primary target. C and Copy Markdown copy selected visible notes together in displayed order, preserving their source and adding one newline between notes. Current selection conventions draw on [Apple’s selection guidance](https://support.apple.com/guide/mac-help/select-items-mchlp1378/mac) and [WAI-ARIA guidance distinguishing focus and selection](https://www.w3.org/WAI/ARIA/apg/practices/keyboard-interface/#kbd_focus_vs_selection). Interactive note cards retain their content/button semantics rather than becoming listbox options.
 
+## Sidebar search
+
+Resolved. Use immediate results and a match-in-context preview for long notes. Mac and Arch experiments favored this over a fixed typing delay. The [editor guide](README.md) records the matching and navigation behavior.
+
 ## Tabs
 
 Root, Search, and the first eight visible direct-child trees have keyboard navigation hints. Command-1 opens Root, and Command-2–9 opens those trees in sidebar order. Tabs remain deferred; decide whether they improve navigation and what their state should be.

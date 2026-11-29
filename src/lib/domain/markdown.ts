@@ -1,4 +1,5 @@
 import MarkdownIt from 'markdown-it';
+import { parser as markdownParser } from '@lezer/markdown';
 import {
   javascriptLanguage,
   typescriptLanguage,
@@ -65,13 +66,21 @@ function highlightCode(source: string, info: string) {
     .join('');
 }
 type SourceLine = { text: string; ending: string };
-type CodeEnvironment = { code: string[]; lines: SourceLine[] };
+type CodeEnvironment = {
+  code: string[];
+  lines: SourceLine[];
+  excerpt?: boolean;
+};
 type CodeToken = {
   type: string;
   content: string;
   map: [number, number] | null;
 };
-function codeSource(token: CodeToken, lines: SourceLine[]): string {
+function codeSource(
+  token: CodeToken,
+  lines: SourceLine[],
+  envExcerpt = false,
+): string {
   if (!token.map) return token.content;
   const body = token.content.split('\n');
   if (body.at(-1) === '') body.pop();
@@ -84,7 +93,7 @@ function codeSource(token: CodeToken, lines: SourceLine[]): string {
       return exact + (raw?.ending ?? '');
     })
     .join('');
-  if (token.type === 'code_block' && body.length) {
+  if (token.type === 'code_block' && body.length && !envExcerpt) {
     const prefix = lines[start].text.slice(
       0,
       lines[start].text.length - body[0].length,
@@ -123,7 +132,7 @@ function codeBlock(
 ) {
   // This private parser is rendered only through renderMarkdownBlocks.
   const env = environment as CodeEnvironment;
-  const index = env.code.push(codeSource(token, env.lines)) - 1;
+  const index = env.code.push(codeSource(token, env.lines, env.excerpt)) - 1;
   return `<pre class="code-block"><button type="button" class="code-copy" aria-label="Copy code" title="Copy code" data-code-index="${index}">${copyIcon}</button><code>${highlightCode(token.content, info)}</code></pre>\n`;
 }
 parser.renderer.rules.fence = (tokens, index, _options, env) =>
@@ -162,4 +171,266 @@ export function renderMarkdownBlocks(source: string): {
 }
 export function renderMarkdown(source: string): string {
   return renderMarkdownBlocks(source).html;
+}
+
+/** Parse once and retain full Markdown structure for bounded projections. */
+export function prepareMarkdownContext(source: string) {
+  const lines = Array.from(source.matchAll(/([^\r\n]*)(\r\n|\r|\n|$)/g))
+    .filter((match) => match[0].length > 0)
+    .map((match) => ({ text: match[1], ending: match[2] }));
+  const parseEnv: CodeEnvironment = { code: [], lines };
+  const tokens = parser.parse(source, parseEnv);
+  let rows = 0;
+  let inTable = false;
+  for (const token of tokens) {
+    if (token.type === 'table_open') inTable = true;
+    if (inTable) {
+      if (token.type === 'tr_open') rows++;
+      if (token.type === 'table_close') inTable = false;
+      if (rows > 5) break;
+      continue;
+    }
+    if (token.type === 'inline' && token.children) {
+      let content = false;
+      for (const child of token.children) {
+        if (child.type === 'softbreak' || child.type === 'hardbreak') {
+          if (content) rows++;
+          content = false;
+        } else if (child.nesting === 0 && child.content.trim()) content = true;
+      }
+      if (content) rows++;
+    } else if (token.type === 'fence' || token.type === 'code_block') {
+      const content = token.content.replace(/\n$/, '');
+      if (content) rows += content.split('\n').length;
+    }
+    if (rows > 5) break;
+  }
+  return {
+    long: rows > 5,
+    render: (start: number, end: number) => {
+      const env: CodeEnvironment = { code: [], lines, excerpt: true };
+      const result: typeof tokens = [];
+      const included: boolean[] = [];
+      for (const original of tokens) {
+        let token = original;
+        if (token.nesting === -1) {
+          if (included.pop()) result.push(token);
+          continue;
+        }
+        const intersects =
+          included.at(-1) !== false &&
+          (!token.map || (token.map[0] < end && token.map[1] > start));
+        if (token.nesting === 1) {
+          included.push(intersects);
+          if (intersects) result.push(token);
+          continue;
+        }
+        if (!intersects) continue;
+        if (token.type === 'inline' && token.children && token.map) {
+          token = Object.assign(
+            Object.create(Object.getPrototypeOf(token)),
+            token,
+          );
+          let line = token.map![0];
+          const children: NonNullable<typeof token.children> = [];
+          const codeSpans: { from: number; content: string }[] = [];
+          type InlineSpan = { first: number; last: number; labelLast: number };
+          const links: InlineSpan[] = [];
+          const images: InlineSpan[] = [];
+          const lineStarts = [0];
+          for (let i = 0; i < token.content.length; i++)
+            if (token.content[i] === '\n') lineStarts.push(i + 1);
+          const sourceLine = (offset: number) => {
+            let low = 0,
+              high = lineStarts.length;
+            while (low + 1 < high) {
+              const middle = (low + high) >>> 1;
+              if (lineStarts[middle] <= offset) low = middle;
+              else high = middle;
+            }
+            return token.map![0] + low;
+          };
+          markdownParser.parse(token.content).iterate({
+            enter(node) {
+              if (
+                node.name === 'Link' ||
+                node.name === 'Image' ||
+                node.name === 'Autolink'
+              ) {
+                const kind = node.name === 'Image' ? 'image' : 'link_open';
+                const parsed = parser.parseInline(
+                  token.content.slice(node.from, node.to),
+                  parseEnv,
+                );
+                const rendered = parsed[0]?.children?.find(
+                  (child) => child.type === kind,
+                );
+                if (!rendered) return;
+                let labelEnd = node.from;
+                for (
+                  let marker = node.node.firstChild;
+                  marker;
+                  marker = marker.nextSibling
+                ) {
+                  if (
+                    marker.name === 'LinkMark' &&
+                    token.content.slice(marker.from, marker.to) === ']'
+                  ) {
+                    labelEnd = marker.from;
+                    break;
+                  }
+                }
+                const span = {
+                  first: sourceLine(node.from),
+                  last: sourceLine(node.to),
+                  labelLast: sourceLine(labelEnd),
+                };
+                (node.name === 'Image' ? images : links).push(span);
+                if (node.name === 'Image') return false;
+              }
+              if (node.name !== 'InlineCode') return;
+              const first = node.node.firstChild;
+              const last = node.node.lastChild;
+              if (first && last && first !== last)
+                codeSpans.push({
+                  from: node.from,
+                  content: token.content.slice(first.to, last.from),
+                });
+              return false;
+            },
+          });
+          let linkIndex = 0;
+          let imageIndex = 0;
+          const activeLinks: (InlineSpan | undefined)[] = [];
+          let codeIndex = 0;
+          const open: {
+            token: NonNullable<typeof token.children>[number];
+            emitted: boolean;
+          }[] = [];
+          for (const child of token.children!) {
+            if (child.nesting === 1) {
+              if (child.type === 'link_open') {
+                const span = links[linkIndex++];
+                activeLinks.push(span);
+                if (span) line = span.first;
+              }
+              open.push({ token: child, emitted: false });
+            } else if (child.nesting === -1) {
+              if (open.pop()?.emitted) children.push(child);
+              if (child.type === 'link_close') {
+                const span = activeLinks.pop();
+                if (span) line = span.last;
+              }
+            } else {
+              if (child.type === 'image') {
+                const span = images[imageIndex++];
+                if (span) {
+                  if (span.first < end && span.labelLast >= start) {
+                    for (const entry of open) {
+                      if (!entry.emitted) {
+                        children.push(entry.token);
+                        entry.emitted = true;
+                      }
+                    }
+                    const content = child.content
+                      .split('\n')
+                      .slice(
+                        Math.max(0, start - span.first),
+                        Math.max(0, end - span.first),
+                      )
+                      .join('\n');
+                    children.push(
+                      Object.assign(
+                        Object.create(Object.getPrototypeOf(child)),
+                        child,
+                        { content },
+                      ),
+                    );
+                  }
+                  line = span.last;
+                  continue;
+                }
+              }
+              if (child.type === 'code_inline') {
+                const span = codeSpans[codeIndex++];
+                if (span) {
+                  const first = sourceLine(span.from);
+                  const parts = span.content.split('\n');
+                  const from = Math.max(0, start - first);
+                  const to = Math.min(parts.length, end - first);
+                  if (from < to) {
+                    for (const entry of open) {
+                      if (!entry.emitted) {
+                        children.push(entry.token);
+                        entry.emitted = true;
+                      }
+                    }
+                    let content = parts.slice(from, to).join(' ');
+                    if (/^ .* $/.test(content) && /[^ ]/.test(content))
+                      content = content.slice(1, -1);
+                    children.push(
+                      Object.assign(
+                        Object.create(Object.getPrototypeOf(child)),
+                        child,
+                        { content },
+                      ),
+                    );
+                  }
+                  line = first + parts.length - 1;
+                  continue;
+                }
+              }
+              const visible = line >= start && line < end;
+              if (
+                visible &&
+                child.type !== 'softbreak' &&
+                child.type !== 'hardbreak'
+              ) {
+                for (const entry of open) {
+                  if (!entry.emitted) {
+                    children.push(entry.token);
+                    entry.emitted = true;
+                  }
+                }
+                children.push(child);
+              } else if (
+                visible &&
+                line + 1 < end &&
+                (child.type === 'softbreak' || child.type === 'hardbreak')
+              ) {
+                children.push(child);
+              }
+              if (child.type === 'softbreak' || child.type === 'hardbreak')
+                line++;
+            }
+          }
+          token.children = children;
+        } else if (
+          (token.type === 'fence' || token.type === 'code_block') &&
+          token.map
+        ) {
+          token = Object.assign(
+            Object.create(Object.getPrototypeOf(token)),
+            token,
+          );
+          const first = token.map![0] + (token.type === 'fence' ? 1 : 0);
+          const body = token.content.split('\n');
+          if (body.at(-1) === '') body.pop();
+          const from = Math.max(0, start - first);
+          const to = Math.max(from, Math.min(body.length, end - first));
+          if (to <= from) continue;
+          token.content = body.slice(from, to).join('\n') + '\n';
+          token.map = [
+            first + from - (token.type === 'fence' ? 1 : 0),
+            first + to,
+          ];
+        }
+        result.push(token);
+      }
+      return {
+        html: parser.renderer.render(result, parser.options, env),
+        code: env.code,
+      };
+    },
+  };
 }

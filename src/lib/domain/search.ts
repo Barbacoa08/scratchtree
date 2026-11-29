@@ -1,20 +1,22 @@
-import type { Item } from './notes';
 import { scopeIndex } from './hierarchy';
-export function filterNotes(
-  items: Item[],
-  query: string,
-  scope: 'live' | 'trash' = 'live',
-): Item[] {
-  const q = query.trim().toLowerCase();
-  const scopes = scopeIndex(items);
-  return items
-    .filter(
-      (x) =>
-        scopes.get(x.id) === scope &&
-        (!q || x.markdown.toLowerCase().includes(q)),
-    )
-    .sort(
-      (a, b) =>
-        a.createdAt - b.createdAt || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0),
-    );
+import type { Item, Location } from './notes';
+import { SidebarSearchIndex } from './sidebar-search';
+
+/** The controller supplies immutable repository snapshots. A move of a parent
+ * can change every descendant's scope without changing its own source. */
+export class ScopedNoteSearch {
+  private index = new SidebarSearchIndex();
+  private source?: readonly Item[];
+  private scope?: Location['scope'];
+  private eligible: Item[] = [];
+
+  search(items: readonly Item[], scope: Location['scope'], query: string) {
+    if (items !== this.source || this.scope !== scope) {
+      const scopes = scopeIndex(items);
+      this.eligible = items.filter((item) => scopes.get(item.id) === scope);
+      this.source = items;
+      this.scope = scope;
+    }
+    return this.index.search(this.eligible, query);
+  }
 }

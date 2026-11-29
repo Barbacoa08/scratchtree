@@ -138,7 +138,7 @@ for (const constrained of [false, true])
     await page.keyboard.press('e');
     await expect(
       page.getByRole('textbox', { name: 'Edit Markdown' }),
-    ).toHaveText('match note 1');
+    ).toHaveText('match note 2');
     expect(
       await page.evaluate(
         () => (window as any).__test.controller.state.ownerId,

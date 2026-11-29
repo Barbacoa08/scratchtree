@@ -1,0 +1,14 @@
+{
+  "$schema": "https://schema.tauri.app/config/2",
+  "productName": "Scratchtree Sidebar Timing",
+  "identifier": "tech.barbajoe.scratchtree.sidebarsearch.benchmark",
+  "build": {
+    "beforeBuildCommand": "pnpm exec vite build --mode sidebar-timing",
+    "frontendDist": "../.projects/sidebar-timing-dist"
+  },
+  "app": {
+    "security": {
+      "csp": "default-src 'self'; connect-src ipc: http://ipc.localhost http://127.0.0.1:4613; style-src 'self' 'unsafe-inline'; img-src 'self' data:; script-src 'self'; worker-src 'self'"
+    }
+  }
+}

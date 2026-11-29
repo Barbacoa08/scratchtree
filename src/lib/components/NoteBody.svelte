@@ -3,6 +3,7 @@
   import type { EditorState } from '@codemirror/state';
   import MarkdownEditor from './MarkdownEditor.svelte';
   import MarkdownView from './MarkdownView.svelte';
+  import { prepareMarkdownContext } from '../domain/markdown';
   import {
     countRenderedRows,
     firstPreviewLine,
@@ -27,11 +28,13 @@
     oncopycode,
     oncontext,
     expanded,
+    matchedLine,
     onexpand,
     onfirstline,
     onmarkerlayout,
   }: {
     expanded: boolean;
+    matchedLine?: number;
     onexpand: (expanded: boolean) => void;
     onfirstline: (center: number | undefined) => void;
     onmarkerlayout?: (multiline: boolean, bottom: number) => void;
@@ -57,6 +60,37 @@
   let rendered: HTMLDivElement | undefined = $state();
   let baselineMirror: HTMLDivElement | undefined = $state();
   let overflow = $state(false);
+  let showOriginal = $state(false);
+  let titleProbe = $state<HTMLDivElement>();
+  let firstLineWrapped = $state(false);
+  let prepared = $derived(
+    matchedLine === undefined ? undefined : prepareMarkdownContext(markdown),
+  );
+  let knownLong = $derived(prepared?.long ?? false);
+  let context = $derived(
+    !editing &&
+      (overflow || knownLong) &&
+      matchedLine !== undefined &&
+      (matchedLine > 0 || firstLineWrapped),
+  );
+  $effect(() => {
+    id;
+    matchedLine;
+    showOriginal = false;
+  });
+  $effect(() => {
+    const probe = titleProbe;
+    if (!probe) return;
+    function checkWrap() {
+      const line = firstPreviewLine(probe!);
+      firstLineWrapped =
+        probe!.getBoundingClientRect().height > line.height + 1;
+    }
+    const observer = new ResizeObserver(checkWrap);
+    observer.observe(probe);
+    checkWrap();
+    return () => observer.disconnect();
+  });
   let naturalHeight = $state(0);
   let cap = $state(384);
   let firstLineHeight = $state(20);
@@ -225,6 +259,10 @@
     };
   });
   export function toggleExpanded() {
+    if (context && !readOnly) {
+      showOriginal = !showOriginal;
+      return true;
+    }
     if (!overflow || readOnly) return false;
     onexpand(!expanded);
     return true;
@@ -240,8 +278,9 @@
 <div
   class="note-body"
   class:body-editing={editing}
+  class:match-body={context}
   class:expanded
-  class:preview-collapsed={!editing && overflow && !expanded}
+  class:preview-collapsed={!editing && overflow && !expanded && !context}
   inert={pending}
   style:--preview-line={`${firstLineHeight}px`}
   style:--preview-offset={`${firstLineOffset}px`}
@@ -278,12 +317,60 @@
       ongeometry={grow}
     />
   {:else}
-    <div class="note-rendered" bind:this={rendered}>
-      <MarkdownView source={markdown} {onopen} {oncopycode} />
-    </div>
+    {#if matchedLine === 0 && (overflow || knownLong)}
+      <div class="title-probe" bind:this={titleProbe} aria-hidden="true" inert>
+        <MarkdownView
+          source={markdown}
+          lineRange={[0, 1]}
+          {prepared}
+          {onopen}
+          {oncopycode}
+        />
+      </div>
+    {/if}
+    {#if !knownLong || !context}<div
+        class="note-rendered"
+        class:context-measure={context}
+        aria-hidden={context ? true : undefined}
+        inert={context}
+        bind:this={rendered}
+      >
+        <MarkdownView source={markdown} {onopen} {oncopycode} />
+      </div>{/if}
+    {#if context && matchedLine !== undefined}
+      <div class="match-title">
+        <MarkdownView
+          source={markdown}
+          lineRange={[0, 1]}
+          {prepared}
+          {onopen}
+          {oncopycode}
+        />
+      </div>
+      {#if matchedLine > 0}<div class="match-context">
+          <MarkdownView
+            source={markdown}
+            lineRange={[Math.max(1, matchedLine - 1), matchedLine + 2]}
+            {prepared}
+            {onopen}
+            {oncopycode}
+          />
+        </div>{/if}
+      <button
+        class="original-toggle"
+        aria-expanded={showOriginal}
+        onclick={(event) => {
+          event.stopPropagation();
+          showOriginal = !showOriginal;
+        }}>{showOriginal ? 'Hide original note' : 'Show original note'}</button
+      >
+      {#if showOriginal}<div class="original-note">
+          <MarkdownView source={markdown} {onopen} {oncopycode} />
+        </div>{/if}
+    {/if}
   {/if}
 </div>
-{#if overflow}
+{#if overflow && !context}
   <button
     class="note-expand"
     aria-label={expanded ? 'Collapse note' : 'Expand note'}
@@ -298,3 +385,53 @@
     ></span></button
   >
 {/if}
+
+<style>
+  .match-body {
+    max-height: none;
+    overflow: visible;
+  }
+  .title-probe {
+    position: absolute;
+    width: 100%;
+    visibility: hidden;
+    pointer-events: none;
+  }
+  .context-measure {
+    position: absolute;
+    visibility: hidden;
+    width: 100%;
+    pointer-events: none;
+  }
+  .match-context {
+    margin-top: 0.6rem;
+    padding-left: 0.625rem;
+    border-left: 2px solid var(--border, #888);
+  }
+  .original-toggle {
+    display: block;
+    padding: 0.4rem 0;
+    background: none;
+    border: 0;
+    color: inherit;
+    cursor: pointer;
+    text-align: left;
+  }
+  .original-toggle::before {
+    content: '';
+    display: inline-block;
+    margin-right: 0.45rem;
+    border: 0.25rem solid transparent;
+    border-left-color: currentColor;
+    transform: translateY(0.05rem);
+  }
+  .original-toggle[aria-expanded='true']::before {
+    transform: rotate(90deg) translateX(0.05rem);
+  }
+  .original-note {
+    border-top: 1px solid var(--border, #888);
+    padding-top: 0.6rem;
+    max-height: 48rem;
+    overflow: auto;
+  }
+</style>

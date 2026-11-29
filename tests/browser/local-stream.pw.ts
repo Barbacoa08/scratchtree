@@ -7,10 +7,12 @@ test('blank queries use the current tree without scanning global search', async 
     route.fulfill({
       contentType: 'application/javascript',
       body: `
-        import { filterNotes as original } from './search.ts?original';
-        export function filterNotes(items, query, scope) {
-          (window.__streamSearchQueries ??= []).push(query.trim());
-          return original(items, query, scope);
+        import { ScopedNoteSearch as Original } from './search.ts?original';
+        export class ScopedNoteSearch extends Original {
+          search(items, scope, query) {
+            (window.__streamSearchQueries ??= []).push(query.trim());
+            return super.search(items, scope, query);
+          }
         }
       `,
     }),
@@ -39,6 +41,8 @@ test('blank queries use the current tree without scanning global search', async 
     }
     await repo.deleteItem(ids[4]);
     await repo.reorderItem({ id: ids[3], group: child, toIndex: 0 });
+    for (const [i, item] of repo.snapshot.items.entries())
+      item.updatedAt = item.createdAt + i * 1000;
     await controller.start();
     await controller.openLocation(child);
     return ids;
@@ -51,10 +55,12 @@ test('blank queries use the current tree without scanning global search', async 
   const count = page.locator('.stream-header');
   const queries = () =>
     page.evaluate(() => (window as any).__streamSearchQueries ?? []);
-  const expectEntries = async (entries: string[]) => {
+  const expectEntries = async (entries: string[], searching = false) => {
     await expect(cards).toHaveCount(entries.length);
     await expect(count).toContainText(
-      `${entries.length} ${entries.length === 1 ? 'note' : 'notes'}`,
+      searching
+        ? `${entries.length} results found · ${entries.length} shown`
+        : `${entries.length} ${entries.length === 1 ? 'note' : 'notes'}`,
     );
     expect(
       await cards.evaluateAll((nodes) =>
@@ -67,7 +73,7 @@ test('blank queries use the current tree without scanning global search', async 
   expect(await queries()).toEqual([]);
 
   await search.fill('match');
-  await expectEntries([ids[1], ids[2], ids[3]]);
+  await expectEntries([ids[3], ids[2], ids[1]], true);
   expect(await queries()).toContain('match');
   await search.fill('   ');
   await expectEntries([ids[3], ids[1]]);
