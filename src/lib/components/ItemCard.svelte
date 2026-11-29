@@ -8,7 +8,7 @@
   import { itemLabel } from '../domain/hierarchy';
   import TreeIcon from './TreeIcon.svelte';
   import { markerColors } from '../workspace/colors';
-  import { timestampPresentation } from '../domain/timestamps';
+  import NoteTimestamp from './NoteTimestamp.svelte';
   import NoteBody from './NoteBody.svelte';
   import { copyIcon } from '../copy-icon';
   let {
@@ -198,8 +198,7 @@
   {#if saved?.done}<span class="sr-only">Done</span>{/if}
   <div class="note-meta">
     {#if saved}
-      {@const updated = timestampPresentation(saved.updatedAt)}
-      <time datetime={updated.datetime}>{updated.label}</time>
+      <NoteTimestamp timestamp={saved.updatedAt} />
       {#if primary && !editing}<div class="card-actions">
           {#if !editing}<button
               {disabled}
