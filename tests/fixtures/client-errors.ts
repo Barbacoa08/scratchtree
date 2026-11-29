@@ -22,7 +22,10 @@ export class ClientErrorRepository extends MemoryRepository {
   override async captureItem(...args: Parameters<Repository['captureItem']>) {
     const saved = await host().__clientErrorCapture(...args);
     if (new URL(location.href).searchParams.has('renderFault')) {
-      Date.prototype.toLocaleString = () => {
+      const formatToParts = Intl.DateTimeFormat.prototype.formatToParts;
+      // Details renders the selected note’s Created timestamp after capture.
+      Intl.DateTimeFormat.prototype.formatToParts = () => {
+        Intl.DateTimeFormat.prototype.formatToParts = formatToParts;
         throw new TypeError('PRIVATE_SYNTHETIC_NOTE_CONTENT');
       };
     }
