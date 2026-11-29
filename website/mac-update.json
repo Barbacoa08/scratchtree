@@ -1,10 +1,10 @@
 {
-  "version": "0.4.0",
-  "notes": "Sidebar Search shows matches in context. Details groups note information, sync confirmation, and recovery controls. Undo and Redo use compact sidebar buttons.",
+  "version": "0.4.1",
+  "notes": "Recovery options open on request and confirm successful exports. Sync details keeps routine editor activity in a stable disclosure. Sync avoids duplicate recovery from confirmed local changes.",
   "platforms": {
     "darwin-aarch64": {
-      "url": "https://github.com/Barbacoa08/scratchtree/releases/download/v0.4.0/Scratchtree-0.4.0-aarch64.app.tar.gz",
-      "signature": "dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIHRhdXJpIHNlY3JldCBrZXkKUlVUaW83ZFZDaDRveFBnRW1xdGpEc2VWYXU4dmw4ckhhM0ZkQTZWYjB1UlFEVVhwYVdlbTBPbVlZTFkzWVFKNDV0U05uMnczMkFwZHVIcmNVaWozZm85STV2bmtvY29UOVFjPQp0cnVzdGVkIGNvbW1lbnQ6IHRpbWVzdGFtcDoxNzk1OTYyMTgzCWZpbGU6U2NyYXRjaHRyZWUtMC40LjAtYWFyY2g2NC5hcHAudGFyLmd6CXZlcnNpb246MC40LjAKMUdkMjc5dm8vUTRCWDJzMWRLNW9rbUEwenNveXNkRkYvekNCOHMvckNpR3U0N2ZKcGxMRnFLVkM5aG1uYS85RlVKSXk5VlZabll3K2ZXaEpWTnBaRHc9PQo="
+      "url": "https://github.com/Barbacoa08/scratchtree/releases/download/v0.4.1/Scratchtree-0.4.1-aarch64.app.tar.gz",
+      "signature": "dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIHRhdXJpIHNlY3JldCBrZXkKUlVUaW83ZFZDaDRveE5QSFRmYnEvRVVzY1VLUVhnWVJIWUhQOTlhKzR6azFZbHNxeWpiQXorQnB2VVV5K0xaUWVPSzFDaittM3BFTXUrQk5BZzI4Mm83SHhKT3VPSG1ZUmdZPQp0cnVzdGVkIGNvbW1lbnQ6IHRpbWVzdGFtcDoxNzk1OTcyMTk2CWZpbGU6U2NyYXRjaHRyZWUtMC40LjEtYWFyY2g2NC5hcHAudGFyLmd6CXZlcnNpb246MC40LjEKeldHeFZ3b09HRHByRG1FSmVVREVRaS9FeUxCS2FxTWt6eUdwNzcxd2RKeGliM1ZQQlBWYkFVMjY3SHF5RVd3cmxPcFpIMXJhQlc1a0k2VlZSUGErQ2c9PQo="
     }
   }
 }
