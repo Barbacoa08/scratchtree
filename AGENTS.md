@@ -57,23 +57,14 @@ An acknowledged M move between locations shows one upper-right toast with the mo
 
 ## Working process
 
-- Read [README.md](README.md), this guide, current maintenance/test guidance when present, and the active task's local status. A fresh clone must remain usable without private scratch notes.
-- Start new source or maintained-guidance changes from freshly fetched, verified `origin/main` in an isolated task worktree unless Joe authorizes continuation or a different base. Preserve unrelated work.
-- Use `.projects/YYYY-MM-DD-short-task-name/` for research, designs, plans, checklists, reviews, logs, screenshots, and comparisons, following [.projects/README.md](.projects/README.md). This overrides default skill locations for committed planning and verification reports.
-- Maintain `status.md` with scope, state, decisions, open questions, related PR, and retention instructions. Distinguish accepted requirements, direct observations, and proposals.
-- Keep source, reusable synthetic tests, lockfiles, configuration, and concise current guidance in Git. Keep temporary execution history out of Git.
-- Preserve active follow-ups before retiring a worktree. Inspect ignored material, verify any necessary transfers, and delete only task-owned disposable material. Do not blanket-delete scratch directories or use `git clean -fdx`.
-- Summarize changed behavior, actual verification, and material limits in the PR. Merge, publication, signing, distribution, and new service/account operations remain separate actions requiring applicable authorization.
+Follow [CONTRIBUTING.md](CONTRIBUTING.md) for the isolated `origin/main` worktree, development checks, independent review, and integration. Keep task status and local evidence under [.projects/](.projects/README.md), including unresolved follow-ups and their destinations before retiring a worktree.
 
 ## Product and code quality
 
 - Prioritize accurate Markdown editing and predictable keyboard interaction. Define formatting, submission, navigation, selection, focus, and undo behavior explicitly.
 - Keep responsibilities clear between note/tree rules, editing, commands, persistence, and platform integrations. Centralize shared policy and avoid speculative infrastructure.
 - Preserve unsaved and saved work through errors, migrations, and updates. Use isolated test stores and verify recovery before real-data migration.
-- Use meaningful regression tests for behavior changes, including Markdown fidelity, keyboard focus, hierarchy, persistence, and recovery. Use proportionate content/link/ignore/diff checks for documentation-only changes.
-- Record the source/build identity, environment, results, omissions, and evidence limits. Screenshots establish appearance; browser tests, desktop tests, assistive-technology checks, and physical-device acceptance establish different things.
-- Agree on independent review scope before implementing an increment. Use separate fresh reviewers for required independent roles; primary self-review does not replace them. Save reports locally and resolve material findings before integration.
-- Use independent subagents for those reviews. Behavior changes require separate correctness/specification and maintainability/extensibility reviews, plus relevant visual, interaction, and accessibility review for UI changes. Documentation-only changes use one fresh independent review and proportionate checks. Follow [CONTRIBUTING.md](CONTRIBUTING.md) for review timing, final-source identity, and when a scoped follow-up is warranted; do not repeat completed review panels without cause.
+- Verify behavior with regression tests for Markdown fidelity, keyboard focus, hierarchy, persistence, and recovery where relevant. Follow the [verification](CONTRIBUTING.md#develop-and-verify) and [independent review](CONTRIBUTING.md#independent-review) requirements for the increment.
 - Use approved original-app observations as interaction and appearance references, without copying proprietary code/assets or private captures. Prefer simple locally authored CSS and vector icons. No desktop styling library is selected; adding one needs a concrete maintenance benefit and applicable authorization. The separate landing page uses `@barbajoe/css-lib`.
 
 ## Privacy and public source

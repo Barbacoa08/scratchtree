@@ -16,11 +16,11 @@ The desktop interface uses locally authored CSS; no desktop styling library is s
 
 ## Cross-parent movement
 
-M uses a staged destination dialog for moving selected siblings together within or between the live library and Trash. An acknowledged move between locations shows the note count and destination in a five-second corner toast with a Go to tree action. Details retains the last move. A live-to-Trash move is one action in the session Undo and Redo history. Move destination search uses MiniSearch in a web worker, ranks each note or tree by its own saved content, and keeps the dialog at 80% of window height. Dragging and Command-Up/Down rearrange siblings. Decide whether dragging should also move items between parents, and discuss cross-owner selection separately.
+Decide whether dragging should move items between parents and whether selection across different parents should be supported. See [the current editor commands](README.md#capture-and-edit) for sibling rearrangement and the Move dialog.
 
 ## Keyboard selection and batch actions
 
-Shift-click selects from the original anchor, and Command-click toggles membership. Shift+Up/Down grows the selection at its corresponding edge. X and Command+Backspace act on the selected group. One Undo reverses a recoverable group deletion. Editing, assigning color, and the card action buttons retain one primary target. C and Copy Markdown copy selected visible notes together in displayed order, preserving their source and adding one newline between notes. Current selection conventions draw on [Apple’s selection guidance](https://support.apple.com/guide/mac-help/select-items-mchlp1378/mac) and [WAI-ARIA guidance distinguishing focus and selection](https://www.w3.org/WAI/ARIA/apg/practices/keyboard-interface/#kbd_focus_vs_selection). Interactive note cards retain their content/button semantics rather than becoming listbox options.
+Current [selection and batch commands](README.md#capture-and-edit) draw on [Apple’s selection guidance](https://support.apple.com/guide/mac-help/select-items-mchlp1378/mac) and [WAI-ARIA guidance distinguishing focus and selection](https://www.w3.org/WAI/ARIA/apg/practices/keyboard-interface/#kbd_focus_vs_selection). Interactive note cards retain their content and button semantics.
 
 ## Sidebar search
 
@@ -48,21 +48,19 @@ The current picker offers nine fixed colors and Reset. Decide whether arbitrary 
 
 ## Accounts and synchronization
 
-**Accepted:** Dexie Cloud, one personal library across Macs, local-first access, and existing-account email/code sign-in. The initial private alpha has no public sign-up; a server-side allowed-email check precedes OTP, and Dexie enforces account access. Sign-out retains local notes and stops transport. Submitted notes, tree structure/order, colors, completion, and Trash sync; drafts, workspace Undo and Redo, editor history, preferences, and recovery stay on each Mac. Restore replaces the shared library, and older offline edits are recovered rather than automatically added back. Current-server synchronization is sufficient. Version history remains deferred. On first sign-in with existing notes on both sides, merge distinct notes after confirmation and keep the most recently saved version of a note present in both libraries.
+See the [current sync and backup guidance](README.md#accounts-and-synchronization) for the private existing-account alpha and its evidence limits, and the [alpha.5 transfer procedure](README.md#transfer-from-alpha5) for older notes.
 
-Current source replaces native SQLite with persistent Dexie behind Repository and uses current-only BackupV8. Previous release backups use a separate local conversion/transfer procedure, not an app migration ladder. The Apple Silicon prerelease includes private existing-account synchronization; the retained alpha.5 installer is local-only. Source implementation, managed/browser proofs, packaged native acceptance, actual-note transfer, and publication are separate gates.
-
-Still to discuss: public registration/invitations and multi-user access, account management beyond this private alpha, historical/versioned backup, and any future sharing. Mobile sync follows the same library once phone scope and platform acceptance are decided. The right pane uses concise current-library status with expanded confirmation/recovery details; connectivity alone does not imply success.
+Decide how public registration, invitations, multi-user access, and account management should work. Note version history, historical backups, and sharing remain open. Mobile sync follows the same library once phone scope and platform acceptance are decided.
 
 ## Native sign-in and status wording
 
 Keep the normal sign-in flow to email and code. Explain any necessary macOS authorization for the app's protected device sign-in key before the system prompt, and use recognizable app naming. Preserve existing keys and their access controls; changing a confusing label must not reset authentication material. When opening a saved Mac session, the startup screen names the Keychain item before access and keeps waiting for that attempt to settle. If opening succeeds, the editor opens automatically. After a failed open, Try again starts a fresh attempt, and the separate local notes option is visible below a divider with its effect on future launches explained. A separately identified native first-run build completed user-verified email/code sign-in and same-build reopening without Keychain prompts. That result does not establish trust across rebuilt ad-hoc updates or repair the earlier Preview key. The accepted friendly system-item name is **Scratchtree sign-in key**. Its native implementation remains under investigation: changing the displayed name must preserve the existing key, trusted applications, allowed operations, and other access settings. The in-app explanation describes that item-scoped purpose without implying access to the entire Keychain. Stable signing and any separate test identity remain separately authorized decisions.
 
-The **Status** section at the bottom of Details covers local saves and cloud synchronization. The sync line shows the current state, and **Sync details** opens the last confirmation when available. Recovered work and raw library recovery have independent sections. Routine sync stays inside Details when the pane is closed. Actionable errors and captured retries keep their compact recovery surface. The note count stands alone. The reserved note metadata shows Created with a spelled-out month, ordinal day, 24-hour time with seconds, and the viewer’s named time zone. The full-width Assign color button includes a square swatch and the saved color name.
+See [the current workspace and sync guidance](README.md) for Details, local saves, confirmation, and recovery.
 
 ## Arch Linux distribution
 
-Scratchtree 0.2.7 was the first GitHub prerelease with an experimental Arch Linux x86_64 pacman package. Each release includes that platform alongside the Apple Silicon DMG, and the landing page links to both installers. Its accepted scope is signed-out local use, with the native X11 smoke and download procedure documented in the [Arch Preview guide](docs/ARCH-PREVIEW.md). AUR, AppImage, and broader desktop acceptance remain open.
+Each release includes the experimental Arch Linux x86_64 package and the Apple Silicon DMG. The [Arch Preview guide](docs/ARCH-PREVIEW.md) covers signed-out local use, X11 smoke-test evidence, and installation. AUR, AppImage, and broader desktop acceptance, including Wayland, remain open.
 
 ## Mobile companions
 
@@ -70,13 +68,13 @@ Mac comes first. Future iOS and Android companions are intended primarily for vi
 
 ## Developer ID signing and notarization
 
-**Accepted.** Use local Developer ID signing with Keychain-held credentials, Apple notarization, and a stapled ticket for the direct-download Apple Silicon DMG. Each new package goes through the [release guide](docs/RELEASING.md). Version 0.2.8 is the first public Developer ID-signed and notarized Mac download. The maintainer verified clean installation and exercised the upgrade from the public ad-hoc 0.2.8 build in a signed-in smoke test. Track the transition in [issue #6](https://github.com/Barbacoa08/scratchtree/issues/6).
+**Accepted.** Use local Developer ID signing, Keychain-held credentials, Apple notarization, and a stapled ticket for the direct-download Apple Silicon DMG. Follow the [release guide](docs/RELEASING.md) for each new package. The [signed release transition](https://github.com/Barbacoa08/scratchtree/pull/58) records a clean install and a signed-in upgrade smoke test. The full isolated upgrade test remained pending.
 
 ## Desktop updates
 
 **Accepted.** On configured Mac builds, put **Check for Updates…** in the Scratchtree menu below **About Scratchtree**. Local-only users check manually. Automatic discovery at workspace load and the top of each hour requires an active paid subscription and sync enabled on that Mac. Before billing, a temporary account-bound grant can enable the same cadence on selected private alpha devices. Show **Update available** near the bottom of the left panel, above the account action, with the offered version and a full-width button. Installation requires an explicit choice and a successful save. The direct-download Mac app uses a signed updater archive and offers the DMG for manual installation and recovery. Arch Preview uses pacman or the manual package download. The browser editor's **Check for updates** action has its own [deployment workflow](docs/RELEASING.md#web-editor-deployment).
 
-Scratchtree 0.3.2 was the first Mac release with the updater. Its initial feed advertised 0.3.2 itself. The release guide describes how to verify each new offer before publication. [Release guide](docs/RELEASING.md#desktop-update-candidates)
+See the [release guide](docs/RELEASING.md#desktop-update-candidates) for verifying each new offer.
 
 ## Arch package signatures
 
