@@ -1,8 +1,15 @@
 import { cp, mkdir, readFile, rm, writeFile } from 'node:fs/promises';
-import { fileURLToPath } from 'node:url';
+import { resolve, sep } from 'node:path';
+import { fileURLToPath, pathToFileURL } from 'node:url';
+import { parseArgs } from 'node:util';
+import { cronitorClientKey } from './cronitor.js';
 
 const here = new URL('./', import.meta.url);
-const output = new URL('./dist/', here);
+const { values } = parseArgs({ options: { output: { type: 'string' } } });
+const output =
+  values.output === undefined
+    ? new URL('./dist/', here)
+    : pathToFileURL(resolve(values.output) + sep);
 const release = JSON.parse(
   await readFile(new URL('release.json', here), 'utf8'),
 );
@@ -57,12 +64,29 @@ if (
 let html = await readFile(new URL('index.html', here), 'utf8');
 for (const [key, value] of Object.entries(release))
   html = html.replaceAll(`{{${key}}}`, String(value));
+const analyticsKey =
+  process.env.CONTEXT === 'production'
+    ? cronitorClientKey(process.env.SCRATCHTREE_LANDING_CRONITOR_CLIENT_KEY)
+    : undefined;
+html = html.replace(
+  '{{analyticsScript}}',
+  analyticsKey
+    ? `<script id="landing-analytics" type="module" src="/analytics.js" data-client-key="${analyticsKey}"></script>`
+    : '',
+);
 if (html.includes('{{')) throw new Error('Unresolved landing-page content.');
-await rm(output, { recursive: true, force: true });
-await mkdir(new URL('assets/', output), { recursive: true });
+// Only the normal publish directory is replaceable. Alternate builds use a fresh path.
+if (values.output === undefined)
+  await rm(output, { recursive: true, force: true });
+await mkdir(output);
+await mkdir(new URL('assets/', output));
 await mkdir(new URL('releases/', output));
 await writeFile(new URL('releases/mac.json', output), macUpdateSource);
 await writeFile(new URL('index.html', output), html);
+if (analyticsKey) {
+  await cp(new URL('analytics.js', here), new URL('analytics.js', output));
+  await cp(new URL('cronitor.js', here), new URL('cronitor.js', output));
+}
 await cp(new URL('site.css', here), new URL('site.css', output));
 await cp(
   fileURLToPath(import.meta.resolve('@barbajoe/css-lib')),
