@@ -259,7 +259,7 @@ During planned rotation, announce the replacement fingerprint, verify that users
 
 ## Desktop update candidates
 
-Mac users on 0.3.1 or earlier install the current DMG to enable update checks. Scratchtree 0.3.2 introduced the Mac update channel, and its first feed advertised 0.3.2 itself. The updater checks once when a configured native workspace opens. The footer appears only for a newer offer, and the user chooses when to update.
+Mac users on 0.3.1 or earlier install the current DMG to enable update checks. Scratchtree 0.3.2 introduced the Mac update channel, and its first feed advertised 0.3.2 itself. Configured Mac builds with the new menu command can check from **Scratchtree → Check for Updates…**, just below **About Scratchtree**. Local-only use makes no automatic update request. Eligible synced devices check when the workspace loads and at the top of the hour, with one catch-up opportunity after a delay. The footer appears only for a newer offer, and the user chooses when to update.
 
 The screenshots use a browser fixture with synthetic notes and an example offer for version 0.2.9.
 
@@ -275,6 +275,11 @@ The screenshots use a browser fixture with synthetic notes and an example offer 
 - Bind the signature to the exact application version. For manual signing, use `pnpm exec tauri signer sign --app-version "$release_label" "$update_archive"` with the approved local signing inputs. Sign the final archive bytes. Verify the detached signature with the same public key embedded in the prior build and preserve the DMG and its checksum separately.
 - For a private A-to-B probe, build both versions with the exact disposable bundle identity `tech.barbajoe.scratchtree.updater-probe` and a separate test updater key. Set the build-time endpoint to `http://127.0.0.1:<port>/mac.json` on a non-default port, serving only the synthetic manifest and archives on loopback. Use the same version-bound signature format and the archive at `/v<version>/Scratchtree-<version>-aarch64.app.tar.gz` on that same origin. The probe refuses redirects. Use only disposable data and an isolated app installation.
 - Test version and signature mismatches, blocked saves, a network interruption, and a protected installation location. Verify relaunch and note, draft, and Undo persistence in the probe. Verify Developer ID, Gatekeeper, Keychain continuity, and retained sign-in and sync separately for the notarized release build in an isolated macOS profile. Keep recovery installers and review backup compatibility before suggesting a downgrade.
+- For menu acceptance, verify the exact native placement, local-only startup with zero feed requests, and manual current, available, and failure results. Check eligible startup and hour boundaries, delay or wake with a single overdue request, sign-out, and review/install overlap. Browser fixtures cover deterministic clocks and eligibility transitions. Native security and signed-in continuity have separate evidence.
+
+#### Private alpha automatic checks
+
+Before billing, the configured Mac app uses an optional `updater-alpha-grant.json` in its Tauri app config directory. For the Mac release identity, the path is `~/Library/Application Support/tech.barbajoe.scratchtree/updater-alpha-grant.json`. It contains exactly `version` (number `1`) and `account` (the 64 lowercase hexadecimal characters returned by `libraryIdForUser` for the exact Dexie user ID). That derivation is the lowercase SHA-256 of the UTF-8 encoding of `JSON.stringify(['scratchtree-library', userId])`. Use the already approved operator's account binding. Keep the real value in the authorized device’s config and out of tracked files, fixtures, and release artifacts. Restart Scratchtree after provisioning the grant. The app rechecks it before each automatic request and before accepting its result. Remove the file to revoke automatic checks. The first billing-enabled release removes grant support and uses the active paid entitlement already consumed by sync.
 
 ### Arch Preview handoff
 

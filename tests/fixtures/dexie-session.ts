@@ -620,11 +620,23 @@ export async function run(which: string) {
       return 'ok';
     }
     if (which === 'transport-retry') {
+      const accounts: (string | null)[] = [];
+      const stop = s.observeEnabledSyncAccount((account) =>
+        accounts.push(account),
+      );
+      assert(
+        accounts.length === 1 && accounts[0] === null,
+        'local session is ineligible',
+      );
       failAuto = true;
       await sign();
       assert(
         state.phase === 'syncing' && state.error,
         'failed reopen is retryable',
+      );
+      assert(
+        accounts.length === 1,
+        'authentication without sync is ineligible',
       );
       failAuto = false;
       let failSafety = false;
@@ -635,6 +647,17 @@ export async function run(which: string) {
           (await load()).items[0]?.markdown === 'local',
         'retry completes existing adoption',
       );
+      assert(
+        accounts.at(-1) === libraryId,
+        'the enabled account owns eligibility',
+      );
+      const signOut = s.auth.signOut();
+      assert(
+        accounts.at(-1) === null,
+        'sign-out synchronously revokes eligibility',
+      );
+      await signOut;
+      stop();
       return 'ok';
     }
     await sign();

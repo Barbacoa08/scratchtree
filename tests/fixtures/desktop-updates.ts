@@ -9,9 +9,26 @@ export function fixtureDesktopUpdates(
     installed: [] as string[],
     copied: [] as string[],
     draftsAtInstall: [] as string[],
+    checks: 0,
+    published: [] as (string | null)[],
+    publications: 0,
   };
+  let requestCheck: (() => void) | undefined;
+  let setEligible: ((eligible: boolean) => void) | undefined;
+  let settleCheck: (() => void) | undefined;
+  let settleLoad: (() => void) | undefined;
+  let settlePublication: (() => void) | undefined;
   let settleInstall: ((error?: unknown) => void) | undefined;
   const test = Object.assign(evidence, {
+    holdCheck: platform === 'mac-held' || platform === 'mac-loading',
+    grant: true,
+    holdPublication: false,
+    failCheck: false,
+    manualCheck: () => requestCheck?.(),
+    setEligible: (eligible: boolean) => setEligible?.(eligible),
+    finishCheck: () => settleCheck?.(),
+    finishLoad: () => settleLoad?.(),
+    finishPublication: () => settlePublication?.(),
     holdInstall: false,
     failCopy: false,
     finishInstall(outcome: boolean | 'manual-recovery' | 'bundle-changed') {
@@ -30,11 +47,55 @@ export function fixtureDesktopUpdates(
       );
     },
   });
+  if (platform === 'mac-loading') {
+    repository.delayLoad = new Promise((resolve) => {
+      settleLoad = resolve;
+    });
+  }
   Object.assign(window, { __desktopUpdateTest: test });
   return {
+    checkOnMount: platform === 'arch',
+    canCheckAutomatically: async () => test.grant,
+    onManualCheck(listener: () => void) {
+      requestCheck = listener;
+      return Promise.resolve(() => {
+        requestCheck = undefined;
+      });
+    },
+    subscribeAutomatic(listener: (eligible: boolean) => void) {
+      setEligible = listener;
+      listener(platform === 'mac' || platform === 'mac-held');
+      return () => {
+        setEligible = undefined;
+      };
+    },
     async check() {
-      if (platform !== 'mac' && platform !== 'arch') return null;
-      return { version: '0.2.9', platform, notes: 'Synthetic release notes.' };
+      evidence.checks++;
+      if (test.holdCheck)
+        await new Promise<void>((resolve) => {
+          settleCheck = resolve;
+        });
+      if (test.failCheck) throw new Error('Synthetic network failure');
+      const offer =
+        !platform || ['none', 'mac-current'].includes(platform)
+          ? null
+          : {
+              version: '0.2.9',
+              platform:
+                platform === 'arch' ? ('arch' as const) : ('mac' as const),
+              notes: 'Synthetic release notes.',
+            };
+      return {
+        offer,
+        async publish() {
+          evidence.publications++;
+          if (test.holdPublication)
+            await new Promise<void>((resolve) => {
+              settlePublication = resolve;
+            });
+          evidence.published.push(offer?.version ?? null);
+        },
+      };
     },
     async install(version) {
       evidence.installed.push(version);
