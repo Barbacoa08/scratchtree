@@ -11,6 +11,7 @@ type Group = { location: Location; ids: string[] };
 type PlacedNote = { id: string; placement: Placement };
 
 export interface HistoryEdit {
+  promotedDestination?: string;
   ids: string[];
   groups: Record<Side, Group[]>;
   placements: Record<Side, PlacedNote[]>;
@@ -89,6 +90,7 @@ export function captureHistoryEdit(
   before: readonly StructuralItem[],
   after: readonly StructuralItem[],
   ids: readonly string[],
+  destination?: string | null,
 ): HistoryEdit | null {
   const old = indexStructure(before);
   const next = indexStructure(after);
@@ -143,6 +145,11 @@ export function captureHistoryEdit(
   )
     return null;
   return {
+    ...(destination &&
+      old.index.get(destination)?.kind === 'note' &&
+      next.index.get(destination)?.kind === 'tree' && {
+        promotedDestination: destination,
+      }),
     ids: [...ids],
     groups,
     placements: { before: placements(old), after: placements(next) },
@@ -166,6 +173,12 @@ export function historyMatches(
 ) {
   const scopes = scopeIndex(s.items);
   const structure = indexStructure(s.items);
+  if (
+    edit.promotedDestination &&
+    structure.index.get(edit.promotedDestination)?.kind !==
+      (side === 'before' ? 'note' : 'tree')
+  )
+    return false;
   for (const { location, ids } of edit.groups[side]) {
     if (
       location.itemId !== null &&
@@ -237,6 +250,8 @@ export function applyCapturedHistory(
     for (const [position, id] of ids.entries())
       index.get(id)!.position = position;
   }
+  if (edit.promotedDestination && to === 'before')
+    index.get(edit.promotedDestination)!.kind = 'note';
   for (const [i, item] of targets.entries()) {
     if (
       item.position !== oldPositions[i] ||

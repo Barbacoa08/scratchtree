@@ -1,0 +1,14 @@
+{
+  "$schema": "https://schema.tauri.app/config/2",
+  "productName": "Scratchtree Move Timing",
+  "identifier": "tech.barbajoe.scratchtree.movesearch.timing",
+  "build": {
+    "beforeBuildCommand": "pnpm exec vite build --mode move-timing",
+    "frontendDist": "../.projects/move-timing-dist"
+  },
+  "app": {
+    "security": {
+      "csp": "default-src 'self'; connect-src ipc: http://ipc.localhost http://127.0.0.1:4613; style-src 'self' 'unsafe-inline'; img-src 'self' data:; script-src 'self'"
+    }
+  }
+}

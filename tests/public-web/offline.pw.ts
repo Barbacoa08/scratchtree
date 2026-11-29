@@ -33,6 +33,7 @@ test('the published editor reopens offline after a browser restart', async ({
       page.getByText('Ready to reopen offline', { exact: true }),
     ).toBeVisible({ timeout: 15000 });
     await save(page, 'Offline **note**');
+    await save(page, 'Travel plans');
     await expect(
       page
         .getByRole('region', { name: 'Note stream' })
@@ -61,6 +62,14 @@ test('the published editor reopens offline after a browser restart', async ({
     await expect(
       page.getByRole('textbox', { name: 'New note Markdown' }),
     ).toHaveText('Offline draft');
+    await page.getByText('Offline note', { exact: true }).click();
+    await page.keyboard.press('m');
+    const move = page.getByRole('dialog', { name: 'Move notes' });
+    await move.getByRole('searchbox').fill('Trvel');
+    await expect(
+      move.getByRole('option', { name: 'Travel plans, Root' }),
+    ).toBeVisible();
+    await move.getByRole('button', { name: 'Cancel' }).click();
     await page.getByRole('button', { name: 'Export backup' }).click();
     await expect(
       page.getByRole('link', { name: 'Download backup' }),

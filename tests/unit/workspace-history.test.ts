@@ -234,3 +234,41 @@ it('records an exact repeated move acknowledgment only once', async () => {
   expect(await c.redo()).toBe(true);
   expect(order(destination)).toEqual([id(3), id(6)]);
 });
+
+it('reverses only the promotion owned by a move, preserving newer destination source and timestamps', async () => {
+  const { repo, controller: c, order } = await start();
+  const parent = { scope: 'live', itemId: id(4) } as const;
+  const original = repo.snapshot.items.find((item) => item.id === id(4))!;
+  const updatedAt = original.updatedAt;
+  expect(await c.moveItems(c.captureMove([id(1), id(3)], parent, 0))).toBe(
+    true,
+  );
+  const owner = () => repo.snapshot.items.find((item) => item.id === id(4))!;
+  expect(owner().kind).toBe('tree');
+  expect(owner().updatedAt).toBe(updatedAt);
+  await repo.saveItemSource(id(4), 'Edited owner', { key: id(4), revision: 1 });
+  const editedAt = owner().updatedAt;
+  expect(await c.undoRemove()).toBe(true);
+  expect(owner()).toMatchObject({
+    kind: 'note',
+    markdown: 'Edited owner',
+    updatedAt: editedAt,
+  });
+  expect(await c.redo()).toBe(true);
+  expect(owner()).toMatchObject({
+    kind: 'tree',
+    markdown: 'Edited owner',
+    updatedAt: editedAt,
+  });
+  expect(order(parent)).toEqual([id(1), id(3)]);
+  await c.openLocation(parent);
+  expect(await c.undoRemove()).toBe(true);
+  expect(owner().kind).toBe('tree');
+  expect(c.state.location).toEqual(parent);
+  await c.openLocation(root);
+  expect(owner().kind).toBe('note');
+  expect(await c.redo()).toBe(true);
+  expect(order(parent)).toEqual([id(1), id(3)]);
+  expect(await c.undoRemove()).toBe(true);
+  expect(owner().kind).toBe('note');
+});

@@ -424,7 +424,7 @@ function deletionDates(s: WorkspaceSnapshot): Map<string, number | null> {
 }
 function applyMove(s: WorkspaceSnapshot, r: MoveItems) {
   location(s, r.from);
-  location(s, r.to);
+  location(s, r.to, true);
   if (!r.ids.length) throw stale();
   const selected = uniqueIds(r.ids);
   for (const ids of [r.beforeFrom, r.beforeTo, r.afterFrom, r.afterTo])
@@ -468,6 +468,7 @@ function applyMove(s: WorkspaceSnapshot, r: MoveItems) {
     detachGroupDeletedDescendants(s, r.ids);
     s.undoDeleteIds = s.undoDeleteIds.filter((id) => !selected.has(id));
   }
+  if (r.to.itemId !== null) index.get(r.to.itemId)!.kind = 'tree';
   const dates = deletionDates(s);
   const destinationDate =
     r.to.itemId === null ? null : (dates.get(r.to.itemId) ?? null);

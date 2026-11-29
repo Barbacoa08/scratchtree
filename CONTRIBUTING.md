@@ -26,6 +26,8 @@ Use synthetic notes and isolated test profiles for development and testing. Keep
 
 Use the [synthetic library backups](tests/fixtures/library-backups/README.md) to seed disposable profiles for performance comparisons. The catalog covers four library sizes and separate Markdown-length and sibling-width cases.
 
+Use the [Move search timing tests](tests/performance/README.md) to measure the first open, searches, and subsequent opens in the optimized WebKit and Mac app builds. The harness records p50 and p95 against repeatable synthetic workloads.
+
 ## Native authentication and Keychain evidence
 
 For macOS WebCrypto tests, record the exact application path, bundle identifier, and designated code-signing requirement. Database names and webview data directories do not isolate the application's Keychain master key. Release builds use `tech.barbajoe.scratchtree`, and ordinary Preview builds use `tech.barbajoe.scratchtree.preview`. Disposable probes must not reuse either identity; obtain authorization for a separate test identity first. Do not repair a test by deleting keys or weakening their access controls.
