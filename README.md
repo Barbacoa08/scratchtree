@@ -164,7 +164,7 @@ Capture saving is explicit. A submitted note appears with a dashed outline in it
 
 Completion waits for the latest source flush, then persists an explicit desired boolean. Repeating the same desired state is a no-op, including its timestamp. A failed source flush or completion write retains the source and completion intent; Editor status offers Retry completion for that exact item and state, without submitting capture.
 
-Use **Undo** and **Redo** in the sidebar to walk through the last 10 successful moves, reorders, and recoverable deletes in order. A group action is one step. The history starts empty after a relaunch or library replacement and stays on the device where you made the changes. A new recorded action clears Redo. Outside text editing, use Command+Z and Shift+Command+Z (Ctrl on Linux). The editor and Search keep their text histories. Undo and Redo preserve newer Markdown and stop if changed placement or sibling order makes reversal unsafe.
+Use the **Undo** and **Redo** arrows in the sidebar to walk through the last 10 successful moves, reorders, and recoverable deletes in order. A group action is one step. The history starts empty after a relaunch or library replacement and stays on the device where you made the changes. A new recorded action clears Redo. Outside text editing, use Command+Z and Shift+Command+Z (Ctrl on Linux). The editor and Search keep their text histories. Undo and Redo preserve newer Markdown and stop if changed placement or sibling order makes reversal unsafe.
 
 [After moving two notes out of a tree](docs/media/workspace-history-moved.png) · [After Undo returns them to their original positions](docs/media/workspace-history-undone.png)
 

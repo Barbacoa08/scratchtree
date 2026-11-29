@@ -1654,18 +1654,16 @@ main:has(.workspace) .sidebar {
 
 .workspace-history-actions {
   display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
+  grid-template-columns: repeat(2, 2rem);
   gap: 0.25rem;
+  /* Match the other action rows' 26px padding, 1px border, and icon center. */
+  padding-inline-start: calc(27px + (1.125rem - 2rem) / 2);
 }
 .sidebar .backup-actions .workspace-history-actions button {
   justify-content: center;
   min-width: 0;
   padding-inline: 0.25rem;
-  border-color: var(--border);
   border-radius: 4px;
-}
-.sidebar .backup-actions .workspace-history-actions button:hover:enabled {
-  background: var(--control-hover);
 }
 
 .tree-navigation .root-separator {

@@ -2500,23 +2500,25 @@
           >
             <button
               type="button"
+              aria-label="Undo"
               bind:this={undoButton}
               onclick={() => void changeWorkspaceHistory('undo', true)}
               disabled={!undoAvailable || undoPending || operationBlocked}
               data-unavailable={!undoAvailable || undoPending ? '' : undefined}
               title={undoAvailable
                 ? `Undo ${(keyboardOrder ? 'Reorder' : viewState.undoAction)?.toLowerCase()} (${commandLabel}+Z)`
-                : 'Nothing to undo'}><Icon name="undo" /> Undo</button
+                : 'Nothing to undo'}><Icon name="undo" /></button
             >
             <button
               type="button"
+              aria-label="Redo"
               bind:this={redoButton}
               onclick={() => void changeWorkspaceHistory('redo', true)}
               disabled={!redoAvailable || undoPending || operationBlocked}
               data-unavailable={!redoAvailable || undoPending ? '' : undefined}
               title={redoAvailable
                 ? `Redo ${viewState.redoAction?.toLowerCase()} (${commandLabel}+Shift+Z)`
-                : 'Nothing to redo'}><Icon name="redo" /> Redo</button
+                : 'Nothing to redo'}><Icon name="redo" /></button
             >
           </div>
         </div>

@@ -129,6 +129,13 @@ for (const scale of [100, 150])
       Math.max(...columns.map((x) => x.icon)) -
         Math.min(...columns.map((x) => x.icon)),
     ).toBeLessThanOrEqual(0.1);
+    const undoIcon = (await page
+      .getByRole('button', { name: 'Undo', exact: true })
+      .locator('svg')
+      .boundingBox())!;
+    expect(
+      Math.abs(undoIcon.x + undoIcon.width / 2 - columns[0].icon),
+    ).toBeLessThanOrEqual(0.1);
     expect(
       Math.max(...columns.map((x) => x.label)) -
         Math.min(...columns.map((x) => x.label)),
@@ -241,20 +248,51 @@ test('inline Undo and Redo share one history with the workspace shortcuts', asyn
   const history = page.getByRole('group', { name: 'Workspace history' });
   const undo = history.getByRole('button', { name: 'Undo', exact: true });
   const redo = history.getByRole('button', { name: 'Redo', exact: true });
+  for (const button of [undo, redo]) {
+    await expect(button).toHaveText('');
+    await expect(button).toHaveCSS('border-top-color', 'rgba(0, 0, 0, 0)');
+    const target = (await button.boundingBox())!;
+    expect(target.width).toBeGreaterThanOrEqual(24);
+    expect(target.width).toBeLessThan(48);
+    expect(target.height).toBeGreaterThanOrEqual(24);
+  }
   await expect(undo).toBeDisabled();
   await expect(redo).toBeDisabled();
   await card(page, ids[0]).click();
   await page.keyboard.press('Meta+Backspace');
   await expect(undo).toBeEnabled();
+  await expect(undo).toHaveAttribute('title', /Undo delete .*Z/);
   expect((await undo.boundingBox())?.y).toBe((await redo.boundingBox())?.y);
+  await page
+    .getByRole('button', { name: 'Restore backup', exact: true })
+    .focus();
+  await page.keyboard.press('Tab');
+  await expect(undo).toBeFocused();
+  await expect(undo).toHaveCSS('outline-style', 'solid');
   await undo.click();
   await expect(card(page, ids[0])).toBeVisible();
   await expect(redo).toBeEnabled();
   await expect(redo).toBeFocused();
+  await expect(redo).toHaveAttribute('title', /Redo delete .*Shift\+Z/);
   await stream(page).focus();
   await page.keyboard.press('Meta+Shift+z');
   await expect(card(page, ids[0])).toHaveCount(0);
   await expect(redo).toBeDisabled();
+
+  await card(page, ids[1]).click();
+  await page.keyboard.press('Meta+Backspace');
+  await expect(card(page, ids[1])).toHaveCount(0);
+  await undo.click();
+  await expect(undo).toBeEnabled();
+  await expect(redo).toBeEnabled();
+  for (const [hovered, other] of [
+    [undo, redo],
+    [redo, undo],
+  ]) {
+    await hovered.hover();
+    await expect(hovered).not.toHaveCSS('background-color', 'rgba(0, 0, 0, 0)');
+    await expect(other).toHaveCSS('background-color', 'rgba(0, 0, 0, 0)');
+  }
 });
 
 test('Command-Z during a staged keyboard reorder undoes that reorder before an older deletion', async ({
