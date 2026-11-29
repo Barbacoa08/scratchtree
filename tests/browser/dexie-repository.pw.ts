@@ -16,6 +16,8 @@ const fixture = ts.transpileModule(
 const cases = [
   'durability',
   'commands',
+  'stale-search-reveal',
+  'stale-search-destination',
   'group-mutations',
   'drafts',
   'structure',

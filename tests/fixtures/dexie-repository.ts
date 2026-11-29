@@ -388,6 +388,65 @@ export async function run(scenario: string) {
           'tree',
         'failure rollback',
       );
+    } else if (
+      scenario === 'stale-search-reveal' ||
+      scenario === 'stale-search-destination'
+    ) {
+      const moveDestination = scenario === 'stale-search-destination';
+      const departure = { scope: 'live', itemId: id(1) } as const;
+      const destination = { scope: 'live', itemId: id(2) } as const;
+      await capture(1);
+      await repo.promoteItem(id(1));
+      await capture(2);
+      await capture(3, 'Search target', destination);
+      await capture(4, 'Surviving sibling', destination);
+      const epoch = await repo.getEpoch();
+      const witnessCount = await db.witnesses.count();
+      const pendingCount = await db.pending.count();
+      let concurrentChange: Promise<unknown> | undefined;
+      const trashedAt = Date.now();
+      const changeDuringBarrier = () => {
+        concurrentChange = ScratchtreeDatabase.ignoreTransaction(() =>
+          moveDestination
+            ? db.notes.update([epoch, id(2)], {
+                'placement.deletedAt': trashedAt,
+                'placement.restoreIndex': 1,
+              })
+            : db.notes.delete([epoch, id(3)]),
+        );
+      };
+      db.pending.hook('creating', changeDuringBarrier);
+      try {
+        await rejects(() =>
+          repo.transitionLocation({
+            from: departure,
+            to: destination,
+            promoteDestination: false,
+            expectedChildId: id(3),
+          }),
+        );
+      } finally {
+        db.pending.hook('creating').unsubscribe(changeDuringBarrier);
+      }
+      assert(concurrentChange, 'the result location changed after staging');
+      await concurrentChange;
+      const snapshot = await repo.loadWorkspace();
+      assert(
+        snapshot.items.find((item) => item.id === id(1))?.kind === 'tree',
+        'the invalidated reveal leaves the departure tree intact',
+      );
+      assert(
+        moveDestination
+          ? snapshot.items.find((item) => item.id === id(2))?.deletedAt ===
+              trashedAt
+          : !snapshot.items.some((item) => item.id === id(3)),
+        'the concurrent change is preserved',
+      );
+      assert(
+        (await db.pending.count()) === pendingCount &&
+          (await db.witnesses.count()) === witnessCount,
+        'the rejected reveal leaves no pending intent or witness',
+      );
     } else if (scenario === 'drafts') {
       await repo.checkpointDraft('compose', 'new', 3);
       await repo.checkpointDraft('compose', 'stale', 1);

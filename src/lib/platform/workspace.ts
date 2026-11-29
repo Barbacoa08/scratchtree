@@ -52,6 +52,8 @@ export interface TransitionLocation {
   from: Location;
   to: Location;
   promoteDestination: boolean;
+  /** Require this Search result to remain in the destination through the transition. */
+  expectedChildId?: string;
 }
 export type StructuralItem = Pick<
   import('../domain/notes').Item,
