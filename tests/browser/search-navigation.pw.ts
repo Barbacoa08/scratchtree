@@ -30,6 +30,10 @@ async function seed(page: Page, trash = false) {
         draft: { key: itemId ? `compose:${itemId}` : 'compose', revision: 0 },
       });
     }
+    // Give the root result the latest edit so this navigation order is deterministic.
+    repo.snapshot.items.find(
+      (item: { id: string }) => item.id === id(2),
+    ).updatedAt = Date.now() + 1000;
     if (trash) await repo.deleteItem(id(1));
     await controller.start();
   }, trash);
@@ -39,7 +43,7 @@ test('Tab enters the results and Enter reveals the selected note for stream shor
   page,
 }) => {
   await seed(page);
-  await search(page).fill('needle');
+  await search(page).fill('nedle');
   await page.keyboard.press('Tab');
   await expect(stream(page)).toBeFocused();
   await expect(card(page, 'Needle at root')).toHaveClass(/selected/);
@@ -239,4 +243,40 @@ test('a result removed during navigation leaves the departure tree open', async 
   await expect(
     page.getByRole('button', { name: 'Open tree Needle at root', exact: true }),
   ).toHaveAttribute('aria-current', 'page');
+});
+
+test('the count covers every match while keyboard navigation stops at the twentieth shown', async ({
+  page,
+}) => {
+  await seed(page);
+  await page.evaluate(async () => {
+    const { repo, controller } = (window as any).__test;
+    const base = repo.snapshot.items[0];
+    const rows = Array.from({ length: 24 }, (_, i) => ({
+      ...base,
+      id: `20000000-0000-4000-8000-${String(i).padStart(12, '0')}`,
+      kind: 'note',
+      parentId: null,
+      position: i,
+      createdAt: 1,
+      updatedAt: i + 1,
+      markdown: `Decision **notes** ${i}`,
+    }));
+    repo.snapshot.items = rows;
+    await controller.refreshFromRepository();
+  });
+  await search(page).fill('**notes** decisin');
+  const results = stream(page).getByRole('article');
+  await expect(page.locator('.stream-header').getByRole('status')).toHaveText(
+    '24 results found · 20 shown',
+  );
+  await expect(results).toHaveCount(20);
+  await expect(results.first()).toContainText('Decision notes 23');
+  await expect(results.last()).toContainText('Decision notes 4');
+  await search(page).press('Tab');
+  for (let i = 0; i < 20; i++) await page.keyboard.press('ArrowDown');
+  await expect(results.last()).toHaveClass(/selected/);
+  await page.keyboard.press('Enter');
+  await expect(search(page)).toHaveValue('');
+  await expect(card(page, 'Decision notes 4')).toHaveClass(/selected/);
 });

@@ -29,7 +29,7 @@ import {
   directEntries,
   itemLabel,
 } from '../domain/hierarchy';
-import { filterNotes } from '../domain/search';
+import { ScopedNoteSearch } from '../domain/search';
 import { reorderSelected } from './mouse-selection';
 import type {
   Repository,
@@ -141,6 +141,7 @@ export interface ViewState {
   source: string;
   revision: number;
   query: string;
+  searchResults: ReturnType<ScopedNoteSearch['search']> | null;
   loaded: boolean;
   operation: WorkspaceOperation | null;
   status: string;
@@ -171,6 +172,7 @@ export class WorkspaceController {
     source: '',
     revision: 0,
     query: '',
+    searchResults: null,
     loaded: false,
     operation: null,
     status: 'Loading…',
@@ -190,6 +192,7 @@ export class WorkspaceController {
   private dirty = new Set<string>();
   private pendingRemoteOrigin: string | undefined;
   private queryRevision = 0;
+  private sidebarSearch = new ScopedNoteSearch();
   private editIntentRevision = 0;
   private completionIntent = 0;
   private viewIntent = 0;
@@ -236,7 +239,25 @@ export class WorkspaceController {
   }
   private patch(p: Partial<ViewState>) {
     if (this.disposed) return;
-    this.state = { ...this.state, ...p };
+    const previous = this.state;
+    const next = { ...previous, ...p };
+    const replaced = next.cacheGeneration !== previous.cacheGeneration;
+    if (replaced) this.sidebarSearch = new ScopedNoteSearch();
+    if (
+      next.query !== previous.query ||
+      next.snapshot.items !== previous.snapshot.items ||
+      next.location.scope !== previous.location.scope ||
+      replaced
+    ) {
+      next.searchResults = next.query.trim()
+        ? this.sidebarSearch.search(
+            next.snapshot.items,
+            next.location.scope,
+            next.query,
+          )
+        : null;
+    }
+    this.state = next;
     for (const fn of this.listeners) fn(this.state);
   }
   private error(e: unknown) {
@@ -307,13 +328,6 @@ export class WorkspaceController {
     this.patch({ snapshot: s, location, ownerId: parent, ...presentation });
     if (this.state.activeKey === composeKey(current))
       this.context(composeKey(location));
-  }
-  get visibleNotes() {
-    return filterNotes(
-      this.state.snapshot.items,
-      this.state.query,
-      this.state.location.scope,
-    );
   }
   async start() {
     return this.run(async () => {
@@ -439,6 +453,7 @@ export class WorkspaceController {
                     ? replacedKeyboardLibrary
                     : this.state.keyboardReorderError,
                 ),
+                snapshot: s,
                 cacheGeneration: this.state.cacheGeneration + 1,
                 moveConfirmation: null,
                 ...(this.state.moveConfirmation?.message === this.state.status
@@ -2299,7 +2314,8 @@ export class WorkspaceController {
           this.snapshotEpoch = this.repo.viewEpoch;
           clearTimeout(this.timer);
           this.resetHistory();
-          this.snapshot(s);
+          this.sidebarSearch = new ScopedNoteSearch();
+          this.snapshot(s, { query: '' });
           this.resetBuffers(s);
           this.patch({
             ownerId: null,

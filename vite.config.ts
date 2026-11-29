@@ -6,14 +6,10 @@ import { defineConfig } from 'vite';
 import { sveltekit } from '@sveltejs/kit/vite';
 import adapter from '@sveltejs/adapter-static';
 
-function moveTimingSource() {
+function timingSource() {
   const git = (...args: string[]) =>
     execFileSync('git', args, { encoding: 'utf8' });
-  const paths = git(
-    'ls-files',
-    '-z',
-    '--cached',
-    '--',
+  const inputs = [
     'src',
     'src-tauri',
     'static',
@@ -22,7 +18,10 @@ function moveTimingSource() {
     'vite.config.ts',
     'package.json',
     'pnpm-lock.yaml',
-  )
+    'pnpm-workspace.yaml',
+    'tsconfig.json',
+  ];
+  const paths = git('ls-files', '-z', '--cached', '--', ...inputs)
     .split('\0')
     .filter(Boolean);
   const hash = createHash('sha256');
@@ -34,6 +33,13 @@ function moveTimingSource() {
   }
   return {
     commit: git('rev-parse', 'HEAD').trim(),
+    clean: !git(
+      'status',
+      '--porcelain',
+      '--untracked-files=all',
+      '--',
+      ...inputs,
+    ),
     sha256: hash.digest('hex'),
   };
 }
@@ -41,18 +47,25 @@ function moveTimingSource() {
 export default defineConfig(({ mode }) => {
   const publicWeb = mode === 'public-web';
   const moveTiming = mode === 'move-timing';
+  const sidebarTiming = mode === 'sidebar-timing';
+  const timing = moveTiming || sidebarTiming;
   return {
-    ...(moveTiming && {
-      define: { MOVE_TIMING_SOURCE: JSON.stringify(moveTimingSource()) },
+    ...(timing && {
+      define: {
+        [sidebarTiming ? 'SIDEBAR_TIMING_SOURCE' : 'MOVE_TIMING_SOURCE']:
+          JSON.stringify(timingSource()),
+      },
     }),
-    ...((publicWeb || moveTiming) && {
+    ...((publicWeb || timing) && {
       resolve: {
         alias: {
           '#workspace-entry': fileURLToPath(
             new URL(
               moveTiming
                 ? './tests/performance/MoveTimingWorkspace.svelte'
-                : './src/lib/components/PublicWebWorkspace.svelte',
+                : sidebarTiming
+                  ? './tests/performance/SidebarTimingWorkspace.svelte'
+                  : './src/lib/components/PublicWebWorkspace.svelte',
               import.meta.url,
             ),
           ),
@@ -69,17 +82,17 @@ export default defineConfig(({ mode }) => {
     }),
     plugins: [
       sveltekit({
-        ...(moveTiming && { outDir: '.projects/move-timing-kit' }),
+        ...(timing && { outDir: `.projects/${mode}-kit` }),
         adapter: adapter({
           fallback: 'index.html',
-          pages: moveTiming
-            ? '.projects/move-timing-dist'
+          pages: timing
+            ? `.projects/${mode}-dist`
             : publicWeb
               ? 'public-web-dist'
               : 'build',
         }),
         prerender: { entries: [] },
-        ...((publicWeb || moveTiming) && {
+        ...((publicWeb || timing) && {
           serviceWorker: { register: false },
           version: { name: mode, pollInterval: 0 },
         }),

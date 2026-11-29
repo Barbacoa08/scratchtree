@@ -1,73 +1,70 @@
-import { describe, it, expect } from 'vitest';
+import { expect, it } from 'vitest';
+import { WorkspaceController } from '../../src/lib/workspace/controller';
+import { MemoryRepository } from '../fixtures/memory';
 import { item } from '../fixtures/items';
-import { filterNotes } from '../../src/lib/domain/search';
-const notes = [
-  {
-    id: 'b',
-    markdown: '**Alpha**',
-    createdAt: 0,
-    updatedAt: 2,
-    parentId: null,
-    done: false,
-    deletedAt: null,
-  },
-  {
-    id: 'a',
-    markdown: 'ALPHA beta',
-    createdAt: 0,
-    updatedAt: 2,
-    parentId: null,
-    done: false,
-    deletedAt: null,
-  },
-  {
-    id: 'c',
-    markdown: 'alpha',
-    createdAt: 0,
-    updatedAt: 3,
-    parentId: null,
-    done: false,
-    deletedAt: 3,
-  },
-].map((x) => item(x));
-describe('saved-source search', () => {
-  it('trims, ignores case, excludes deleted, and sorts ties', () =>
-    expect(filterNotes(notes, ' ALpHa ').map((n) => n.id)).toEqual(['a', 'b']));
-  it('matches original delimiters and empty query', () => {
-    expect(filterNotes(notes, '**')).toHaveLength(1);
-    expect(filterNotes(notes, '')).toHaveLength(2);
-    expect(filterNotes(notes, 'missing')).toEqual([]);
-  });
+
+it('publishes an exact count and 20 newest same-line matches, and reconciles the current query on refresh', async () => {
+  const repo = new MemoryRepository();
+  repo.snapshot.items = Array.from({ length: 27 }, (_, i) =>
+    item({
+      id: String(i).padStart(3, '0'),
+      markdown: i === 26 ? 'Quick\nNotes' : '**Quick** meeting notes',
+      position: i,
+      createdAt: 0,
+      updatedAt: i,
+    }),
+  );
+  const controller = new WorkspaceController(repo);
+  await controller.start();
+  controller.setQuery('notes **quik**');
+  const results = () => controller.state.searchResults;
+  expect(results()?.total).toBe(26);
+  expect(results()?.matches).toHaveLength(20);
+  expect(results()?.matches[0].item.id).toBe('025');
+  repo.snapshot.items[25].markdown = 'unrelated';
+  repo.snapshot.items[0].updatedAt = 75;
+  await controller.refreshFromRepository();
+  expect(results()?.total).toBe(25);
+  expect(results()?.matches[0].item.id).toBe('000');
+  expect(results()?.matches.some((m) => m.item.id === '025')).toBe(false);
+  controller.setQuery('  ');
+  expect(results()).toBeNull();
+  controller.dispose();
 });
-it('keeps capture order after edits, appends newer captures, and breaks creation ties by ID', () => {
-  const source = [
-    {
-      id: 'b',
-      markdown: 'one',
-      createdAt: 1,
-      updatedAt: 100,
-      parentId: null,
-      done: false,
-      deletedAt: null,
-    },
-    {
-      id: 'c',
-      markdown: 'two',
-      createdAt: 2,
-      updatedAt: 2,
-      parentId: null,
-      done: false,
-      deletedAt: null,
-    },
-    {
-      id: 'a',
-      markdown: 'tie',
-      createdAt: 1,
-      updatedAt: 1,
-      parentId: null,
-      done: false,
-      deletedAt: null,
-    },
-  ].map((x) => item(x));
-  expect(filterNotes(source, '').map((n) => n.id)).toEqual(['a', 'b', 'c']);
+
+it('publishes replacement search results with the new epoch even when both libraries use the same ID', async () => {
+  const repo = new MemoryRepository();
+  const id = '00000000-0000-4000-8000-000000000001';
+  repo.snapshot.items = [item({ id, markdown: 'Prior library' })];
+  const replacement = {
+    ...repo.snapshot,
+    items: [item({ id, markdown: 'Replacement library' })],
+  };
+  const controller = new WorkspaceController(
+    Object.assign(repo, {
+      refreshFromRemote: async () => ({
+        workspace: replacement,
+        replaced: true,
+        removedIds: [],
+        originEpoch: 'prior',
+      }),
+    }),
+  );
+  await controller.start();
+  controller.setQuery('library');
+  const observed: string[] = [];
+  const unsubscribe = controller.subscribe((state) => {
+    if (state.cacheGeneration > 0 && state.searchResults) {
+      observed.push(
+        ...state.searchResults.matches.map((match) => match.item.markdown),
+      );
+    }
+  });
+  expect(await controller.refreshFromRepository()).toBe(true);
+  expect(observed.length).toBeGreaterThan(0);
+  expect(new Set(observed)).toEqual(new Set(['Replacement library']));
+  controller.setQuery('prior');
+  expect(controller.state.searchResults?.total).toBe(0);
+  unsubscribe();
+  controller.dispose();
 });

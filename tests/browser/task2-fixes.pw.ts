@@ -77,7 +77,9 @@ for (const mode of ['capture', 'inline'] as const) {
         ),
       )
       .toBe(mode === 'inline' ? 'capture edit' : 'capture');
-    await expect(page.getByRole('status')).toHaveText('Saved');
+    await expect(
+      page.getByRole('status').filter({ hasText: /^Saved$/ }),
+    ).toBeVisible();
     await expect(search).toBeFocused();
     await page.keyboard.insertText('t');
     await expect(search).toHaveValue('capt');

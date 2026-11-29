@@ -58,7 +58,6 @@
   } from '../workspace/controller';
   import type { Repository } from '../platform/workspace';
   import { copyMarkdown, openExternal } from '../platform/actions';
-  import { filterNotes } from '../domain/search';
   import { timestampPresentation } from '../domain/timestamps';
   import { attachCloseGuard, type CloseAdapter } from '../platform/lifecycle';
   import { createNativeCloseAdapter } from '../platform/native-lifecycle';
@@ -125,7 +124,11 @@
   let signOutError = $state<string | null>(null);
   let signOutRetry = $state<HTMLButtonElement>();
   const controller = new WorkspaceController(untrack(() => repository));
-  let viewState: ViewState = $state(controller.state);
+  const { snapshot: initialSnapshot, ...initialView } = controller.state;
+  const viewState = $state(initialView);
+  // Repository snapshots are immutable. Track their identity once, rather than
+  // turning every saved item and its fields into reactive proxies.
+  let savedSnapshot = $state.raw(initialSnapshot);
   let mouseSelection = $state<MouseSelection>(emptyMouseSelection());
   let selected = $derived(mouseSelection.primary);
   let selectedIds = $derived(new Set(mouseSelection.ids));
@@ -146,7 +149,7 @@
   let editHeights = $state<Record<string, number>>({});
   let expandedNotes = $state<Record<string, boolean>>({});
   $effect(() => {
-    const live = new Set(viewState.snapshot.items.map((n) => n.id));
+    const live = new Set(savedSnapshot.items.map((n) => n.id));
     const stale = Object.keys(expandedNotes).filter((id) => !live.has(id));
     if (stale.length)
       expandedNotes = Object.fromEntries(
@@ -179,6 +182,7 @@
   let moveSequence = 0;
   const moveSearch = createMoveSearch();
   let paletteSequence = 0;
+  let displayedRetry = $state.raw<object | null>(null);
   let paletteRetry = $state.raw<{
     session: number;
     id: string;
@@ -275,9 +279,7 @@
     void historyRevision;
     return navigation.target(1, validVisit);
   });
-  let crumbs = $derived(
-    breadcrumbs(viewState.snapshot.items, viewState.location),
-  );
+  let crumbs = $derived(breadcrumbs(savedSnapshot.items, viewState.location));
   let commandHeld = $state(false);
   let hintFocus = $state.raw<EventTarget | null>(null);
   let hintTextSelected = $state(false);
@@ -332,7 +334,6 @@
       if (!palette?.pending) palette = null;
     });
   });
-  let savedSnapshot = $derived(viewState.snapshot);
   let currentLocation = $derived(viewState.location);
   let keyboardOrder = $derived.by(() => {
     const captured = viewState.keyboardReorderLocation;
@@ -348,7 +349,7 @@
   );
   let scopes = $derived(scopeIndex(savedSnapshot.items));
   let validVisit = $derived(
-    historyLocationValidator(viewState.snapshot.items, scopes),
+    historyLocationValidator(savedSnapshot.items, scopes),
   );
   let hierarchy = $derived(
     createHierarchyPresentation(
@@ -362,7 +363,7 @@
   );
   let locationHierarchy = $derived(
     createHierarchyPresentation(
-      viewState.snapshot.items.filter(
+      savedSnapshot.items.filter(
         (x) =>
           x.kind === 'tree' && scopes.get(x.id) === viewState.location.scope,
       ),
@@ -371,7 +372,7 @@
   );
   let deletionRoot = $derived.by(() => {
     let item = selectedNote ?? currentTree;
-    const index = new Map(viewState.snapshot.items.map((x) => [x.id, x]));
+    const index = new Map(savedSnapshot.items.map((x) => [x.id, x]));
     while (item && item.deletedAt === null && item.parentId !== null)
       item = index.get(item.parentId);
     return item?.deletedAt !== null ? item : undefined;
@@ -379,7 +380,7 @@
   let currentTree = $derived(
     viewState.ownerId === null
       ? undefined
-      : viewState.snapshot.items.find((x) => x.id === viewState.ownerId),
+      : savedSnapshot.items.find((x) => x.id === viewState.ownerId),
   );
   let destination = $derived(locationHierarchy.label(viewState.ownerId).text);
   let editorStates = $state.raw(new Map<string, EditorState>());
@@ -395,14 +396,14 @@
       ? projected
       : savedSiblings;
   });
+  let searchResults = $derived(viewState.searchResults);
   let visibleNotes = $derived(
-    viewState.query.trim()
-      ? filterNotes(
-          viewState.snapshot.items,
-          viewState.query,
-          viewState.location.scope,
-        )
-      : siblingEntries,
+    searchResults?.matches.map((match) => match.item) ?? siblingEntries,
+  );
+  let matchedLines = $derived(
+    new Map(
+      searchResults?.matches.map((match) => [match.item.id, match.lineIndex]),
+    ),
   );
   let selectedSearchIndex = $derived(
     viewState.query.trim()
@@ -410,7 +411,7 @@
       : -1,
   );
   let activeNote = $derived(
-    viewState.snapshot.items.find((n) => n.id === viewState.activeKey),
+    savedSnapshot.items.find((n) => n.id === viewState.activeKey),
   );
   let shownEntries = $derived(
     activeNote && !visibleNotes.some((n) => n.id === activeNote!.id)
@@ -501,7 +502,7 @@
       (viewState.operation !== null && viewState.operation !== 'save'),
   );
   let selectedNote = $derived(
-    viewState.snapshot.items.find((n) => n.id === selected),
+    savedSnapshot.items.find((n) => n.id === selected),
   );
   let showCommandHints = $derived(
     commandHeld && viewState.loaded && !operationBlocked && !palette,
@@ -851,8 +852,17 @@
         if (selectedEditingContext && removed.has(selectedEditingContext.id))
           selectedEditingContext = null;
       }
+      // Reassigning an unchanged raw snapshot would create a new Svelte proxy
+      // and invalidate every tree and breadcrumb on each search keystroke.
+      savedSnapshot = next.snapshot;
+      displayedRetry = next.mutationRetry
+        ? controller.mutationRetryIdentity
+        : null;
+      for (const key of Object.keys(next) as (keyof ViewState)[]) {
+        if (key !== 'snapshot' && next[key] !== previous[key])
+          Reflect.set(viewState, key, next[key]);
+      }
       previous = next;
-      viewState = next;
       historyRevision++;
     });
     linuxDesktop = isLinuxDesktop();
@@ -1232,9 +1242,10 @@
   }
   function currentEntries() {
     const state = controller.state;
-    return state.query.trim()
-      ? filterNotes(state.snapshot.items, state.query, state.location.scope)
-      : directEntries(state.snapshot, state.location);
+    return (
+      state.searchResults?.matches.map((match) => match.item) ??
+      directEntries(state.snapshot, state.location)
+    );
   }
   async function remove(id = selected, ids = [id]) {
     if (!id || blocked || !ids.length) return;
@@ -1553,7 +1564,7 @@
     const session = current.session,
       epoch = workspaceEpoch;
     const label = itemLabel(
-      viewState.snapshot.items.find((x) => x.id === current.id)!,
+      savedSnapshot.items.find((x) => x.id === current.id)!,
     );
     const focus = observeSubmissionFocus();
     current.pending = true;
@@ -1699,7 +1710,7 @@
     }
     const ids = selectedGroup(selected),
       excluded = new Set(ids),
-      snapshot = viewState.snapshot;
+      snapshot = savedSnapshot;
     if (!ids.length) {
       controller.feedback('Open the containing tree to move this note.');
       return;
@@ -1785,7 +1796,7 @@
     const session = moveSession;
     if (!session || session.pending) return;
     const moving = new Set(session.ids);
-    const remaining = directEntries(viewState.snapshot, to).filter(
+    const remaining = directEntries(savedSnapshot, to).filter(
       (item) => !moving.has(item.id),
     );
     const request =
@@ -2041,9 +2052,7 @@
         event.preventDefault();
         const next = extendSelection(
           mouseSelection,
-          directEntries(viewState.snapshot, viewState.location).map(
-            (x) => x.id,
-          ),
+          directEntries(savedSnapshot, viewState.location).map((x) => x.id),
           key === 'arrowup' ? -1 : 1,
         );
         if (next === mouseSelection) return;
@@ -2321,7 +2330,7 @@
       <p>Last move: {viewState.moveConfirmation.message}</p>
     {/if}
     <p role="alert">{viewState.keyboardReorderError || viewState.error}</p>
-    {#if paletteRetry && viewState.mutationRetry && paletteRetry.epoch === workspaceEpoch && paletteRetry.identity === controller.mutationRetryIdentity}
+    {#if paletteRetry && viewState.mutationRetry && paletteRetry.epoch === workspaceEpoch && paletteRetry.identity === displayedRetry}
       <p role="status">
         Retry color: {paletteRetry.color
           ? paletteRetry.color[0].toUpperCase() + paletteRetry.color.slice(1)
@@ -2581,10 +2590,18 @@
               class="command-hint stream-command-hint"
               aria-hidden="true">{streamCommandHint}</span
             >{/if}
-          <span
-            >{visibleNotes.length}
-            {visibleNotes.length === 1 ? 'note' : 'notes'}</span
-          >
+          {#if searchResults}
+            <span role="status"
+              >{searchResults.total}
+              {searchResults.total === 1 ? 'result' : 'results'} found · {visibleNotes.length}
+              shown</span
+            >
+          {:else}
+            <span
+              >{visibleNotes.length}
+              {visibleNotes.length === 1 ? 'note' : 'notes'}</span
+            >
+          {/if}
           {#if moveToast}
             {@const move = moveToast}
             {#key move}
@@ -2644,6 +2661,7 @@
               {commandLabel}
               bind:this={noteBodies[entry.id]}
               item={entry}
+              matchedLine={matchedLines.get(entry.id)}
               reorderable={!viewState.query.trim()}
               reorderDisabled={operationBlocked ||
                 (keyboardOrder !== null &&
@@ -3016,9 +3034,7 @@
         >
       </section>{/if}
     {#each palette ? [palette] : [] as session (session.session)}
-      {@const target = viewState.snapshot.items.find(
-        (x) => x.id === session.id,
-      )}
+      {@const target = savedSnapshot.items.find((x) => x.id === session.id)}
       {#if target}<ColorPalette
           anchor={session.anchor}
           color={target.color}

@@ -26,7 +26,7 @@ Use synthetic notes and isolated test profiles for development and testing. Keep
 
 Use the [synthetic library backups](tests/fixtures/library-backups/README.md) to seed disposable profiles for performance comparisons. The catalog covers four library sizes and separate Markdown-length and sibling-width cases.
 
-Use the [Move search timing tests](tests/performance/README.md) to measure the first open, searches, and subsequent opens in the optimized WebKit and Mac app builds. The harness records p50 and p95 against repeatable synthetic workloads.
+Use the [Move search timing tests](tests/performance/README.md) to measure the first open, searches, and subsequent opens in the optimized WebKit and Mac app builds. The harness records p50 and p95 against repeatable synthetic workloads. The same guide covers sidebar search on Mac and Arch, including an open search after an acknowledged edit or incoming snapshot.
 
 ## Native authentication and Keychain evidence
 

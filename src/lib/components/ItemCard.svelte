@@ -25,6 +25,7 @@
     disabled,
     expanded,
     outsideSearch,
+    matchedLine,
     location,
     onselect,
     ondoubleclick,
@@ -69,6 +70,7 @@
     disabled: boolean;
     expanded: boolean;
     outsideSearch: boolean;
+    matchedLine?: number;
     location: string;
     onselect: (event: MouseEvent) => void;
     ondoubleclick: (event: MouseEvent) => void;
@@ -270,6 +272,7 @@
       : undefined}
     {expanded}
     {onexpand}
+    {matchedLine}
     id={item.id}
     markdown={item.markdown}
     {source}
