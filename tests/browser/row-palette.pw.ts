@@ -56,7 +56,7 @@ for (const invocation of ['keyboard', 'Details'] as const)
       if (invocation === 'keyboard') await page.keyboard.press('l');
       else
         await page
-          .getByRole('button', { name: 'Assign color', exact: true })
+          .getByRole('button', { name: 'No color Assign color', exact: true })
           .click();
       await expectAtRow(page, id);
       await page.keyboard.press('Escape');

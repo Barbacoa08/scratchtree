@@ -197,7 +197,9 @@ for (const malformed of [false, true])
       }, malformed);
       await page.reload();
       const loading = page.getByRole('region', { name: 'Library loading' });
-      await loading.getByRole('button', { name: 'Needs sync' }).click();
+      await expect(
+        loading.getByText('Sync needs attention', { exact: true }),
+      ).toBeVisible();
       await page.evaluate(() => {
         let content = '';
         (window as any).__TAURI_INTERNALS__ = {
@@ -274,9 +276,11 @@ for (const malformed of [false, true])
         /Retry loading library.*drafts.*recovery/i,
       );
       await dialog.getByRole('button', { name: 'Close' }).click();
-      await loading
-        .getByRole('button', { name: 'Retry loading library' })
-        .click();
+      const retryLoad = loading.getByRole('button', {
+        name: 'Retry loading library',
+      });
+      await expect(retryLoad).toBeFocused();
+      await retryLoad.click();
       await expect(composer(page)).toBeVisible();
       await page.reload();
       await expect(

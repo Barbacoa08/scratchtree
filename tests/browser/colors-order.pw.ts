@@ -84,7 +84,9 @@ test('named color palette applies and resets without moving source, with keyboar
   ).toHaveAttribute('aria-pressed', 'true');
   await page.keyboard.press('Escape');
   await expect(stream(page)).toBeFocused();
-  await page.getByRole('button', { name: 'Assign color', exact: true }).click();
+  await page
+    .getByRole('button', { name: 'Blue Assign color', exact: true })
+    .click();
   await palette.getByRole('button', { name: 'Reset', exact: true }).click();
   expect(
     (await snapshot(page)).items.find((x: any) => x.id === ids[0]).color,
@@ -542,7 +544,7 @@ for (const scale of [100, 150])
     if (scale === 150)
       await page.getByRole('button', { name: /^(Show|Hide) Details$/ }).click();
     await page
-      .getByRole('button', { name: 'Assign color', exact: true })
+      .getByRole('button', { name: 'No color Assign color', exact: true })
       .click();
     await expect(
       page.getByRole('button', { name: 'Reset', exact: true }),
@@ -552,7 +554,7 @@ for (const scale of [100, 150])
       page.getByRole('dialog', { name: 'Assign color' }),
     ).toHaveCount(0);
     await page
-      .getByRole('button', { name: 'Assign color', exact: true })
+      .getByRole('button', { name: 'Blue Assign color', exact: true })
       .click();
     await expect(
       page.getByRole('button', { name: 'Blue', exact: true }),
@@ -562,7 +564,7 @@ for (const scale of [100, 150])
     });
     await page.keyboard.press('Escape');
     await expect(
-      page.getByRole('button', { name: 'Assign color', exact: true }),
+      page.getByRole('button', { name: 'Blue Assign color', exact: true }),
     ).toBeFocused();
     if (scale === 150)
       await page.getByRole('button', { name: /^(Show|Hide) Details$/ }).click();

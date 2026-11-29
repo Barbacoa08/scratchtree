@@ -92,9 +92,8 @@ test('confirmed sync with recovery keeps the composer clear and recovery availab
   );
   await expect(details.locator('.details-attention')).toHaveCount(0);
   await details.click();
-  await page.getByRole('button', { name: 'Up to date', exact: true }).click();
   await expect(
-    page.getByText('1 recovery item', { exact: true }),
+    page.getByText('1 recovery item available to export.', { exact: true }),
   ).toBeVisible();
   await expect(
     page.getByRole('button', { name: 'Export recovery' }),
@@ -113,9 +112,9 @@ test('focus returns to Details when routine compact sync status disappears', asy
       detail: 'Offline',
     });
   });
-  const status = page.getByRole('button', { name: 'Needs sync', exact: true });
-  await status.focus();
-  await status.press('Enter');
+  const retry = page.getByRole('button', { name: 'Retry sync', exact: true });
+  await retry.focus();
+  await expect(retry).toBeFocused();
   await expect(page.getByText('Offline', { exact: true })).toBeVisible();
   await page.evaluate(() => {
     (window as any).authUiFixture.setSync({
@@ -123,7 +122,7 @@ test('focus returns to Details when routine compact sync status disappears', asy
       detail: null,
     });
   });
-  await expect(status).toHaveCount(0);
+  await expect(retry).toHaveCount(0);
   await expect(
     page.getByRole('button', { name: 'Show Details', exact: true }),
   ).toBeFocused();
@@ -141,7 +140,6 @@ test('an active recovery export can report its failure across sync confirmation'
     fixture.failRecovery(true);
     fixture.setSync({ state: 'needs-sync', recoveries: 1 });
   });
-  await page.getByRole('button', { name: 'Needs sync', exact: true }).click();
   const recovery = page.getByRole('button', {
     name: 'Export recovery',
     exact: true,

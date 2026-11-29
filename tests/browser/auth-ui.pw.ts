@@ -137,8 +137,9 @@ test('sync status distinguishes unknown confirmation and exposes recovery', asyn
   page,
 }) => {
   await page.goto('/?fixture&authFixture');
-  await page.getByRole('button', { name: 'Local only' }).click();
-  await expect(page.getByText('No sync confirmed yet.')).toBeVisible();
+  await expect(page.getByText('Local only', { exact: true })).toBeVisible();
+  await expect(page.getByText('No sync confirmed yet.')).toHaveCount(0);
+  await expect(page.getByText('Sync details', { exact: true })).toHaveCount(0);
   await page.evaluate(() =>
     (window as any).authUiFixture.setSync({
       state: 'needs-sync',
@@ -148,11 +149,13 @@ test('sync status distinguishes unknown confirmation and exposes recovery', asyn
     }),
   );
   await expect(page.getByText('Offline', { exact: true })).toBeVisible();
-  await expect(page.getByText(/Last confirmed:/)).toBeVisible();
+  await expect(page.getByText(/Last confirmed/)).toBeHidden();
+  await page.getByText('Sync details', { exact: true }).click();
+  await expect(page.getByText(/Last confirmed/)).toBeVisible();
   await page.getByRole('button', { name: 'Export recovery' }).click();
   await expect(page.getByText('Recovery export requested.')).toBeVisible();
   await page.getByRole('button', { name: 'Retry sync' }).click();
-  await expect(page.getByRole('button', { name: 'Syncing' })).toBeVisible();
+  await expect(page.getByText('Syncing', { exact: true })).toBeVisible();
 });
 
 test('unknown email and cancellation keep the challenge editable', async ({
@@ -218,7 +221,7 @@ test('footer order, themes, focus trap, and screenshots', async ({ page }) => {
 
 test('collapsed details keeps sync recovery accessible', async ({ page }) => {
   await page.goto('/?fixture&authFixture');
-  await expect(page.getByRole('button', { name: 'Local only' })).toBeVisible();
+  await expect(page.getByText('Local only', { exact: true })).toBeVisible();
   await page.evaluate(() =>
     (window as any).authUiFixture.setSync({
       state: 'needs-sync',
@@ -227,7 +230,6 @@ test('collapsed details keeps sync recovery accessible', async ({ page }) => {
     }),
   );
   await page.getByRole('button', { name: 'Hide Details' }).click();
-  await page.getByRole('button', { name: 'Needs sync' }).click();
   await expect(page.getByText('Offline', { exact: true })).toBeVisible();
   await expect(
     page.getByRole('button', { name: 'Export recovery' }),
@@ -332,7 +334,7 @@ test('unavailable explanation and compact needs-sync are discoverable', async ({
   page,
 }) => {
   await page.goto('/?fixture&authFixture');
-  await page.getByRole('button', { name: 'Local only' }).waitFor();
+  await page.getByText('Local only', { exact: true }).waitFor();
   await page.evaluate(() =>
     (window as any).authUiFixture.setAuth({ configured: false }),
   );
@@ -346,7 +348,9 @@ test('unavailable explanation and compact needs-sync are discoverable', async ({
     }),
   );
   await page.getByRole('button', { name: 'Hide Details' }).click();
-  await expect(page.getByRole('button', { name: 'Needs sync' })).toBeVisible();
+  await expect(
+    page.getByText('Sync needs attention', { exact: true }),
+  ).toBeVisible();
 });
 
 test('restore preview blocks auth until its decision settles', async ({
@@ -377,7 +381,7 @@ test('overflow recovery is reachable with no ordinary recovery records and exact
   page,
 }) => {
   await page.goto('/?fixture&authFixture');
-  await page.getByRole('button', { name: 'Local only' }).waitFor();
+  await page.getByText('Local only', { exact: true }).waitFor();
   await page.evaluate(() =>
     (window as any).authUiFixture.setSync({
       state: 'needs-sync',
@@ -387,7 +391,6 @@ test('overflow recovery is reachable with no ordinary recovery records and exact
     }),
   );
   await page.getByRole('button', { name: 'Hide Details' }).click();
-  await page.getByRole('button', { name: 'Needs sync' }).click();
   await expect(
     page.getByRole('button', { name: 'Export full raw library' }),
   ).toBeVisible();
@@ -406,7 +409,9 @@ test('overflow recovery is reachable with no ordinary recovery records and exact
     .click();
   await expect(dialog.getByText('No raw notes remain.')).toBeVisible();
   await dialog.getByRole('button', { name: 'Close' }).click();
-  await expect(page.getByRole('button', { name: 'Needs sync' })).toBeFocused();
+  await expect(
+    page.getByText('Sync needs attention', { exact: true }),
+  ).toBeFocused();
 });
 
 test('recovery file errors are caught and remain actionable', async ({
@@ -415,13 +420,12 @@ test('recovery file errors are caught and remain actionable', async ({
   const errors: string[] = [];
   page.on('pageerror', (e) => errors.push(e.message));
   await page.goto('/?fixture&authFixture');
-  await page.getByRole('button', { name: 'Local only' }).waitFor();
+  await page.getByText('Local only', { exact: true }).waitFor();
   await page.evaluate(() => {
     const f = (window as any).authUiFixture;
     f.setSync({ recoveries: 1 });
     f.failRecovery(true);
   });
-  await page.getByRole('button', { name: 'Local only' }).click();
   await page.getByRole('button', { name: 'Export recovery' }).click();
   await expect(page.locator('.sync-status [role="alert"]')).toHaveText(
     'Synthetic export failure',
@@ -436,13 +440,12 @@ test('raw recovery selection never carries into a replacement epoch with reused 
   page,
 }) => {
   await page.goto('/?fixture&authFixture');
-  await page.getByRole('button', { name: 'Local only' }).waitFor();
+  await page.getByText('Local only', { exact: true }).waitFor();
   await page.evaluate(() => {
     const f = (window as any).authUiFixture;
     f.setSync({ state: 'needs-sync', overflow: { items: 1 } });
     f.replaceDuringPurge();
   });
-  await page.getByRole('button', { name: 'Needs sync' }).click();
   await page.getByRole('button', { name: 'Review raw notes' }).click();
   const dialog = page.getByRole('dialog', { name: 'Recover merged notes' });
   await dialog
@@ -471,7 +474,6 @@ test('recovery dialog traps keyboard commands and fits narrow light and dark vie
       overflow: { items: 1 },
     }),
   );
-  await page.getByRole('button', { name: 'Needs sync' }).click();
   for (const theme of ['Light', 'Dark']) {
     await page.getByRole('radio', { name: theme, exact: true }).check();
     await page.getByRole('button', { name: 'Review raw notes' }).click();
@@ -495,7 +497,7 @@ test('recovery dialog traps keyboard commands and fits narrow light and dark vie
     await page.keyboard.press('Escape');
     await expect(dialog).toHaveCount(0);
     await expect(
-      page.getByRole('button', { name: 'Needs sync' }),
+      page.getByRole('button', { name: 'Review raw notes' }),
     ).toBeFocused();
   }
 });
@@ -551,7 +553,6 @@ test('raw recovery blocks capture commands and mouse history until closed', asyn
       overflow: { items: 1 },
     });
   });
-  await page.getByRole('button', { name: 'Needs sync' }).click();
   await page.getByRole('button', { name: 'Review raw notes' }).click();
   const dialog = page.getByRole('dialog', { name: 'Recover merged notes' });
   await dialog.getByRole('checkbox').focus();
@@ -566,7 +567,9 @@ test('raw recovery blocks capture commands and mouse history until closed', asyn
   ).toBe('00000000-0000-4000-8000-000000000002');
   expect(await page.evaluate(() => (window as any).__test.flushCalls)).toBe(0);
   await dialog.getByRole('button', { name: 'Close' }).click();
-  await expect(page.getByRole('button', { name: 'Needs sync' })).toBeFocused();
+  await expect(
+    page.getByRole('button', { name: 'Review raw notes' }),
+  ).toBeFocused();
   await page.keyboard.press('Meta+1');
   await expect
     .poll(() =>
@@ -579,7 +582,7 @@ test('raw recovery inspects exact matching-prefix sources before removing the ch
   page,
 }) => {
   await page.goto('/?fixture&authFixture');
-  await page.getByRole('button', { name: 'Local only' }).waitFor();
+  await page.getByText('Local only', { exact: true }).waitFor();
   await page.evaluate(() => {
     const f = (window as any).authUiFixture;
     const prefix = '# Same heading\n' + 'x'.repeat(180);
@@ -595,7 +598,6 @@ test('raw recovery inspects exact matching-prefix sources before removing the ch
     ]);
     f.setSync({ state: 'needs-sync', overflow: { items: 2 } });
   });
-  await page.getByRole('button', { name: 'Needs sync' }).click();
   await page.getByRole('button', { name: 'Review raw notes' }).click();
   const dialog = page.getByRole('dialog', { name: 'Recover merged notes' });
   await page.setViewportSize({ width: 375, height: 600 });
@@ -802,13 +804,13 @@ test('Status describes local work and cloud sync without implying version histor
     status.getByRole('heading', { name: 'Status', exact: true }),
   ).toBeVisible();
   await expect(status.getByText('Notes and drafts on this Mac.')).toBeVisible();
-  await page.evaluate(() =>
-    (window as any).authUiFixture.setAuth({
-      authenticated: true,
-      phase: 'signed-in',
-    }),
-  );
-  await expect(status.getByText('Local saves and cloud sync.')).toBeVisible();
+  await page.evaluate(() => {
+    const fixture = (window as any).authUiFixture;
+    fixture.setAuth({ authenticated: true, phase: 'signed-in' });
+    fixture.setSync({ state: 'up-to-date' });
+  });
+  await expect(status.getByText('Up to date', { exact: true })).toBeVisible();
+  await expect(status.getByText('Local saves and cloud sync.')).toHaveCount(0);
   await expect(status.getByText('Notes and drafts on this Mac.')).toHaveCount(
     0,
   );

@@ -726,6 +726,52 @@ kbd {
 .details-rail p {
   margin-bottom: 1rem;
 }
+.details-selection {
+  display: grid;
+  gap: 0.4rem;
+  margin-block-end: 0.8rem;
+}
+.details-created {
+  min-block-size: 5lh;
+  overflow-wrap: anywhere;
+}
+.details-created time {
+  color: var(--foreground);
+  font-variant-numeric: tabular-nums;
+}
+.details-created time span {
+  display: block;
+}
+.details-color-slot,
+.details-color {
+  min-block-size: 2.25rem;
+}
+.details-color {
+  display: flex;
+  align-items: center;
+  gap: 0.45rem;
+  inline-size: 100%;
+  padding-block: 0.28rem;
+  text-align: start;
+}
+.details-color-action {
+  margin-inline-start: auto;
+  color: var(--muted);
+}
+.details-swatch {
+  flex: 0 0 0.95rem;
+  block-size: 0.95rem;
+  border-radius: 0.14rem;
+}
+.details-swatch.uncolored {
+  border: 1px solid var(--muted);
+}
+.details-color .icon {
+  flex: none;
+  inline-size: 0.7rem;
+  block-size: 0.7rem;
+  transform: rotate(90deg);
+}
 .workspace-feedback {
   flex: none;
   background: var(--panel);
@@ -1821,17 +1867,40 @@ html[data-theme='light'] .note-card.done .markdown-view {
   gap: 0.5rem;
   margin-top: 0.75rem;
 }
-.sync-status-toggle {
+.sync-status {
+  margin-block: 0.35rem;
+}
+.sync-status-summary {
   display: flex;
   align-items: center;
   gap: 0.4rem;
+  color: var(--foreground);
+  font-weight: 600;
 }
-.sync-status-toggle .icon {
+.sync-status-summary .icon {
+  flex: none;
   width: 1rem;
   height: 1rem;
 }
-.sync-status-details {
-  margin-top: 0.4rem;
+.sync-status-summary.sync-warning {
+  color: var(--error-text);
+}
+.sync-confirmation {
+  margin-block: 0.25rem;
+}
+.sync-confirmation summary {
+  cursor: pointer;
+  color: var(--link);
+}
+.sync-recovery {
+  margin-block-start: 0.4rem;
+  padding-block-start: 0.4rem;
+  border-block-start: 1px solid var(--divider);
+}
+.sync-recovery h3 {
+  margin: 0;
+  font-size: inherit;
+  color: var(--heading);
 }
 .auth-unavailable {
   display: block;
