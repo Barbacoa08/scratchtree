@@ -1,10 +1,10 @@
 {
-  "version": "0.3.5",
-  "notes": "Adds session Undo and Redo, move confirmations, and literal sidebar Search.",
+  "version": "0.3.6",
+  "notes": "Search Move destinations by note content and move notes into another note. On Mac, anyone can check for updates manually. Devices and synced accounts enabled for automatic checks also check hourly.",
   "platforms": {
     "darwin-aarch64": {
-      "url": "https://github.com/Barbacoa08/scratchtree/releases/download/v0.3.5/Scratchtree-0.3.5-aarch64.app.tar.gz",
-      "signature": "dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIHRhdXJpIHNlY3JldCBrZXkKUlVUaW83ZFZDaDRveElWaEtBMEV1empEWnd2UEFDMHhlYUxBKzNIcyttRk5qS09TWTFCOE1NKzFYck8va2Q0TFJLM3R3b1NaaWpKTFFWMVVZckx4aHFob0t6WEs4ODVyV0EwPQp0cnVzdGVkIGNvbW1lbnQ6IHRpbWVzdGFtcDoxNzk1NjE2NDg2CWZpbGU6U2NyYXRjaHRyZWUtMC4zLjUtYWFyY2g2NC5hcHAudGFyLmd6CXZlcnNpb246MC4zLjUKdUNQalZaZEhycmNnNzdyQ1JCTjIyUkpnbFJ2cEQ3VUxZbDd2czN2SkxEU0lRd1VaT1ZBVXdTSVJHbE1CbGN6UFVEWFd1V1ZXQXlRL2hGdjAzelZjQ0E9PQo="
+      "url": "https://github.com/Barbacoa08/scratchtree/releases/download/v0.3.6/Scratchtree-0.3.6-aarch64.app.tar.gz",
+      "signature": "dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIHRhdXJpIHNlY3JldCBrZXkKUlVUaW83ZFZDaDRveE5zaWRkZmhUd1Z3ZjBiQ0NuWlkyaFptdERadG9HMW9tMkN1MHA4dmkzaklubmNkcTgrTFdma0UxMmpwZWI2OTRvU3NFNUxuVk9Mc0lwQWdIVmdpN3dRPQp0cnVzdGVkIGNvbW1lbnQ6IHRpbWVzdGFtcDoxNzk1OTIyNzYzCWZpbGU6U2NyYXRjaHRyZWUtMC4zLjYtYWFyY2g2NC5hcHAudGFyLmd6CXZlcnNpb246MC4zLjYKdEorT2FDdjZ1NE1TTFE4MCtCV3FydmZ4UWcwdllFY1l3WSs0N01oSW9kWGVueEEyamVYeEM0OFFzR0sybWVaZVU4UGliYzFJMVhJcGR0QmJoMkdkQlE9PQo="
     }
   }
 }
