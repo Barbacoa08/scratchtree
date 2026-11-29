@@ -70,9 +70,9 @@ Mac comes first. Future iOS and Android companions are intended primarily for vi
 
 ## Desktop updates
 
-**Accepted.** Show **Update available** near the bottom of the left panel, above the account action, with the offered version and a full-width button. A configured desktop build checks when the workspace opens. Installation requires an explicit choice and a successful save. Direct-download Mac builds use a signed updater archive and preserve the DMG as a manual and recovery path. Arch Preview hands off to pacman and keeps the manual package download. Public feeds depend on private packaged acceptance. The Arch repository and its signing setup have a separate public rollout. The browser editor's existing **Check for updates** action has its own [deployment workflow](docs/RELEASING.md#web-editor-deployment).
+**Accepted.** On configured Mac builds, put **Check for Updates…** in the Scratchtree menu below **About Scratchtree**. Local-only users check manually. Automatic discovery at workspace load and the top of each hour requires an active paid subscription and sync enabled on that Mac. Before billing, a temporary account-bound grant can enable the same cadence on selected private alpha devices. Show **Update available** near the bottom of the left panel, above the account action, with the offered version and a full-width button. Installation requires an explicit choice and a successful save. The direct-download Mac app uses a signed updater archive and offers the DMG for manual installation and recovery. Arch Preview uses pacman or the manual package download. The browser editor's **Check for updates** action has its own [deployment workflow](docs/RELEASING.md#web-editor-deployment).
 
-The first updater-enabled Mac release is 0.3.2. Install its notarized DMG once to receive future offers. The initial feed points to 0.3.2, and the first live in-app upgrade remains to be verified when a newer release is published to the feed. [Release guide](docs/RELEASING.md#desktop-update-candidates)
+Scratchtree 0.3.2 was the first Mac release with the updater. Its initial feed advertised 0.3.2 itself. The release guide describes how to verify each new offer before publication. [Release guide](docs/RELEASING.md#desktop-update-candidates)
 
 ## Arch package signatures
 

@@ -1,9 +1,11 @@
 <script lang="ts">
   import { isTauri } from '@tauri-apps/api/core';
   import { isLinuxDesktop } from '../lib/platform/desktop-platform';
-  import { onMount, tick } from 'svelte';
+  import { onMount, tick, type Snippet } from 'svelte';
+  import { writable } from 'svelte/store';
   import { getAppearance } from '../lib/platform/appearance-context';
   import Workspace from '#lib/components/Workspace.svelte';
+  import DesktopUpdate from '../lib/components/DesktopUpdate.svelte';
   import type { CloseAdapter } from '../lib/platform/lifecycle';
   import type { Repository } from '../lib/platform/workspace';
   import type { AuthPort, SyncPort } from '../lib/sync/service-types';
@@ -12,7 +14,9 @@
   import { cloudConfiguration } from '../lib/sync/configuration';
   import {
     desktopUpdatePort,
+    macDesktopUpdates,
     type DesktopUpdatePort,
+    type DesktopUpdateWorkspace,
   } from '../lib/platform/desktop-updates';
   let auth: AuthPort | undefined = $state();
   let sync: SyncPort | undefined = $state();
@@ -20,6 +24,10 @@
   let ready = $state<((c: WorkspaceController) => void) | undefined>();
   let windowAdapter: CloseAdapter | undefined = $state();
   let desktopUpdates: DesktopUpdatePort | undefined = $state();
+  let updateWorkspace: DesktopUpdateWorkspace | undefined = $state();
+  let updateModalOpen = $state(false);
+  const syncAccount = writable<string | null>(null);
+  let stopAccount: (() => void) | undefined;
   const appearance = getAppearance();
   let phase = $state<'idle' | 'opening' | 'failed' | 'ready'>('idle');
   let retryButton = $state<HTMLButtonElement>();
@@ -107,7 +115,8 @@
           return;
         }
         session = candidate;
-        if (isTauri()) desktopUpdates = desktopUpdatePort;
+        if (isTauri() && !isLinuxDesktop())
+          stopAccount = candidate.observeEnabledSyncAccount(syncAccount.set);
         repository = candidate.repository;
         auth = candidate.auth;
         sync = candidate.sync;
@@ -132,67 +141,95 @@
     }
   }
   onMount(() => {
+    if (isTauri())
+      desktopUpdates = isLinuxDesktop()
+        ? { ...desktopUpdatePort, checkOnMount: true }
+        : macDesktopUpdates(syncAccount.subscribe);
     void open();
     return () => {
       openingController?.abort();
+      stopAccount?.();
       session?.close();
     };
   });
 </script>
 
-{#if phase === 'ready' && repository}<Workspace
-    {repository}
-    {auth}
-    {sync}
-    {windowAdapter}
-    {desktopUpdates}
-    appearance={appearance.preference}
-    onappearancechange={appearance.setPreference}
-    onready={ready}
-  />{:else}<main
-    class="startup-screen"
-    aria-labelledby={phase === 'failed' || showOpening
-      ? 'startup-title'
-      : undefined}
+{#if desktopUpdates}
+  <DesktopUpdate
+    port={desktopUpdates}
+    blocked={updateWorkspace?.blocked ?? false}
+    workspaceReady={updateWorkspace?.ready ?? false}
+    beforeInstall={async () => updateWorkspace?.beforeInstall() ?? 'blocked'}
+    onmodalchange={(open) => (updateModalOpen = open)}
+    focusWorkspace={() => updateWorkspace?.focusStream()}
   >
-    <div role="status">
-      {#if phase === 'opening' && showOpening}
-        <h1 id="startup-title">Opening your notes…</h1>
-        {#if explainKeychain}
-          <p>
-            If macOS asks for access to
-            <strong>“Scratchtree WebCrypto Master Key,”</strong>
-            respond in the macOS dialog. Scratchtree uses this key to keep you signed
-            in. Your notes will open automatically once they’re ready.
-          </p>
+    {#snippet children(footer)}
+      {@render shell(footer)}
+    {/snippet}
+  </DesktopUpdate>
+{:else}
+  {@render shell(undefined)}
+{/if}
+
+{#snippet shell(updateFooter: Snippet | undefined)}
+  {#if phase === 'ready' && repository}<Workspace
+      {repository}
+      {auth}
+      {sync}
+      {windowAdapter}
+      desktopUpdateFooter={updateFooter}
+      desktopUpdateOpen={updateModalOpen}
+      onDesktopUpdateWorkspace={updateFooter
+        ? (workspace) => (updateWorkspace = workspace)
+        : undefined}
+      appearance={appearance.preference}
+      onappearancechange={appearance.setPreference}
+      onready={ready}
+    />{:else}<main
+      class="startup-screen"
+      aria-labelledby={phase === 'failed' || showOpening
+        ? 'startup-title'
+        : undefined}
+    >
+      <div role="status">
+        {#if phase === 'opening' && showOpening}
+          <h1 id="startup-title">Opening your notes…</h1>
+          {#if explainKeychain}
+            <p>
+              If macOS asks for access to
+              <strong>“Scratchtree WebCrypto Master Key,”</strong>
+              respond in the macOS dialog. Scratchtree uses this key to keep you signed
+              in. Your notes will open automatically once they’re ready.
+            </p>
+          {/if}
         {/if}
-      {/if}
-    </div>
-    {#if phase === 'failed'}
-      <div role="alert">
-        <h1 id="startup-title">Couldn’t open your notes</h1>
-        <p>Scratchtree kept your existing library in place.</p>
       </div>
-      <button
-        type="button"
-        class="startup-retry"
-        bind:this={retryButton}
-        onclick={() => void open()}>Try again</button
-      >
-      <hr />
-      <p>
-        You can open a separate set of local notes. Scratchtree will remember
-        this choice for future launches, and your existing library will stay in
-        place.
-      </p>
-      <button
-        type="button"
-        class="startup-local"
-        bind:this={localRecoveryButton}
-        onclick={() => void open(true)}>Use separate local notes</button
-      >
-    {/if}
-  </main>{/if}
+      {#if phase === 'failed'}
+        <div role="alert">
+          <h1 id="startup-title">Couldn’t open your notes</h1>
+          <p>Scratchtree kept your existing library in place.</p>
+        </div>
+        <button
+          type="button"
+          class="startup-retry"
+          bind:this={retryButton}
+          onclick={() => void open()}>Try again</button
+        >
+        <hr />
+        <p>
+          You can open a separate set of local notes. Scratchtree will remember
+          this choice for future launches, and your existing library will stay
+          in place.
+        </p>
+        <button
+          type="button"
+          class="startup-local"
+          bind:this={localRecoveryButton}
+          onclick={() => void open(true)}>Use separate local notes</button
+        >
+      {/if}
+    </main>{/if}
+{/snippet}
 
 <style>
   .startup-screen {

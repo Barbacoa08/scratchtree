@@ -32,6 +32,7 @@ export class MemoryRepository implements Repository {
   delaySave: Promise<void> | null = null;
   delayCreate: Promise<void> | null = null;
   delayCheckpoint: Promise<void> | null = null;
+  delayLoad: Promise<void> | null = null;
   checkpointCalls = 0;
   failCheckpointCall: number | null = null;
   restoreText: string | null = null;
@@ -65,6 +66,7 @@ export class MemoryRepository implements Repository {
     return structuredClone(s);
   }
   async loadWorkspace() {
+    if (this.delayLoad) await this.delayLoad;
     this.check('load');
     return structuredClone(this.snapshot);
   }

@@ -19,8 +19,7 @@
   import ThemeSelector from './ThemeSelector.svelte';
   import SignInDialog from './SignInDialog.svelte';
   import SyncStatus from './SyncStatus.svelte';
-  import DesktopUpdate from './DesktopUpdate.svelte';
-  import type { DesktopUpdatePort } from '../platform/desktop-updates';
+  import type { DesktopUpdateWorkspace } from '../platform/desktop-updates';
   import type {
     AuthPort,
     AuthState,
@@ -72,7 +71,9 @@
     windowAdapter,
     browserBackup,
     webActions,
-    desktopUpdates,
+    desktopUpdateFooter,
+    desktopUpdateOpen = false,
+    onDesktopUpdateWorkspace,
     webSuspended = false,
     appearance = 'system',
     onappearancechange = () => {},
@@ -83,7 +84,9 @@
     windowAdapter?: CloseAdapter;
     browserBackup?: BrowserBackupFiles;
     webActions?: Snippet;
-    desktopUpdates?: DesktopUpdatePort;
+    desktopUpdateFooter?: Snippet;
+    desktopUpdateOpen?: boolean;
+    onDesktopUpdateWorkspace?: (workspace: DesktopUpdateWorkspace) => void;
     webSuspended?: boolean;
     appearance?: AppearancePreference;
     onappearancechange?: (preference: AppearancePreference) => void;
@@ -436,7 +439,6 @@
         mouseSelection = next;
     });
   });
-  let desktopUpdateOpen = $state(false);
   let windowClosePending = $state(false);
   let workspaceModal = $derived(
     !!viewState.preview ||
@@ -452,6 +454,14 @@
       (viewState.operation !== null && viewState.operation !== 'save') ||
       modal,
   );
+  $effect(() => {
+    onDesktopUpdateWorkspace?.({
+      ready: viewState.loaded,
+      blocked: operationBlocked || windowClosePending,
+      beforeInstall: checkpointForDesktopUpdate,
+      focusStream: () => stream?.focus({ preventScroll: true }),
+    });
+  });
   let blocked = $derived(operationBlocked || keyboardOrder !== null);
   let undoAvailable = $derived(
     viewState.historyRetryDirection !== 'redo' &&
@@ -2405,14 +2415,7 @@
             >
           </div>
         </div>
-        {#if desktopUpdates && viewState.loaded}
-          <DesktopUpdate
-            port={desktopUpdates}
-            blocked={operationBlocked || windowClosePending}
-            beforeInstall={checkpointForDesktopUpdate}
-            onmodalchange={(open) => (desktopUpdateOpen = open)}
-          />
-        {/if}
+        {@render desktopUpdateFooter?.()}
         {#if webActions}<div class="auth-footer">
             {@render webActions()}
           </div>{:else}<div class="auth-footer">

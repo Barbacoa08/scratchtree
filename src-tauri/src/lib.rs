@@ -133,6 +133,16 @@ async fn recovery_abort(
         .map_err(storage_error)?
 }
 
+#[cfg(target_os = "macos")]
+fn reveal_main_window(app: &tauri::AppHandle) {
+    let _ = app.show();
+    if let Some(window) = app.get_webview_window("main") {
+        let _ = window.unminimize();
+        let _ = window.show();
+        let _ = window.set_focus();
+    }
+}
+
 pub fn run() {
     let builder = tauri::Builder::default();
     #[allow(unused_mut)]
@@ -148,6 +158,10 @@ pub fn run() {
         )
         .plugin(tauri_plugin_clipboard_manager::init())
         .setup(|app| {
+            #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+            if desktop_update::mac::setup_menu(app.handle()).is_err() {
+                eprintln!("Scratchtree could not add the update menu command.");
+            }
             app.manage(window_geometry::GeometryState::new(
                 app.path().app_config_dir().ok(),
             ));
@@ -170,7 +184,10 @@ pub fn run() {
             recovery_append,
             recovery_finish,
             recovery_abort,
+            desktop_update::desktop_update_menu_ready,
+            desktop_update::desktop_update_alpha_eligible,
             desktop_update::desktop_update_check,
+            desktop_update::desktop_update_publish_offer,
             desktop_update::desktop_update_install
         ])
         .build(context)
@@ -179,12 +196,7 @@ pub fn run() {
             // Reuse the hidden webview: rebuilding it would lose session/editor state.
             #[cfg(target_os = "macos")]
             if matches!(event, tauri::RunEvent::Reopen { .. }) {
-                let _ = app.show();
-                if let Some(window) = app.get_webview_window("main") {
-                    let _ = window.unminimize();
-                    let _ = window.show();
-                    let _ = window.set_focus();
-                }
+                reveal_main_window(app);
             }
             #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
             if let tauri::RunEvent::ExitRequested { ref api, .. } = event {

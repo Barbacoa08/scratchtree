@@ -362,6 +362,23 @@ export class PersistentSession {
   attachController(controller: Controller) {
     this.controller = controller;
   }
+  observeEnabledSyncAccount(listener: (account: string | null) => void) {
+    let previous: string | null | undefined;
+    const stop = this.sync.subscribe(() => {
+      const account =
+        !this.closed &&
+        this.automatic &&
+        this.activation.mode === 'attached' &&
+        this.auth.state.phase === 'signed-in' &&
+        this.auth.state.authenticated
+          ? this.activation.account
+          : null;
+      if (account === previous) return;
+      previous = account;
+      listener(account);
+    });
+    return stop;
+  }
   private check() {
     if (this.closed) throw Error('Session closed.');
   }

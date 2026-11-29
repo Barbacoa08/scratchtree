@@ -6,6 +6,30 @@ use url::Url;
 const MANIFEST_LIMIT: usize = 64 * 1024;
 const NOTES_LIMIT: usize = 8 * 1024;
 
+#[cfg(any(test, all(target_os = "macos", target_arch = "aarch64")))]
+const ALPHA_GRANT_LIMIT: usize = 512;
+
+#[cfg(any(test, all(target_os = "macos", target_arch = "aarch64")))]
+fn alpha_grant_matches(bytes: &[u8], account: &str) -> bool {
+    #[derive(Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct AlphaGrant {
+        version: u8,
+        account: String,
+    }
+
+    if bytes.len() > ALPHA_GRANT_LIMIT
+        || account.len() != 64
+        || !account
+            .bytes()
+            .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
+    {
+        return false;
+    }
+    serde_json::from_slice::<AlphaGrant>(bytes)
+        .is_ok_and(|grant| grant.version == 1 && grant.account == account)
+}
+
 #[derive(Serialize)]
 pub(crate) struct Offer {
     platform: &'static str,
@@ -183,28 +207,47 @@ struct MacOffers {
     latest: Option<MacRelease>,
     available: bool,
     installed: bool,
+    staged: Option<(String, Option<MacRelease>)>,
 }
 
 #[cfg(any(test, all(target_os = "macos", target_arch = "aarch64")))]
 impl MacOffers {
-    fn record(&mut self, release: Option<MacRelease>) -> Result<()> {
+    fn validate(&self, release: Option<&MacRelease>) -> Result<()> {
         if self.installed {
             return Err(update_in_progress());
         }
-        let Some(release) = release else {
-            self.available = false;
-            return Ok(());
-        };
-        if self.latest.as_ref().is_some_and(|existing| {
-            release.version.cmp_precedence(&existing.version).is_lt()
+        if let (Some(release), Some(existing)) = (release, self.latest.as_ref()) {
+            if release.version.cmp_precedence(&existing.version).is_lt()
                 || (existing.version == release.version
                     && existing.platforms.apple_silicon != release.platforms.apple_silicon)
-        }) {
-            return Err(invalid_metadata());
+            {
+                return Err(invalid_metadata());
+            }
         }
-        self.latest = Some(release);
-        self.available = true;
         Ok(())
+    }
+
+    fn record(&mut self, release: Option<MacRelease>) -> Result<()> {
+        self.validate(release.as_ref())?;
+        self.available = release.is_some();
+        if self.available {
+            self.latest = release;
+        }
+        Ok(())
+    }
+
+    fn stage(&mut self, request: String, release: Option<MacRelease>) -> Result<()> {
+        self.validate(release.as_ref())?;
+        self.staged = Some((request, release));
+        Ok(())
+    }
+
+    fn publish(&mut self, request: &str) -> Result<()> {
+        let (_, release) = self
+            .staged
+            .take_if(|(id, _)| id == request)
+            .ok_or_else(stale_update)?;
+        self.record(release)
     }
 
     fn for_install(&self, version: &str) -> Result<&MacRelease> {
@@ -215,16 +258,19 @@ impl MacOffers {
                 }
             }
         }
-        Err(error(
-            "update_stale",
-            "Check for updates again before installing.",
-        ))
+        Err(stale_update())
     }
 
     fn finish_install(&mut self) {
         self.available = false;
         self.installed = true;
+        self.staged = None;
     }
+}
+
+#[cfg(any(test, all(target_os = "macos", target_arch = "aarch64")))]
+fn stale_update() -> crate::model::AppError {
+    error("update_stale", "Check for updates again before installing.")
 }
 
 #[cfg(any(test, all(target_os = "macos", target_arch = "aarch64")))]
@@ -241,9 +287,38 @@ use tauri::AppHandle;
 const CHECK_TIMEOUT: Duration = Duration::from_secs(15);
 
 #[tauri::command]
-pub(crate) async fn desktop_update_check(app: AppHandle) -> Result<Option<Offer>> {
+pub(crate) fn desktop_update_menu_ready(app: AppHandle) -> Result<()> {
     #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
-    return mac::check(app).await;
+    return mac::enable_menu(&app);
+
+    #[cfg(not(all(target_os = "macos", target_arch = "aarch64")))]
+    {
+        let _ = app;
+        Ok(())
+    }
+}
+
+#[tauri::command]
+pub(crate) async fn desktop_update_alpha_eligible(app: AppHandle, account: String) -> bool {
+    #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+    return tauri::async_runtime::spawn_blocking(move || mac::alpha_eligible(&app, &account))
+        .await
+        .unwrap_or(false);
+
+    #[cfg(not(all(target_os = "macos", target_arch = "aarch64")))]
+    {
+        let _ = (app, account);
+        false
+    }
+}
+
+#[tauri::command]
+pub(crate) async fn desktop_update_check(app: AppHandle, request: String) -> Result<Option<Offer>> {
+    #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+    return mac::check(app, request).await;
+
+    #[cfg(not(all(target_os = "macos", target_arch = "aarch64")))]
+    let _ = request;
 
     #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
     {
@@ -267,6 +342,18 @@ pub(crate) async fn desktop_update_check(app: AppHandle) -> Result<Option<Offer>
     {
         let _ = app;
         Ok(None)
+    }
+}
+
+#[tauri::command]
+pub(crate) fn desktop_update_publish_offer(app: AppHandle, request: String) -> Result<()> {
+    #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+    return mac::publish_offer(&app, &request);
+
+    #[cfg(not(all(target_os = "macos", target_arch = "aarch64")))]
+    {
+        let _ = (app, request);
+        Ok(())
     }
 }
 
@@ -354,11 +441,12 @@ pub(crate) mod mac {
         atomic::{AtomicU8, Ordering},
         Arc,
     };
-    use tauri::{async_runtime::Mutex, ExitRequestApi, Manager};
+    use tauri::{async_runtime::Mutex, menu::MenuItem, Emitter, ExitRequestApi, Manager, Wry};
     use tauri_plugin_updater::{Update, UpdaterExt};
 
     const RELEASE_ID: &str = "tech.barbajoe.scratchtree";
     const PROBE_ID: &str = "tech.barbajoe.scratchtree.updater-probe";
+    const CHECK_MENU_ID: &str = "scratchtree-check-for-updates";
     const MAC_TARGET: &str = "darwin-aarch64";
     const ARCHIVE_LIMIT: usize = 128 * 1024 * 1024;
     const UNPACKED_LIMIT: u64 = 512 * 1024 * 1024;
@@ -435,6 +523,63 @@ pub(crate) mod mac {
         builder
             .plugin(tauri_plugin_updater::Builder::new().build())
             .manage(State::default())
+            .on_menu_event(|app, event| {
+                if event.id() == CHECK_MENU_ID {
+                    crate::reveal_main_window(app);
+                    let _ = app.emit_to("main", CHECK_MENU_ID, ());
+                }
+            })
+    }
+
+    pub(crate) fn setup_menu(app: &AppHandle) -> tauri::Result<()> {
+        if !matches!(channel(app), Ok(Some(_))) {
+            return Ok(());
+        }
+        let Some(menu) = app.menu() else {
+            return Ok(());
+        };
+        let items = menu.items()?;
+        let Some(scratchtree) = items.first().and_then(|item| item.as_submenu()) else {
+            return Ok(());
+        };
+        let item = MenuItem::with_id(
+            app,
+            CHECK_MENU_ID,
+            "Check for Updates…",
+            false,
+            None::<&str>,
+        )?;
+        scratchtree.insert(&item, 1)?;
+        app.manage(item);
+        Ok(())
+    }
+
+    pub(super) fn enable_menu(app: &AppHandle) -> Result<()> {
+        if let Some(item) = app.try_state::<MenuItem<Wry>>() {
+            item.set_enabled(true).map_err(|_| configuration_error())?;
+        }
+        Ok(())
+    }
+
+    pub(super) fn alpha_eligible(app: &AppHandle, account: &str) -> bool {
+        if !matches!(channel(app), Ok(Some(_))) {
+            return false;
+        }
+        let Ok(config) = app.path().app_config_dir() else {
+            return false;
+        };
+        let path = config.join("updater-alpha-grant.json");
+        if !fs::symlink_metadata(&path).is_ok_and(|entry| entry.is_file()) {
+            return false;
+        }
+        let Ok(file) = File::open(path) else {
+            return false;
+        };
+        let mut bytes = Vec::new();
+        file.take((ALPHA_GRANT_LIMIT + 1) as u64)
+            .read_to_end(&mut bytes)
+            .is_ok()
+            && alpha_grant_matches(&bytes, account)
     }
 
     fn channel(app: &AppHandle) -> Result<Option<Channel>> {
@@ -477,7 +622,7 @@ pub(crate) mod mac {
             && contents.parent().and_then(Path::extension) == Some(OsStr::new("app"))
     }
 
-    pub(super) async fn check(app: AppHandle) -> Result<Option<Offer>> {
+    pub(super) async fn check(app: AppHandle, request: String) -> Result<Option<Offer>> {
         let Some(channel) = channel(&app)? else {
             return Ok(None);
         };
@@ -486,6 +631,7 @@ pub(crate) mod mac {
         if offers.installed {
             return Err(update_in_progress());
         }
+        offers.staged = None;
         let body = fetch_manifest(channel.endpoint.clone()).await?;
         let release = body
             .as_deref()
@@ -497,8 +643,16 @@ pub(crate) mod mac {
             version: release.version.to_string(),
             notes: release.notes.clone(),
         });
-        offers.record(release)?;
+        offers.stage(request, release)?;
         Ok(offer)
+    }
+
+    pub(super) fn publish_offer(app: &AppHandle, request: &str) -> Result<()> {
+        app.state::<State>()
+            .offers
+            .try_lock()
+            .map_err(|_| update_in_progress())?
+            .publish(request)
     }
 
     pub(super) async fn install(app: AppHandle, version: String) -> Result<()> {
@@ -942,6 +1096,23 @@ mod tests {
         "https://github.com/Barbacoa08/scratchtree/releases/download/v0.2.9/Scratchtree-0.2.9-aarch64.app.tar.gz";
 
     #[test]
+    fn the_alpha_grant_requires_one_exact_derived_account() {
+        let account = "a".repeat(64);
+        let grant = format!(r#"{{"version":1,"account":"{account}"}}"#);
+        assert!(alpha_grant_matches(grant.as_bytes(), &account));
+        assert!(!alpha_grant_matches(grant.as_bytes(), &"b".repeat(64)));
+        assert!(!alpha_grant_matches(b"not json", &account));
+        assert!(!alpha_grant_matches(
+            br#"{"version":1,"account":"someone@example.invalid"}"#,
+            "someone@example.invalid"
+        ));
+        assert!(!alpha_grant_matches(
+            format!("{grant}{}", " ".repeat(512)).as_bytes(),
+            &account
+        ));
+    }
+
+    #[test]
     fn configured_metadata_endpoints_are_static_and_first_party() {
         assert!(metadata_endpoint(None).unwrap().is_none());
         assert_eq!(
@@ -1090,5 +1261,19 @@ mod tests {
         book.finish_install();
         assert!(book.for_install("0.2.9").is_err());
         assert!(book.record(None).is_err());
+    }
+
+    #[test]
+    fn staged_discovery_cannot_withdraw_an_offer_without_its_exact_acknowledgment() {
+        let release = MacRelease::parse(&mac_manifest(MAC_ASSET, "c2ln"), None).unwrap();
+        let mut book = MacOffers::default();
+        book.stage("found".into(), Some(release)).unwrap();
+        assert!(book.for_install("0.2.9").is_err());
+        book.publish("found").unwrap();
+        book.stage("withdrawn".into(), None).unwrap();
+        assert!(book.publish("stale").is_err());
+        assert!(book.for_install("0.2.9").is_ok());
+        book.publish("withdrawn").unwrap();
+        assert!(book.for_install("0.2.9").is_err());
     }
 }

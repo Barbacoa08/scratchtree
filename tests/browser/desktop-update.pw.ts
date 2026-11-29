@@ -1,5 +1,209 @@
 import { expect, test } from '@playwright/test';
 
+test('local-only users get a manual check without a startup or hourly request', async ({
+  page,
+}) => {
+  await page.clock.install({ time: new Date(2026, 10, 28, 9, 58) });
+  await page.goto('/?fixture&desktopUpdate=mac-current');
+  const editor = page.getByRole('textbox', { name: 'New note Markdown' });
+  await editor.focus();
+  await page.clock.fastForward(3 * 3_600_000);
+  expect(
+    await page.evaluate(() => (window as any).__desktopUpdateTest.checks),
+  ).toBe(0);
+  await page.evaluate(() => (window as any).__desktopUpdateTest.manualCheck());
+  const dialog = page.getByRole('dialog', { name: 'Scratchtree updates' });
+  await expect(dialog.getByRole('status')).toHaveText(
+    'Scratchtree is up to date.',
+  );
+  await page.keyboard.press('Escape');
+  await expect(editor).toBeFocused();
+});
+
+test('a manual check shares discovery already in flight and opens the available offer', async ({
+  page,
+}) => {
+  await page.goto('/?fixture&desktopUpdate=mac-held');
+  await expect
+    .poll(() =>
+      page.evaluate(() => (window as any).__desktopUpdateTest?.checks),
+    )
+    .toBe(1);
+  await page.evaluate(() => (window as any).__desktopUpdateTest.manualCheck());
+  await expect(
+    page.getByRole('status').filter({ hasText: 'Checking for updates' }),
+  ).toBeVisible();
+  await page.evaluate(() => (window as any).__desktopUpdateTest.finishCheck());
+  await expect(
+    page.getByRole('dialog', { name: 'Update to Scratchtree 0.2.9' }),
+  ).toBeVisible();
+  expect(
+    await page.evaluate(() => (window as any).__desktopUpdateTest.checks),
+  ).toBe(1);
+});
+
+test('sign-out suppresses a late automatic result and stops later checks', async ({
+  page,
+}) => {
+  await page.clock.install({ time: new Date(2026, 10, 28, 9, 58) });
+  await page.goto('/?fixture&desktopUpdate=mac-held');
+  await expect
+    .poll(() =>
+      page.evaluate(() => (window as any).__desktopUpdateTest?.checks),
+    )
+    .toBe(1);
+  await page.evaluate(() => {
+    const fixture = (window as any).__desktopUpdateTest;
+    fixture.setEligible(false);
+    fixture.finishCheck();
+  });
+  await page.clock.fastForward(3 * 3_600_000);
+  await expect(
+    page.getByRole('region', { name: 'Scratchtree update' }),
+  ).toHaveCount(0);
+  expect(
+    await page.evaluate(() => (window as any).__desktopUpdateTest.checks),
+  ).toBe(1);
+  expect(
+    await page.evaluate(() => (window as any).__desktopUpdateTest.published),
+  ).toEqual([]);
+});
+
+test('reattaching during an old check queues one check for the new session', async ({
+  page,
+}) => {
+  await page.goto('/?fixture&desktopUpdate=mac-held');
+  await expect
+    .poll(() =>
+      page.evaluate(() => (window as any).__desktopUpdateTest?.checks),
+    )
+    .toBe(1);
+  await page.evaluate(() => {
+    const fixture = (window as any).__desktopUpdateTest;
+    fixture.setEligible(false);
+    fixture.setEligible(true);
+    fixture.holdCheck = false;
+    fixture.finishCheck();
+  });
+  await expect(
+    page.getByRole('region', { name: 'Scratchtree update' }),
+  ).toBeVisible();
+  expect(
+    await page.evaluate(() => (window as any).__desktopUpdateTest.checks),
+  ).toBe(2);
+  expect(
+    await page.evaluate(() => (window as any).__desktopUpdateTest.published),
+  ).toEqual(['0.2.9']);
+});
+
+test('removing the alpha grant stops scheduled network discovery on the running app', async ({
+  page,
+}) => {
+  await page.clock.install({ time: new Date(2026, 10, 28, 9, 58) });
+  await page.goto('/?fixture&desktopUpdate=mac');
+  await expect(page.getByRole('button', { name: 'Update now' })).toBeVisible();
+  await page.evaluate(() => {
+    (window as any).__desktopUpdateTest.grant = false;
+  });
+  await page.clock.fastForward(2 * 3_600_000);
+  expect(
+    await page.evaluate(() => (window as any).__desktopUpdateTest.checks),
+  ).toBe(1);
+});
+
+test('a scheduled check leaves the focused offer usable after discovery', async ({
+  page,
+}) => {
+  await page.clock.install({ time: new Date(2026, 10, 28, 9, 58) });
+  await page.goto('/?fixture&desktopUpdate=mac');
+  const button = page.getByRole('button', { name: 'Update now' });
+  await button.focus();
+  await page.evaluate(() => {
+    (window as any).__desktopUpdateTest.holdCheck = true;
+  });
+  await page.clock.fastForward(120_000);
+  await expect(button).toBeFocused();
+  await page.evaluate(() => (window as any).__desktopUpdateTest.finishCheck());
+  await expect(button).toBeEnabled();
+  await expect(button).toBeFocused();
+});
+
+test('a failed manual check can retry from the status dialog', async ({
+  page,
+}) => {
+  await page.goto('/?fixture&desktopUpdate=mac-current');
+  await expect(
+    page.getByRole('textbox', { name: 'New note Markdown' }),
+  ).toBeVisible();
+  await page.evaluate(() => {
+    const fixture = (window as any).__desktopUpdateTest;
+    fixture.failCheck = true;
+    fixture.manualCheck();
+  });
+  const dialog = page.getByRole('dialog', { name: 'Scratchtree updates' });
+  await expect(dialog.getByRole('alert')).toContainText('Could not check');
+  await page.evaluate(() => {
+    (window as any).__desktopUpdateTest.failCheck = false;
+  });
+  await dialog.getByRole('button', { name: 'Retry' }).click();
+  await expect(dialog.getByRole('status')).toHaveText(
+    'Scratchtree is up to date.',
+  );
+});
+
+test('a manual update check survives library loading', async ({ page }) => {
+  await page.goto('/?fixture&desktopUpdate=mac-loading');
+  await expect(
+    page.getByRole('region', { name: 'Library loading' }),
+  ).toBeVisible();
+  await page.evaluate(() => (window as any).__desktopUpdateTest.manualCheck());
+  await expect(
+    page.getByRole('dialog', { name: 'Scratchtree updates' }),
+  ).toBeVisible();
+  await page.evaluate(() => (window as any).__desktopUpdateTest.finishLoad());
+  await expect(
+    page.getByRole('region', { name: 'Library loading' }),
+  ).toHaveCount(0);
+  await page.evaluate(() => (window as any).__desktopUpdateTest.finishCheck());
+  await expect(
+    page.getByRole('dialog', { name: 'Update to Scratchtree 0.2.9' }),
+  ).toBeVisible();
+  await page.keyboard.press('Escape');
+  await expect(page.getByRole('region', { name: 'Note stream' })).toBeFocused();
+});
+
+test('publication accepted before sign-out keeps the same offer in the sidebar and installer', async ({
+  page,
+}) => {
+  await page.goto('/?fixture&desktopUpdate=mac-held');
+  await expect
+    .poll(() =>
+      page.evaluate(() => (window as any).__desktopUpdateTest?.checks),
+    )
+    .toBe(1);
+  await page.evaluate(() => {
+    const fixture = (window as any).__desktopUpdateTest;
+    fixture.holdPublication = true;
+    fixture.finishCheck();
+  });
+  await expect
+    .poll(() =>
+      page.evaluate(() => (window as any).__desktopUpdateTest.publications),
+    )
+    .toBe(1);
+  await page.evaluate(() => {
+    const fixture = (window as any).__desktopUpdateTest;
+    fixture.setEligible(false);
+    fixture.finishPublication();
+  });
+  await expect(
+    page.getByRole('region', { name: 'Scratchtree update' }),
+  ).toContainText('0.2.9');
+  expect(
+    await page.evaluate(() => (window as any).__desktopUpdateTest.published),
+  ).toEqual(['0.2.9']);
+});
+
 test('the footer is hidden when the native update check has no offer', async ({
   page,
 }) => {
