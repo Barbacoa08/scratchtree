@@ -183,17 +183,21 @@ test('footer order, themes, focus trap, and screenshots', async ({ page }) => {
   await expect(
     nav.getByRole('button', { name: 'Sign in / sign up' }),
   ).toBeVisible();
-  const names = await nav
-    .locator('.backup-actions button, .auth-footer button')
-    .allTextContents();
-  expect(names.map((name) => name.trim())).toEqual([
+  const footerButtons = nav.locator(
+    '.backup-actions button, .auth-footer button',
+  );
+  const names = [
     'Trash',
     'Export backup',
     'Restore backup',
     'Undo',
     'Redo',
     'Sign in / sign up',
-  ]);
+  ];
+  await expect(footerButtons).toHaveCount(names.length);
+  for (const [index, name] of names.entries()) {
+    await expect(footerButtons.nth(index)).toHaveAccessibleName(name);
+  }
   await expect(nav.locator('.auth-footer')).toHaveCSS(
     'border-top-width',
     '1px',

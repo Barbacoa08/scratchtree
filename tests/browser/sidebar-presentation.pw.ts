@@ -133,12 +133,12 @@ for (const large of [false, true]) {
     const sidebar = page.getByRole('complementary', {
       name: 'Editor navigation',
     });
-    for (const selector of [
-      '.sidebar-search',
-      '.tree-navigation > button',
-      '.backup-actions button:last-child',
+    for (const control of [
+      sidebar.locator('.sidebar-search'),
+      sidebar.getByRole('button', { name: 'Root', exact: true }),
+      sidebar.getByRole('button', { name: 'Restore backup', exact: true }),
     ]) {
-      const centers = await sidebar.locator(selector).evaluate((el) => {
+      const centers = await control.evaluate((el) => {
         const svg = el.querySelector('svg')!.getBoundingClientRect();
         const range = document.createRange();
         const text = Array.from(el.childNodes).find(
