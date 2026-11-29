@@ -179,7 +179,8 @@ test('restoring the open Trash tree through search follows its valid live locati
   await card(page, ids[1]).click();
   await page.keyboard.press('ArrowRight');
   await page.getByRole('searchbox').fill('parent');
-  await card(page, ids[1]).dblclick();
+  await card(page, ids[1]).click();
+  await page.keyboard.press('e');
   await edit(page).fill('parent revised');
   await restore(page).click();
   await expect(page.locator('h1')).toHaveText('Root / parent revised');

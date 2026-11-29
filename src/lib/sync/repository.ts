@@ -1193,7 +1193,7 @@ export class DexieRepository implements Repository {
     }
     return [];
   }
-  private async discardRejectedHistory(
+  private async discardRejectedIntent(
     intent: PendingIntent | undefined,
     error: unknown,
   ) {
@@ -1202,10 +1202,14 @@ export class DexieRepository implements Repository {
       (error instanceof Error &&
         'code' in error &&
         error.code === 'structure_changed');
+    const command = intent?.command;
+    const exactTransition =
+      command?.kind === 'transitionLocation' &&
+      command.request.expectedChildId !== undefined;
     if (
       !intent ||
       intent.localApplied ||
-      !historyOperationId(intent.command) ||
+      (!exactTransition && !historyOperationId(intent.command)) ||
       !rejected
     )
       return;
@@ -1461,7 +1465,7 @@ export class DexieRepository implements Repository {
           pending?.localApplied ?? false,
         );
       } catch (error) {
-        await this.discardRejectedHistory(pending, error);
+        await this.discardRejectedIntent(pending, error);
         throw error;
       }
       if (
@@ -1626,7 +1630,7 @@ export class DexieRepository implements Repository {
         return { workspace: next.snapshot, removedIds: removed };
       });
       const result = await commit.catch(async (error: unknown) => {
-        await this.discardRejectedHistory(intent, error);
+        await this.discardRejectedIntent(intent, error);
         throw error;
       });
       if (tracked) this.lastHistoryWrite = fingerprint;

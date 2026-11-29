@@ -222,11 +222,13 @@
   }
   let interaction = 0;
   let creating = false;
+  let searchEnterHeld = false;
   let captureRetry: {
     identity: object;
     epoch: number;
     interaction: number;
   } | null = null;
+  let searchRevealRetry: { identity: object; id: string } | null = null;
   function retainCaptureRetry(request: number) {
     const identity = controller.commandRetryIdentity;
     if (identity)
@@ -398,6 +400,11 @@
           viewState.location.scope,
         )
       : siblingEntries,
+  );
+  let selectedSearchIndex = $derived(
+    viewState.query.trim()
+      ? visibleNotes.findIndex((item) => item.id === selected)
+      : -1,
   );
   let activeNote = $derived(
     viewState.snapshot.items.find((n) => n.id === viewState.activeKey),
@@ -633,6 +640,50 @@
       openingMove = false;
     }
   }
+  async function revealSelectedResult(id: string) {
+    if (
+      navigationBlocked ||
+      !viewState.query.trim() ||
+      !visibleNotes.some((item) => item.id === id)
+    )
+      return;
+    navigation.cancel();
+    const request = ++interaction,
+      epoch = workspaceEpoch,
+      focus = observeSubmissionFocus();
+    try {
+      const retryBefore = controller.commandRetryIdentity;
+      const revealed = await controller.revealSearchResult(id);
+      if (epoch !== workspaceEpoch) return;
+      if (revealed) await finishSearchReveal(id, request, focus.mayRestore);
+      else {
+        const identity = controller.commandRetryIdentity;
+        if (identity && identity !== retryBefore)
+          searchRevealRetry = { identity, id };
+      }
+    } finally {
+      focus.stop();
+    }
+  }
+  async function finishSearchReveal(
+    id: string,
+    request: number,
+    mayFocus: () => boolean,
+  ) {
+    const { query, snapshot, location } = controller.state;
+    if (
+      request !== interaction ||
+      query ||
+      !directEntries(snapshot, location).some((item) => item.id === id)
+    )
+      return;
+    setSelected(id);
+    selection.remember(location, id);
+    await tick();
+    if (request !== interaction) return;
+    if (mayFocus()) stream?.focus({ preventScroll: true });
+    scrollSelection();
+  }
   async function writeNote() {
     if (blocked || creating) return;
     const target = shownEntries.find((entry) => entry.id === selected);
@@ -697,6 +748,7 @@
         paletteRetry = null;
         undoRetry = null;
         captureRetry = null;
+        searchRevealRetry = null;
         palette = null;
         moveSession = null;
         selection.clear();
@@ -854,14 +906,14 @@
     }
     // Capture only global navigation keys before CodeMirror's comment keymap.
     window.addEventListener('keydown', globalCommands, true);
-    window.addEventListener('keyup', releaseCommand);
-    window.addEventListener('blur', clearCommand);
+    window.addEventListener('keyup', releaseKeys);
+    window.addEventListener('blur', clearHeldKeys);
     window.addEventListener('dragend', clearDrag);
     window.addEventListener('dragover', defaultOwnedDragOver, true);
     window.addEventListener('dragover', finishOwnedDragOver);
     window.addEventListener('drop', rejectFileDrop, true);
     window.addEventListener('drop', cancelUnhandledDrop);
-    document.addEventListener('visibilitychange', clearCommand);
+    document.addEventListener('visibilitychange', clearHeldKeys);
     updateHintContext();
     document.addEventListener('focusin', updateHintContext);
     document.addEventListener('focusout', updateHintContext);
@@ -895,7 +947,7 @@
       disposed = true;
       detachMouseHistory();
       reorderMotion?.destroy();
-      clearCommand();
+      clearHeldKeys();
       clearDrag();
       window.removeEventListener('dragend', clearDrag);
       window.removeEventListener('dragover', defaultOwnedDragOver, true);
@@ -903,9 +955,9 @@
       window.removeEventListener('drop', rejectFileDrop, true);
       window.removeEventListener('drop', cancelUnhandledDrop);
       window.removeEventListener('keydown', globalCommands, true);
-      window.removeEventListener('keyup', releaseCommand);
-      window.removeEventListener('blur', clearCommand);
-      document.removeEventListener('visibilitychange', clearCommand);
+      window.removeEventListener('keyup', releaseKeys);
+      window.removeEventListener('blur', clearHeldKeys);
+      document.removeEventListener('visibilitychange', clearHeldKeys);
       for (const cleanup of focusRequestCleanups) cleanup();
       document.removeEventListener('focusin', updateHintContext);
       document.removeEventListener('focusout', updateHintContext);
@@ -1166,7 +1218,12 @@
       )
     )
       return;
-    void edit(id);
+    if (viewState.query.trim() && visibleNotes.some((item) => item.id === id)) {
+      if (navigationBlocked) return;
+      // The pointer's word selection would suppress shortcuts after the reveal.
+      window.getSelection()?.removeAllRanges();
+      void revealSelectedResult(id);
+    } else void edit(id);
   }
   function currentEntries() {
     const state = controller.state;
@@ -1273,6 +1330,10 @@
           ? captureRetry
           : null;
       const ownsCapture = capture?.interaction === request - 1;
+      const reveal =
+        searchRevealRetry?.identity === controller.mutationRetryIdentity
+          ? searchRevealRetry
+          : null;
       if (undo) undoPending = undoing = true;
       const retry =
         paletteRetry?.identity === controller.mutationRetryIdentity &&
@@ -1284,6 +1345,12 @@
         palette.error = '';
       }
       const ok = await controller.retryMutation();
+      if (reveal && searchRevealRetry === reveal) {
+        const identity = controller.commandRetryIdentity;
+        searchRevealRetry = !ok && identity ? { ...reveal, identity } : null;
+        if (ok) await finishSearchReveal(reveal.id, request, focus.mayRestore);
+        return;
+      }
       if (capture) {
         if (ok) captureRetry = null;
         else if (controller.commandRetryIdentity)
@@ -1874,11 +1941,14 @@
   function secondaryModifier(event: KeyboardEvent) {
     return linuxDesktop ? event.metaKey : event.ctrlKey;
   }
-  function clearCommand() {
+  function clearHeldKeys() {
     commandHeld = false;
+    searchEnterHeld = false;
   }
-  function releaseCommand(event: KeyboardEvent) {
-    if (event.key === commandKey || !primaryModifier(event)) clearCommand();
+  function releaseKeys(event: KeyboardEvent) {
+    if (event.key === commandKey || !primaryModifier(event))
+      commandHeld = false;
+    if (event.key === 'Enter') searchEnterHeld = false;
   }
   function globalCommands(event: KeyboardEvent) {
     if (event.key === commandKey && !event.isComposing) commandHeld = true;
@@ -2037,7 +2107,13 @@
       void copy(selected);
     } else if ((key === 'enter' || key === 'arrowright') && selectedNote) {
       event.preventDefault();
-      void openTree(selectedNote.id);
+      const reveal = key === 'enter' && !!viewState.query.trim();
+      if (key === 'enter' && event.repeat && (reveal || searchEnterHeld))
+        return;
+      if (reveal) {
+        searchEnterHeld = true;
+        void revealSelectedResult(selectedNote.id);
+      } else void openTree(selectedNote.id);
     } else if (key === 'arrowleft' && viewState.ownerId !== null) {
       event.preventDefault();
       void openTree(
@@ -2047,15 +2123,13 @@
       );
     } else if (key === 'arrowup' || key === 'arrowdown') {
       event.preventDefault();
-      const index = shownEntries.findIndex((n) => n.id === selected);
+      const entries = viewState.query.trim() ? visibleNotes : shownEntries;
+      const index = entries.findIndex((n) => n.id === selected);
       const next =
-        shownEntries[
+        entries[
           Math.max(
             0,
-            Math.min(
-              shownEntries.length - 1,
-              index + (key === 'arrowup' ? -1 : 1),
-            ),
+            Math.min(entries.length - 1, index + (key === 'arrowup' ? -1 : 1)),
           )
         ];
       if (next) {
@@ -2076,11 +2150,32 @@
       )
     );
   }
+  function updateSearchQuery(query: string) {
+    ++interaction;
+    controller.setQuery(query);
+  }
   function searchKey(event: KeyboardEvent) {
-    if (event.key === 'Escape' && !event.isComposing) {
+    if (event.isComposing) return;
+    if (event.key === 'Escape') {
       event.preventDefault();
-      controller.setQuery('');
+      updateSearchQuery('');
       stream?.focus();
+    } else if (
+      event.key === 'Tab' &&
+      !event.shiftKey &&
+      !event.metaKey &&
+      !event.ctrlKey &&
+      !event.altKey &&
+      !selectionBlocked &&
+      viewState.query.trim() &&
+      visibleNotes.length &&
+      stream
+    ) {
+      event.preventDefault();
+      ++interaction;
+      if (selectedSearchIndex === -1) setSelected(visibleNotes[0].id);
+      stream.focus({ preventScroll: true });
+      scrollSelection();
     }
   }
   function toggleDetails(event: MouseEvent) {
@@ -2344,7 +2439,7 @@
             placeholder="Search"
             bind:this={search}
             value={viewState.query}
-            oninput={(event) => controller.setQuery(event.currentTarget.value)}
+            oninput={(event) => updateSearchQuery(event.currentTarget.value)}
             onkeydown={searchKey}
             disabled={modal}
           />
@@ -2497,15 +2592,38 @@
             {/key}
           {/if}
         </div>
-        <p class="sr-only" aria-live="polite">
-          {mouseSelection.ids.length}
-          {mouseSelection.ids.length === 1 ? 'note selected' : 'notes selected'}
+        <p
+          id="note-selection"
+          class="sr-only"
+          aria-live="polite"
+          aria-atomic="true"
+        >
+          {#if selectedSearchIndex !== -1}
+            {@const result = visibleNotes[selectedSearchIndex]}
+            Result {selectedSearchIndex + 1} of {visibleNotes.length}.
+            {itemLabel(result)}. {locationHierarchy.label(result.parentId)
+              .text}.
+          {:else}
+            {mouseSelection.ids.length}
+            {mouseSelection.ids.length === 1
+              ? 'note selected'
+              : 'notes selected'}
+          {/if}
         </p>
+        {#if viewState.query.trim() && visibleNotes.length}
+          <span id="search-results-keys" hidden>
+            Search results. Use Up and Down to select a result, and Enter to go
+            to it.
+          </span>
+        {/if}
         <!-- The focusable region is the keyboard navigation surface; card selection has named controls. -->
         <!-- svelte-ignore a11y_no_noninteractive_tabindex, a11y_click_events_have_key_events, a11y_no_noninteractive_element_interactions -->
         <section
           class="note-stream"
           aria-label="Note stream"
+          aria-describedby={viewState.query.trim() && visibleNotes.length
+            ? 'search-results-keys note-selection'
+            : undefined}
           tabindex="0"
           bind:this={stream}
           onclick={(event) => void clearStreamSelection(event)}

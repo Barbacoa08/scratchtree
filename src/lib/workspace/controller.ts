@@ -845,17 +845,24 @@ export class WorkspaceController {
     at: Location,
     clearQuery = false,
     promoteDestination = false,
+    reveal?: { id: string; queryRevision: number },
   ) {
-    const queryRevision = this.queryRevision,
+    const queryRevision = reveal?.queryRevision ?? this.queryRevision,
       intent = ++this.viewIntent;
     const to = { ...at };
-    const retry = () => this.navigate(key, to, clearQuery, promoteDestination);
+    const retry = () =>
+      this.navigate(key, to, clearQuery, promoteDestination, reveal);
     return this.run(async () => {
       // Prior queued acknowledgments can publish an intermediate location. Capture
       // this action's actual departure once, before awaits; its destination stays
       // the exact original intent and is never read from mutable selection.
       const from = { ...this.state.location };
-      const request: TransitionLocation = { from, to, promoteDestination };
+      const request: TransitionLocation = {
+        from,
+        to,
+        promoteDestination,
+        ...(reveal ? { expectedChildId: reveal.id } : {}),
+      };
       try {
         if (
           to.itemId !== null &&
@@ -882,6 +889,15 @@ export class WorkspaceController {
           return false;
         }
         if (intent !== this.viewIntent) return false;
+        // An in-place reveal skips the repository transition.
+        if (
+          reveal &&
+          !leaving &&
+          !directEntries(this.state.snapshot, to).some(
+            ({ id }) => id === reveal.id,
+          )
+        )
+          throw new Error('This search result is no longer in that location.');
         const snapshot =
           leaving || promoteDestination
             ? await this.repo.transitionLocation(request)
@@ -954,6 +970,18 @@ export class WorkspaceController {
   openLocation(at: Location) {
     const captured = { ...at };
     return this.navigate(composeKey(captured), captured, true);
+  }
+  revealSearchResult(id: string) {
+    const { snapshot } = this.state;
+    if (!snapshot.items.some((item) => item.id === id)) {
+      this.error(new Error('This search result is unavailable.'));
+      return Promise.resolve(false);
+    }
+    const at = itemLocation(snapshot.items, id);
+    return this.navigate(composeKey(at), at, true, false, {
+      id,
+      queryRevision: this.queryRevision,
+    });
   }
   selectNote(id: string) {
     const item = this.state.snapshot.items.find((x) => x.id === id);

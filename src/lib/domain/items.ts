@@ -382,8 +382,18 @@ export function transitionLocation(
   s: WorkspaceSnapshot,
   r: TransitionLocation,
 ) {
-  location(s, r.from, true);
-  location(s, r.to, r.promoteDestination);
+  try {
+    location(s, r.from, true);
+    location(s, r.to, r.promoteDestination);
+  } catch (error) {
+    if (r.expectedChildId !== undefined) throw stale();
+    throw error;
+  }
+  if (
+    r.expectedChildId !== undefined &&
+    !directEntries(s, r.to).some(({ id }) => id === r.expectedChildId)
+  )
+    throw stale();
   if (r.promoteDestination && r.to.itemId !== null) promoteItem(s, r.to.itemId);
   if (sameLocation(r.from, r.to)) return;
   if (
