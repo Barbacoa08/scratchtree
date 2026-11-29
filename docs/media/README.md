@@ -1,10 +1,16 @@
 # Scratchtree media
 
-The README and landing page share the 1180 × 820 workspace screenshot. It shows the Release prep tree with a Markdown checklist in the inline editor, colored gutter markers, a TypeScript snippet, and the current Details and shortcuts pane.
+The README and landing page share the 1180 × 820 workspace screenshot. It shows the Release prep tree with a Markdown checklist in the inline editor, colored gutter markers, a TypeScript snippet, and the Details and shortcuts pane as it appeared in that build.
 
 The short GIFs show sibling reordering and Back/Forward navigation between note trees. The silent WebM also shows writing and editing a note, expanding a long preview, assigning a color, and the color line beside a tree’s Expand and Collapse controls. Captions and pointer highlights are recording annotations. The mouse side buttons are simulated.
 
-The workspace captures show the Scratchtree 0.2.6 browser fixture with an isolated in-memory library of synthetic notes. The captured source tree matches release commit `aefe2814b5433b39bda9baa22be901930f3f70f3`. Browser captures cover the illustrated interactions. Packaged app behavior, physical mouse buttons, and assistive technology have separate acceptance checks. The README links to Apple’s maintained installation illustration.
+The workspace captures show the Scratchtree 0.2.6 browser fixture with an isolated in-memory library of synthetic notes. The captured source tree matches release commit `aefe2814b5433b39bda9baa22be901930f3f70f3`. Browser captures cover the illustrated interactions. Packaged app behavior, physical mouse buttons, and assistive technology have separate acceptance checks. The README uses [a separate Finder capture](mac-installer.png) of the 0.3.4 DMG.
+
+## Note cards and Move
+
+- [Wide note cards](note-column-1280.png) and [narrow note cards](note-column-640.png) illustrate the reserved space for timestamps and selected-note actions.
+- [Move search with one result](move-search-one.png), [three results](move-search-three.png), and [many results](move-search-fifty.png) show the destination list. [No matching destinations](move-search-zero.png) shows the empty state.
+- [Move confirmation](move-confirmation.png) shows the destination toast with Details closed. The [move](workspace-history-moved.png) and [Undo](workspace-history-undone.png) captures show note placement before and after reversing a move. These are feature captures, and sidebar controls can differ from the current editor.
 
 ## Desktop update previews
 

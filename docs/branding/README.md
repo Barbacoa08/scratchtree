@@ -6,9 +6,9 @@ Accepted name and vocabulary, with the selected icon family, recorded November 1
 
 The accepted name is **Scratchtree**, with the description **“Fast Markdown notes, organized into note trees.”** The intended feel is simple, fast, and geared toward developers. Every content-bearing entry is a **note**; a note and its descendants form a **note tree**, shortened to **tree** where clear. Use **parent** and **sibling** without a suffix, and **child note** where helpful. Branch is descriptive rather than another object type. **Root** names the top navigation destination. Use **library** only for all stored data, and otherwise say **notes**, **Root**, or **editor**.
 
-**New tree** labels Command-N; **Write a note** focuses the new-note input. Familiar Search, Trash, Details, Mark done / Mark not done, Export backup, Restore backup, and Undo delete terms remain. Restoring a note is distinct from replacing the complete library with a backup.
+**Write a note** labels Space, which focuses the composer. Command-N first enters the selected note when there is one. The shortcut reference labels it **Write a note in selection**. Use **Search**, **Trash**, **Details**, **Mark done**, **Undo**, **Redo**, **Export backup**, and **Restore backup** for the corresponding controls. Restoring a note is distinct from replacing the complete library with a backup.
 
-The maintained product uses its own native identifier, source symbols, and backup contract. Breaking alpha changes are accepted, and prior formats are not permanently supported. A private one-time export/conversion/import preserves actual notes without changing their source text. Historical alpha releases need not remain publicly available. The README introduction and About credit acknowledge the original inspiration; ordinary product identity is Scratchtree.
+The maintained product uses its own native identifier, source symbols, and backup contract. Breaking alpha changes are accepted, and prior formats are not permanently supported. A private one-time export/conversion/import preserves actual notes without changing their source text. Historical alpha releases need not remain publicly available. The landing-page footer acknowledges the original inspiration.
 
 ## Current icon selections
 
@@ -31,13 +31,13 @@ The blue direction is the button/link blue from `@barbajoe/css-lib`, targeting `
 
 ## Still open
 
-- Explore light and dark treatments, platform icon containers, transparency, and final production assets.
+- Explore alternate icon treatments for Light and Dark appearances and future platforms.
 
-The original concept references are preserved to keep the decisions recoverable from a fresh clone. They remain distinct from the generated native assets. No final vector master, favicon package, mobile icon package, or broader platform acceptance is established by these references.
+The original concept references are preserved to keep the decisions recoverable from a fresh clone. The [native asset guide](../../src-tauri/icons/README.md) documents the generated Mac and Arch assets. The [landing page](../../website/README.md) uses approved PNG representations from the native icon for its favicon, header, and link previews. Mobile assets and a vector master remain open.
 
 ## Current application integration
 
-The sidebar uses the locally authored monochrome Flowing Roots SVG: a ground line over asymmetric, branching roots, inheriting the text color. It renders at 18 × 18px at the default text scale, with rounded strokes. This navigation mark is distinct from the tree artwork selected for the Dock icon. It labels the live-library destination Root, followed by a noninteractive separator. Root is always visible and never collapses. Other command icons remain unchanged.
+The sidebar uses the locally authored monochrome Flowing Roots SVG: a ground line over asymmetric, branching roots, inheriting the text color. It renders at 18 × 18px at the default text scale, with rounded strokes. This navigation mark is distinct from the tree artwork selected for the Dock icon. It labels the live-library destination Root, followed by a noninteractive separator. Root is always visible and never collapses.
 
 Note-tree containers use a locally authored monochrome interpretation of the selected small tree silhouette at approximately 13.3px at the normal text size, matching the former stack symbol's visible height. Their saved marker colors and existing control slots remain intact. This tree artwork is separate from Root's navigation mark; both sizes scale with text.
 
