@@ -1544,7 +1544,6 @@ export class DexieRepository implements Repository {
             throw new Error(
               'Pending recovery capacity reached. Export recovery before continuing.',
             );
-          await preservePendingIntent(this.db, intent);
           if (source) {
             // Confirmation can retire a row while this write prepares its intent.
             const staged = {
@@ -1560,6 +1559,7 @@ export class DexieRepository implements Repository {
             this.checkMutation(before, staged, indexed);
             await this.db.recovery.put(record);
           }
+          await preservePendingIntent(this.db, intent);
         },
       );
       const commit = this.db.transaction('rw', this.tables(), async () => {
