@@ -88,11 +88,12 @@ for (const action of ['Escape', 'Enter', 'Space', 'click'] as const)
     page,
   }) => {
     const id = await seed(page);
-    const invoker = page.getByRole('button', {
-      name: 'Assign color',
-      exact: true,
-    });
-    await invoker.click();
+    await page
+      .getByRole('button', {
+        name: 'No color Assign color',
+        exact: true,
+      })
+      .click();
     const palette = page.getByRole('dialog', { name: 'Assign color' });
     await expect(
       palette.getByRole('button', { name: 'Reset', exact: true }),
@@ -102,7 +103,13 @@ for (const action of ['Escape', 'Enter', 'Space', 'click'] as const)
     if (action === 'click') await red.click();
     else await red.press(action);
     await expect(palette).toHaveCount(0);
-    await expect(invoker).toBeFocused();
+    await expect(
+      page.getByRole('button', {
+        name:
+          action === 'Escape' ? 'No color Assign color' : 'Red Assign color',
+        exact: true,
+      }),
+    ).toBeFocused();
     expect(await savedColor(page, id)).toBe(action === 'Escape' ? null : 'red');
   });
 
