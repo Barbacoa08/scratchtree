@@ -673,6 +673,198 @@ export async function run(scenario: string) {
       } finally {
         reopened.close();
       }
+    } else if (scenario === 'confirmed-local-successors') {
+      await resolveIntent(db, (await db.pending.toArray())[0], 'matching');
+      const root = { scope: 'live', itemId: null } as const;
+      for (const markdown of ['second', 'third']) {
+        await repo.captureItem({
+          id: crypto.randomUUID(),
+          location: root,
+          markdown,
+          draft: { key: 'compose', revision: 0 },
+        });
+        await resolveIntent(db, (await db.pending.toArray())[0], 'matching');
+      }
+      await repo.setItemColor(id, 'red');
+      await repo.setItemColor(id, 'blue');
+      await repo.reorderItem({ id, group: root, toIndex: 1 });
+      await repo.reorderItem({ id, group: root, toIndex: 2 });
+      const h = await remoteHarness(db, repo);
+      try {
+        await h.engine.retry();
+        assert(
+          h.state.state === 'up-to-date',
+          'final order and color confirmed',
+        );
+        assert(
+          (await db.pending.count()) === 0,
+          'all journal entries confirmed',
+        );
+        assert(
+          (await db.recovery.count()) === 0,
+          'confirmed local successors leave no archived snapshot',
+        );
+      } finally {
+        h.engine.close();
+      }
+    } else if (scenario === 'successor-admitted-during-confirmation') {
+      await resolveIntent(db, (await db.pending.toArray())[0], 'matching');
+      await repo.setItemColor(id, 'red');
+      const h = await remoteHarness(db, repo);
+      h.hookExact(async () => {
+        await repo.setItemColor(id, 'blue');
+        h.server.notes = await db.notes.toArray();
+        await h.publishWitnesses();
+        // The local editor can advance again before that write reaches the server.
+        await repo.setItemColor(id, 'green');
+      });
+      try {
+        await h.engine.retry();
+        await h.engine.retry();
+        assert(
+          (await db.recovery.count()) === 0,
+          'witnessed blue avoids a false archive',
+        );
+        assert(
+          (await db.pending.count()) === 1,
+          'only unconfirmed green remains pending',
+        );
+        h.server.notes = await db.notes.toArray();
+        await h.publishWitnesses();
+        await h.engine.retry();
+        assert(h.state.state === 'up-to-date', 'the final color confirms');
+      } finally {
+        h.engine.close();
+      }
+    } else if (scenario === 'successor-arrives-after-journal-read') {
+      await resolveIntent(db, (await db.pending.toArray())[0], 'matching');
+      await repo.setItemColor(id, 'red');
+      const h = await remoteHarness(db, repo);
+      h.server.notes[0].color = 'teal';
+      const pendingProbe: { toArray(): Promise<PendingIntent[]> } = db.pending;
+      const readPending = pendingProbe.toArray.bind(pendingProbe);
+      h.hookExact(async () => {
+        pendingProbe.toArray = async () => {
+          pendingProbe.toArray = readPending;
+          const original = await readPending();
+          await repo.setItemColor(id, 'blue');
+          h.server.notes = await db.notes.toArray();
+          await h.publishWitnesses();
+          return original;
+        };
+      });
+      try {
+        await h.engine.retry();
+        await h.engine.retry();
+        assert(
+          h.state.state === 'up-to-date',
+          'both colors settle after the journal changes',
+        );
+        assert(
+          (await db.recovery.count()) === 0,
+          'deferred write kept its successor proof',
+        );
+      } finally {
+        h.engine.close();
+      }
+    } else if (scenario === 'server-advances-between-successor-reads') {
+      await resolveIntent(db, (await db.pending.toArray())[0], 'matching');
+      await repo.setItemColor(id, 'red');
+      await repo.setItemColor(id, 'blue');
+      const blue = (await db.pending.toArray()).find(
+        (intent) =>
+          intent.command.kind === 'setItemColor' &&
+          intent.command.color === 'blue',
+      )!;
+      const h = await remoteHarness(db, repo);
+      await repo.setItemColor(id, 'green');
+      const greenRows = await db.notes.toArray();
+      await h.publishWitnesses();
+      const readWitness = h.server.witnesses.get.bind(h.server.witnesses);
+      h.server.witnesses.get = (id) => {
+        if (id === blue.id) h.server.notes = greenRows;
+        return readWitness(id);
+      };
+      try {
+        await h.engine.retry();
+        await h.engine.retry();
+        assert(h.state.state === 'up-to-date', 'final green confirms');
+        assert(
+          (await db.recovery.count()) === 0,
+          'changing server color keeps the successor proof',
+        );
+      } finally {
+        h.engine.close();
+      }
+    } else if (scenario === 'rejected-source-survives-next-edit') {
+      await resolveIntent(db, (await db.pending.toArray())[0], 'matching');
+      await repo.saveItemSource(id, 'uniquely rejected', {
+        key: id,
+        revision: 1,
+      });
+      await resolveIntent(db, (await db.pending.toArray())[0], 'superseded');
+      await db.notes.update([epoch, id], { markdown: 'different server note' });
+      await repo.saveItemSource(id, 'next edit', { key: id, revision: 2 });
+      await resolveIntent(db, (await db.pending.toArray())[0], 'matching');
+      const records = await db.recovery.toArray();
+      assert(
+        records.some(
+          (record) =>
+            record.kind === 'source' && record.markdown === 'uniquely rejected',
+        ),
+        'later successful edit preserves the distinct rejected source',
+      );
+    } else if (scenario === 'confirmed-source-during-capture') {
+      await resolveIntent(db, (await db.pending.toArray())[0], 'matching');
+      await repo.saveItemSource(id, 'confirmed edit', { key: id, revision: 1 });
+      const h = await remoteHarness(db, repo);
+      const pause = Promise.withResolvers<void>();
+      const proofRead = Promise.withResolvers<void>();
+      const resume = Promise.withResolvers<void>();
+      const repository = repo as unknown as {
+        expected: (...args: unknown[]) => Promise<unknown>;
+      };
+      const expected = repository.expected.bind(repository);
+      repository.expected = async (...args) => {
+        pause.resolve();
+        await resume.promise;
+        return expected(...args);
+      };
+      h.hookExact(async () => {
+        proofRead.resolve();
+        await pause.promise;
+      });
+      const confirmation = h.engine.retry();
+      try {
+        await proofRead.promise;
+        const capture = repo.captureItem({
+          id: crypto.randomUUID(),
+          location: { scope: 'live', itemId: null },
+          markdown: 'separate new note',
+          draft: { key: 'compose', revision: 0 },
+        });
+        try {
+          await confirmation;
+          assert(
+            (await db.recovery.count()) === 0,
+            'first edit confirmed during capture',
+          );
+        } finally {
+          resume.resolve();
+          await capture;
+        }
+        h.server.notes = await db.notes.toArray();
+        h.server.orders = await db.orders.toArray();
+        await h.publishWitnesses();
+        await h.engine.retry();
+        assert(h.state.state === 'up-to-date', 'both edits confirmed');
+        assert(
+          (await db.recovery.count()) === 0,
+          'capture did not resurrect confirmed text',
+        );
+      } finally {
+        h.engine.close();
+      }
     } else if (scenario === 'fix1-baseline') {
       const h = await remoteHarness(db, repo);
       try {

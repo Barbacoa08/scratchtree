@@ -99,7 +99,7 @@ test('routine syncing and detached recovery stay out of collapsed Details', asyn
   }
 });
 
-test('confirmed sync details and recovered edits have independent controls', async ({
+test('recovery options stay folded until requested and can be dismissed', async ({
   page,
 }) => {
   await page.setViewportSize({ width: 1280, height: 850 });
@@ -122,19 +122,27 @@ test('confirmed sync details and recovered edits have independent controls', asy
 
   const status = page.getByRole('region', { name: 'Editor status' });
   await expect(status.getByText('Up to date', { exact: true })).toBeVisible();
-  await expect(
-    status.getByRole('heading', { name: 'Recovered work' }),
-  ).toBeVisible();
   const exportRecovery = status.getByRole('button', {
     name: 'Export recovery',
   });
-  await expect(exportRecovery).toBeVisible();
+  const options = status.getByRole('button', { name: 'Recovery options' });
+  await expect(exportRecovery).toBeHidden();
+  await expect(options).toBeHidden();
   await expect(status.getByText(/Last confirmed/)).toBeHidden();
   const disclosure = status.getByText('Sync details', { exact: true });
   await disclosure.press('Enter');
   await expect(status.getByText(/Last confirmed/)).toBeVisible();
   await expect(disclosure).toBeFocused();
+  await expect(exportRecovery).toBeHidden();
+  await options.click();
   await expect(exportRecovery).toBeVisible();
+  await exportRecovery.click();
+  await expect(
+    status.getByText('Recovery exported.', { exact: true }),
+  ).toBeVisible();
+  await status.getByRole('button', { name: 'Dismiss recovery' }).click();
+  await expect(exportRecovery).toBeHidden();
+  await expect(options).toBeFocused();
   await disclosure.press('Space');
   await expect(status.getByText(/Last confirmed/)).toBeHidden();
   await expect(disclosure).toBeFocused();
@@ -146,6 +154,83 @@ test('confirmed sync details and recovered edits have independent controls', asy
       .getByRole('complementary', { name: 'Note details' })
       .getByText('Created', { exact: true }),
   ).toBeVisible();
+});
+
+test('routine editor activity only appears in Sync details and keeps its geometry stable', async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 1280, height: 850 });
+  await page.goto('/?fixture&authFixture');
+  await page
+    .getByRole('button', { name: 'Hide Details', exact: true })
+    .waitFor();
+  await page.evaluate(() => {
+    (window as any).authUiFixture.setSync({
+      state: 'up-to-date',
+      lastConfirmed: 1700000000000,
+    });
+  });
+  const status = page.getByRole('region', { name: 'Editor status' });
+  const disclosure = status.getByText('Sync details', { exact: true });
+  await disclosure.waitFor();
+  const report = (message: string) =>
+    page.evaluate(
+      (text) => (window as any).__test.controller.feedback(text),
+      message,
+    );
+  const collapsed = await disclosure.boundingBox();
+  await report('Permanently deleted');
+  await expect(
+    status.getByText('Permanently deleted', { exact: true }),
+  ).toBeHidden();
+  expect(await disclosure.boundingBox()).toEqual(collapsed);
+  await disclosure.click();
+  await expect(
+    status.getByText('Permanently deleted', { exact: true }),
+  ).toBeVisible();
+  const expanded = await status.boundingBox();
+  const summary = await disclosure.boundingBox();
+  await report('Moved notes to a tree with a long title '.repeat(35));
+  await expect(status.getByText(/Moved notes to a tree/)).toBeVisible();
+  expect(await status.boundingBox()).toEqual(expanded);
+  expect(await disclosure.boundingBox()).toEqual(summary);
+  const activity = status.locator('.sync-detail-activity');
+  await activity.focus();
+  await activity.press('ArrowDown');
+  await expect
+    .poll(() => activity.evaluate((node) => node.scrollTop))
+    .toBeGreaterThan(0);
+});
+
+test('an open recovery view retains keyboard focus as Details resizes', async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 1280, height: 700 });
+  await page.goto('/?fixture&authFixture');
+  await page
+    .getByRole('button', { name: 'Hide Details', exact: true })
+    .waitFor();
+  await page.evaluate(() =>
+    (window as any).authUiFixture.setSync({
+      state: 'needs-sync',
+      recoveries: 1,
+    }),
+  );
+  await page.getByText('Sync details', { exact: true }).click();
+  await page.getByRole('button', { name: 'Recovery options' }).click();
+  const exportRecovery = page.getByRole('button', { name: 'Export recovery' });
+  await exportRecovery.focus();
+  await page.setViewportSize({ width: 850, height: 700 });
+  await expect(
+    page.getByRole('button', { name: 'Show Details', exact: true }),
+  ).toBeVisible();
+  await expect(exportRecovery).toBeFocused();
+  await page.evaluate(() =>
+    (window as any).authUiFixture.setSync({ recoveries: 0 }),
+  );
+  await expect(
+    page.getByText('Sync needs attention', { exact: true }),
+  ).toBeFocused();
 });
 
 test('closing raw recovery returns focus to Details once the compact panel clears', async ({

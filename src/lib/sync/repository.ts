@@ -898,29 +898,34 @@ export class DexieRepository implements Repository {
     state: State,
     source: { itemId: string; markdown: string },
     recordedAt: number,
-    reason: RecoveryRecord['reason'] = 'unknown',
-  ) {
+    pending: PendingIntent[],
+  ): RecoveryRecord {
+    const provisional = new Set(
+      pending.flatMap((intent) => {
+        if (intent.epoch !== state.epoch) return [];
+        const captured = sourceOfIntent(intent);
+        return captured?.id === source.itemId ? [captured.markdown] : [];
+      }),
+    );
     const existing = state.recovery.find(
       (record) =>
         record.kind === 'source' &&
+        record.reason === 'unknown' &&
         record.originEpoch === state.epoch &&
-        record.itemId === source.itemId,
+        record.itemId === source.itemId &&
+        provisional.has(record.markdown),
     );
-    if (existing && existing.kind === 'source')
-      Object.assign(existing, {
-        markdown: source.markdown,
-        recordedAt,
-        reason,
-      });
-    else
-      state.recovery.push({
-        id: crypto.randomUUID(),
-        kind: 'source',
-        ...source,
-        originEpoch: state.epoch,
-        recordedAt,
-        reason,
-      });
+    if (existing) return Object.assign(existing, source, { recordedAt });
+    const record: RecoveryRecord = {
+      id: crypto.randomUUID(),
+      kind: 'source',
+      ...source,
+      originEpoch: state.epoch,
+      recordedAt,
+      reason: 'unknown',
+    };
+    state.recovery.push(record);
+    return record;
   }
   private async retainRejectedSource(
     state: State,
@@ -936,14 +941,13 @@ export class DexieRepository implements Repository {
     const key = `source-recovery:${canonicalJson([state.epoch, command.id, command.draft.key])}`;
     const marker = (await this.db.device.get(key))?.value as
       { id?: unknown; revision?: unknown } | undefined;
-    const sources = state.recovery.filter(
+    const existing = state.recovery.find(
       (record) =>
+        record.id === marker?.id &&
         record.kind === 'source' &&
         record.originEpoch === state.epoch &&
         record.itemId === command.id,
     );
-    const existing =
-      sources.find((record) => record.id === marker?.id) ?? sources[0];
     const candidate: RecoveryRecord = {
       id: existing?.id ?? crypto.randomUUID(),
       kind: 'source',
@@ -1493,11 +1497,10 @@ export class DexieRepository implements Repository {
             : command.kind === 'createChildTree'
               ? { itemId: command.request.id, markdown: 'Untitled' }
               : null;
-      if (source) this.retainSource(after, source, capturedAt);
       const indexed = useIndex
         ? indexedChanges(before.snapshot, after.snapshot)
         : undefined;
-      this.checkMutation(before, after, indexed);
+      if (!source) this.checkMutation(before, after, indexed);
       if (!pending) {
         const expected = await this.expected(
           before.snapshot,
@@ -1505,7 +1508,7 @@ export class DexieRepository implements Repository {
           removedIds,
           indexed,
         );
-        if (tracked) {
+        if (tracked || command.kind === 'reorderItem') {
           const [start, finish] = await Promise.all([
             digest(rules.structuralItems(before.snapshot)),
             digest(rules.structuralItems(after.snapshot)),
@@ -1542,8 +1545,21 @@ export class DexieRepository implements Repository {
               'Pending recovery capacity reached. Export recovery before continuing.',
             );
           await preservePendingIntent(this.db, intent);
-          for (const record of after.recovery)
+          if (source) {
+            // Confirmation can retire a row while this write prepares its intent.
+            const staged = {
+              ...after,
+              recovery: await this.db.recovery.toArray(),
+            };
+            const record = this.retainSource(
+              staged,
+              source,
+              capturedAt,
+              current,
+            );
+            this.checkMutation(before, staged, indexed);
             await this.db.recovery.put(record);
+          }
         },
       );
       const commit = this.db.transaction('rw', this.tables(), async () => {

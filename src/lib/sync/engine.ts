@@ -5,6 +5,8 @@ import {
   preservePendingIntent,
   orderedIntents,
   historyOperationId,
+  metadataTarget,
+  type IntentCommand,
   type PendingIntent,
 } from './intents';
 import { structuralItems } from '../domain/items';
@@ -37,8 +39,30 @@ import {
   recoveryChunks,
 } from './recovery';
 const MAX_STRUCTURE_RECEIPTS = 10;
+const MAX_METADATA_RECEIPTS = 8;
 const structureDigest = (view: RemoteLibrary) =>
   digest(structuralItems({ items: view.items, drafts: [], undoDeleteIds: [] }));
+
+function metadataMatches(command: IntentCommand, remote: RemoteLibrary) {
+  switch (command.kind) {
+    case 'setItemColor':
+      return (
+        remote.items.find((item) => item.id === command.id)?.color ===
+        command.color
+      );
+    case 'setItemDone':
+      return (
+        remote.items.find((item) => item.id === command.id)?.done ===
+        command.done
+      );
+    case 'setItemsDone': {
+      const done = new Map(remote.items.map((item) => [item.id, item.done]));
+      return command.ids.every((id) => done.get(id) === command.done);
+    }
+    default:
+      return false;
+  }
+}
 
 /** Find a short exact chain of subsequent local structural writes. Net-neutral
  * cycles do not need to be part of the proof of the final structure. */
@@ -318,6 +342,7 @@ export class SyncEngine implements SyncPort {
       }
       const pending = unvisited.slice(0, 8);
       let more = unvisited.length > pending.length;
+      let revisit: number | undefined;
       for (const p of pending) {
         if (this.closed || signal.aborted) return false;
         if (!p.localApplied) continue;
@@ -327,14 +352,65 @@ export class SyncEngine implements SyncPort {
           p,
         );
         let result = await classifyOutcome(p, witness, remote);
+        const target = metadataTarget(p.command);
+        let successors: PendingIntent[] | undefined;
+        if (
+          result === 'superseded' &&
+          remote.epoch === p.epoch &&
+          (target || p.expected.structure)
+        ) {
+          // A local operation can finish while the server outcome is being read.
+          successors = orderedIntents(await db.pending.toArray()).filter(
+            (next) =>
+              next.localApplied &&
+              next.epoch === p.epoch &&
+              next.sequence > p.sequence,
+          );
+        }
+        if (target && successors) {
+          const matchesObservation = (next: PendingIntent) =>
+            metadataTarget(next.command) === target &&
+            metadataMatches(next.command, remote);
+          const candidates = successors
+            .filter(matchesObservation)
+            .slice(-MAX_METADATA_RECEIPTS)
+            .reverse();
+          if (candidates.length) result = 'unknown';
+          for (const later of candidates) {
+            const laterWitness = await readRemoteRow(
+              options,
+              'witnesses',
+              later.id,
+            );
+            if (!witnessMatches(later, laterWitness)) continue;
+            remote = await readRemoteOutcome(
+              { ...options, libraryId: repository.libraryId, epoch: p.epoch },
+              later,
+            );
+            result =
+              (await classifyOutcome(later, laterWitness, remote)) ===
+              'matching'
+                ? 'matching'
+                : await classifyOutcome(p, witness, remote);
+            if (
+              result === 'superseded' &&
+              remote.epoch === p.epoch &&
+              successors.some(matchesObservation)
+            )
+              revisit = p.sequence;
+            break;
+          }
+          if (revisit !== undefined) break;
+        }
         if (
           p.expected.structure &&
+          successors &&
           result === 'superseded' &&
           remote.shared &&
           remote.epoch === p.epoch
         ) {
           const shape = await structureDigest(remote);
-          const path = structuralSuccessors(p, ordered, shape);
+          const path = structuralSuccessors(p, successors, shape);
           if (path) {
             const proofs = await Promise.all(
               path.map((next) => readRemoteRow(options, 'witnesses', next.id)),
@@ -344,12 +420,14 @@ export class SyncEngine implements SyncPort {
                 ...options,
                 libraryId: repository.libraryId,
               });
-              if (
-                remote.epoch === p.epoch &&
-                (await structureDigest(remote)) === shape
-              )
-                result = 'matching';
-              else result = await classifyOutcome(p, witness, remote);
+              if (remote.epoch === p.epoch) {
+                const refreshedShape = await structureDigest(remote);
+                if (refreshedShape === shape) result = 'matching';
+                else if (structuralSuccessors(p, successors, refreshedShape)) {
+                  revisit = p.sequence;
+                  break;
+                } else result = await classifyOutcome(p, witness, remote);
+              } else result = await classifyOutcome(p, witness, remote);
             } else result = 'unknown';
           } else {
             // An unrelated insertion can change the library digest while the
@@ -361,7 +439,7 @@ export class SyncEngine implements SyncPort {
             const view = { items: remote.items, drafts: [], undoDeleteIds: [] };
             const paired =
               action &&
-              ordered.findLast(
+              successors.findLast(
                 (next) =>
                   next.sequence > p.sequence &&
                   next.epoch === p.epoch &&
@@ -436,9 +514,22 @@ export class SyncEngine implements SyncPort {
           }
         }
         if (this.closed || signal.aborted) return false;
-        await resolveIntent(db, p, result, signal);
+        if (
+          (await resolveIntent(db, p, result, signal, successors)) ===
+          'journal-changed'
+        ) {
+          revisit = p.sequence;
+          break;
+        }
       }
-      this.scanAfter = more ? (pending.at(-1)?.sequence ?? this.scanAfter) : 0;
+      if (revisit !== undefined) {
+        // Retry before retiring the later writes that can prove this outcome.
+        this.scanAfter = revisit - 1;
+        more = true;
+      } else
+        this.scanAfter = more
+          ? (pending.at(-1)?.sequence ?? this.scanAfter)
+          : 0;
       // The queue is yielded after eight intents and eight exact receipt attempts.
       const receipts = await db.device
         .where('key')
@@ -657,19 +748,17 @@ export class SyncEngine implements SyncPort {
   exportRecovery() {
     return this.writeRecovery(false);
   }
-  exportOverflow() {
-    return this.writeRecovery(true);
+  async exportOverflow() {
+    await this.writeRecovery(true);
   }
-  private async writeRecovery(full: boolean) {
-    await this.options.serialize(async () => {
-      if (this.closed) return;
+  private writeRecovery(full: boolean) {
+    return this.options.serialize(async () => {
+      if (this.closed) return null;
       const raw = full
         ? await rawRecovery(this.options.db, this.options.repository.libraryId)
         : await ordinaryRecovery(this.options.db);
-      if (this.options.files.chooseRecoveryWrite) {
-        await this.options.files.chooseRecoveryWrite(recoveryChunks(raw));
-        return;
-      }
+      if (this.options.files.chooseRecoveryWrite)
+        return this.options.files.chooseRecoveryWrite(recoveryChunks(raw));
       let text = '';
       let bytes = 0;
       for await (const chunk of recoveryChunks(raw)) {
@@ -680,7 +769,7 @@ export class SyncEngine implements SyncPort {
           );
         text += chunk;
       }
-      await this.options.files.chooseWrite(text);
+      return this.options.files.chooseWrite(text);
     });
   }
 }

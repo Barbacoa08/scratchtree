@@ -139,7 +139,6 @@ test('sync status distinguishes unknown confirmation and exposes recovery', asyn
   await page.goto('/?fixture&authFixture');
   await expect(page.getByText('Local only', { exact: true })).toBeVisible();
   await expect(page.getByText('No sync confirmed yet.')).toHaveCount(0);
-  await expect(page.getByText('Sync details', { exact: true })).toHaveCount(0);
   await page.evaluate(() =>
     (window as any).authUiFixture.setSync({
       state: 'needs-sync',
@@ -152,8 +151,9 @@ test('sync status distinguishes unknown confirmation and exposes recovery', asyn
   await expect(page.getByText(/Last confirmed/)).toBeHidden();
   await page.getByText('Sync details', { exact: true }).click();
   await expect(page.getByText(/Last confirmed/)).toBeVisible();
+  await page.getByRole('button', { name: 'Recovery options' }).click();
   await page.getByRole('button', { name: 'Export recovery' }).click();
-  await expect(page.getByText('Recovery export requested.')).toBeVisible();
+  await expect(page.getByText('Recovery exported.')).toBeVisible();
   await page.getByRole('button', { name: 'Retry sync' }).click();
   await expect(page.getByText('Syncing', { exact: true })).toBeVisible();
 });
@@ -235,6 +235,8 @@ test('collapsed details keeps sync recovery accessible', async ({ page }) => {
   );
   await page.getByRole('button', { name: 'Hide Details' }).click();
   await expect(page.getByText('Offline', { exact: true })).toBeVisible();
+  await page.getByText('Sync details', { exact: true }).click();
+  await page.getByRole('button', { name: 'Recovery options' }).click();
   await expect(
     page.getByRole('button', { name: 'Export recovery' }),
   ).toBeVisible();
@@ -430,13 +432,15 @@ test('recovery file errors are caught and remain actionable', async ({
     f.setSync({ recoveries: 1 });
     f.failRecovery(true);
   });
+  await page.getByText('Sync details', { exact: true }).click();
+  await page.getByRole('button', { name: 'Recovery options' }).click();
   await page.getByRole('button', { name: 'Export recovery' }).click();
   await expect(page.locator('.sync-status [role="alert"]')).toHaveText(
     'Synthetic export failure',
   );
   await page.evaluate(() => (window as any).authUiFixture.failRecovery(false));
   await page.getByRole('button', { name: 'Export recovery' }).click();
-  await expect(page.getByText('Recovery export requested.')).toBeVisible();
+  await expect(page.getByText('Recovery exported.')).toBeVisible();
   expect(errors).toEqual([]);
 });
 

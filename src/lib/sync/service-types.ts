@@ -41,7 +41,7 @@ export type SyncState = {
 export type SyncPort = {
   subscribe(listener: (s: SyncState) => void): () => void;
   retry(): Promise<void>;
-  exportRecovery(): Promise<void>;
+  exportRecovery(): Promise<string | null>;
   exportOverflow(): Promise<void>;
   inspectOverflow?(): Promise<{
     epoch: string;

@@ -3,6 +3,7 @@ import type { ScratchtreeDatabase } from './database';
 import type { PendingIntent } from './intents';
 import {
   canonicalJson,
+  metadataTarget,
   sourceOfIntent,
   sourceHeadKey,
   readJournalMetadata,
@@ -16,6 +17,7 @@ export async function resolveIntent(
   p: PendingIntent,
   result: Confirmation,
   signal?: AbortSignal,
+  successors?: readonly PendingIntent[],
 ) {
   if (result === 'unknown' || signal?.aborted) return false;
   let abortTransaction = () => {};
@@ -40,8 +42,33 @@ export async function resolveIntent(
         const current = await db.pending.get(p.id);
         if (!current || canonicalJson(current) !== canonicalJson(p))
           return false;
-        const all = await db.pending.toArray(),
-          recovery = await db.recovery.toArray();
+        const all = await db.pending.toArray();
+        const target = metadataTarget(p.command);
+        if (
+          result === 'matching' &&
+          target &&
+          all.some(
+            (earlier) =>
+              earlier.localApplied &&
+              earlier.epoch === p.epoch &&
+              earlier.sequence < p.sequence &&
+              metadataTarget(earlier.command) === target,
+          )
+        )
+          return false;
+        if (
+          result === 'superseded' &&
+          successors &&
+          all.some(
+            (next) =>
+              next.localApplied &&
+              next.epoch === p.epoch &&
+              next.sequence > p.sequence &&
+              !successors.some((seen) => seen.id === next.id),
+          )
+        )
+          return 'journal-changed' as const;
+        const recovery = await db.recovery.toArray();
         const capturedSource = sourceOfIntent(p);
         const newer = capturedSource
           ? all
@@ -71,26 +98,28 @@ export async function resolveIntent(
                 ? sourceOfIntent(newer)
                 : capturedSource
             : capturedSource;
-        if (
-          source &&
-          result === 'superseded' &&
-          !recovery.some(
+        if (source && result === 'superseded') {
+          const retained = recovery.find(
             (r) =>
               r.kind === 'source' &&
               r.originEpoch === p.epoch &&
               r.itemId === source.id &&
               r.markdown === source.markdown,
-          )
-        )
-          recovery.push({
-            id: crypto.randomUUID(),
-            kind: 'source',
-            itemId: source.id,
-            markdown: source.markdown,
-            originEpoch: p.epoch,
-            recordedAt: Date.now(),
-            reason: 'rejected',
-          });
+          );
+          if (retained) {
+            if (!newer && retained.reason === 'unknown')
+              retained.reason = 'rejected';
+          } else
+            recovery.push({
+              id: crypto.randomUUID(),
+              kind: 'source',
+              itemId: source.id,
+              markdown: source.markdown,
+              originEpoch: p.epoch,
+              recordedAt: Date.now(),
+              reason: newer ? 'unknown' : 'rejected',
+            });
+        }
         if (result === 'superseded' && !capturedSource) {
           const snapshot =
             p.command.kind === 'replaceLibrary'
