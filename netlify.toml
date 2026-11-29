@@ -14,7 +14,7 @@
   [headers.values]
     X-Content-Type-Options = "nosniff"
     Referrer-Policy = "no-referrer"
-    Content-Security-Policy = "default-src 'self'; style-src 'self'; img-src 'self'; script-src 'none'; base-uri 'none'; frame-ancestors 'none'"
+    Content-Security-Policy = "default-src 'self'; style-src 'self'; img-src 'self'; script-src 'self'; connect-src https://rum.cronitor.io/api/rum/events; base-uri 'none'; frame-ancestors 'none'"
 
 [[headers]]
   for = "/releases/mac.json"

@@ -1,6 +1,6 @@
 # Scratchtree landing page
 
-Build with `pnpm build:site`. This copies the pinned `@barbajoe/css-lib` stylesheet and the existing synthetic editor overview into `website/dist`. The website has no browser JavaScript or analytics.
+Build with `pnpm build:site`. This copies the pinned `@barbajoe/css-lib` stylesheet and the existing synthetic editor overview into `website/dist`.
 
 `release.json` owns the Mac and Arch download links, release notes, and observed Mac build environment. Update it when publishing an authorized app release, after verifying the included packages and their platform evidence. The build requires `downloadUrl` and `archDownloadUrl` to point to packages from the same release. The development screenshot is labeled separately from the downloadable release.
 
@@ -15,3 +15,13 @@ The live site is [scratchtree.netlify.app](https://scratchtree.netlify.app). Net
 The existing Netlify project is connected to `Barbacoa08/scratchtree` through the Netlify GitHub App, with `main` as the production branch. Merging changes into `main` triggers a hosted build and production deployment using the checked-in `netlify.toml`: `pnpm build:site`, `website/dist`, and `netlify/functions`. Publishing a desktop GitHub release does not update the landing page metadata automatically. After verifying the release assets, update `website/release.json` through a reviewed PR and merge it into `main`; a manual CLI upload is not needed for that normal path.
 
 The allowed-email list stays in Netlify's server environment. Never prefix it as a public/Vite variable or inline it into the static site. The static builder does not read it. Public endpoint/database locations are not credentials; operator keys and real emails do not belong in Git. Update the desktop configuration, native CSP, and exact service origin whitelist together if those locations change.
+
+## Analytics
+
+For the landing page, configure a dedicated Cronitor RUM Site client key as `SCRATCHTREE_LANDING_CRONITOR_CLIENT_KEY` in the Netlify production build environment. Allow `scratchtree.barbajoe.tech` and `scratchtree.netlify.app` in that site's Cronitor inbound filters. Only a production build with a valid public key includes the script. The script reports events only from the two public HTTPS origins and displays an analytics notice there.
+
+The landing page sends `Pageview`, `OpenWebApp`, `DownloadMac`, and `DownloadArch` events. Download button events measure click-through. GitHub reports release asset download counts separately.
+
+The event body contains the public site key, a fixed event name, and the landing page origin. The script honors Do Not Track and Global Privacy Control, omits credentials and the referrer, and uses no analytics cookies or local storage. Cronitor receives ordinary network metadata. Treat results as approximate counts because the public client key accepts event submissions without identifying visitors. The app and web editor have no analytics integration.
+
+Use a public `ck_` Site client key. The sender follows the [Cronitor RUM SDK request format](https://github.com/cronitorio/cronitor-rum-js/blob/1295fef6256ef809608e31e25e03b4ae36e6b237/src/collect.ts) and queues events before link navigation can unload the page. The scheduled Trash sweep uses a separate server-side heartbeat and credentials. After deployment, verify one visit and each button event in the Cronitor dashboard before relying on the counts.

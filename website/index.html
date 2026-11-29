@@ -38,6 +38,7 @@
     />
     <link rel="stylesheet" href="/barbajoe.css" />
     <link rel="stylesheet" href="/site.css" />
+    {{analyticsScript}}
   </head>
   <body class="app-shell">
     <a class="skip-link" href="#main">Skip to content</a>
@@ -78,10 +79,17 @@
             locally in that browser.
           </p>
           <div class="download-actions">
-            <a class="download" href="https://app.scratchtree.barbajoe.tech/"
+            <a
+              class="download"
+              href="https://app.scratchtree.barbajoe.tech/"
+              data-analytics-event="OpenWebApp"
               >Open web app</a
             >
-            <a class="download" href="{{downloadUrl}}">
+            <a
+              class="download"
+              href="{{downloadUrl}}"
+              data-analytics-event="DownloadMac"
+            >
               <svg
                 width="20"
                 height="20"
@@ -95,6 +103,7 @@
             <a
               class="download"
               href="{{archDownloadUrl}}"
+              data-analytics-event="DownloadArch"
               aria-describedby="arch-preview-scope"
             >
               <svg
@@ -162,6 +171,12 @@
     </main>
     <footer class="landing-footer">
       <p>An independent project by Joe, inspired by Stashpad Lists.</p>
+      <p id="landing-analytics-notice" hidden>
+        This landing page uses Cronitor to count visits and clicks on the web
+        app and download buttons. Cronitor receives standard connection
+        information. We honor Do Not Track and Global Privacy Control.
+        <a href="https://cronitor.io/docs/rum-faq">About Cronitor analytics</a>
+      </p>
     </footer>
   </body>
 </html>
