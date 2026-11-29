@@ -93,8 +93,10 @@ test('confirmed sync with recovery keeps the composer clear and recovery availab
   await expect(details.locator('.details-attention')).toHaveCount(0);
   await details.click();
   await expect(
-    page.getByText('1 recovery item available to export.', { exact: true }),
-  ).toBeVisible();
+    page.getByRole('button', { name: 'Recovery options' }),
+  ).toBeHidden();
+  await page.getByText('Sync details', { exact: true }).click();
+  await page.getByRole('button', { name: 'Recovery options' }).click();
   await expect(
     page.getByRole('button', { name: 'Export recovery' }),
   ).toBeVisible();
@@ -144,6 +146,8 @@ test('an active recovery export can report its failure across sync confirmation'
     name: 'Export recovery',
     exact: true,
   });
+  await page.getByText('Sync details', { exact: true }).click();
+  await page.getByRole('button', { name: 'Recovery options' }).click();
   await recovery.focus();
   await recovery.press('Enter');
   await expect(recovery).toBeDisabled();
@@ -156,6 +160,8 @@ test('an active recovery export can report its failure across sync confirmation'
   await expect(recovery).toBeEnabled();
   await page.evaluate(() => (window as any).authUiFixture.failRecovery(false));
   await recovery.press('Enter');
+  await expect(page.getByText('Recovery exported.')).toBeVisible();
+  await page.getByRole('button', { name: 'Dismiss recovery' }).click();
   await expect(
     page.getByRole('button', { name: 'Show Details', exact: true }),
   ).toBeFocused();

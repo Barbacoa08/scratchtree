@@ -1890,6 +1890,18 @@ html[data-theme='light'] .note-card.done .markdown-view {
   cursor: pointer;
   color: var(--link);
 }
+.sync-detail-content {
+  display: grid;
+  grid-template-rows: auto minmax(0, 1fr);
+  justify-items: start;
+  block-size: clamp(5rem, 17dvh, 9rem);
+  gap: 0.4rem;
+}
+.sync-detail-activity {
+  inline-size: 100%;
+  overflow: auto;
+  scrollbar-gutter: stable;
+}
 .sync-recovery {
   margin-block-start: 0.4rem;
   padding-block-start: 0.4rem;

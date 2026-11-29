@@ -3,17 +3,21 @@
   import { timestampPresentation } from '../domain/timestamps';
   import Icon from './Icon.svelte';
   import RecoveryDialog from './RecoveryDialog.svelte';
-  import { tick, onDestroy } from 'svelte';
+  import { tick, onDestroy, type Snippet } from 'svelte';
   let {
     sync,
     value,
+    activity,
     onactionchange = () => {},
+    onrecoverychange = () => {},
     onmodalchange = () => {},
     onrestorefocus = () => {},
   }: {
     sync: SyncPort;
     value: SyncState;
+    activity?: Snippet;
     onactionchange?: (active: boolean) => void;
+    onrecoverychange?: (active: boolean) => void;
     onmodalchange?: (active: boolean) => void;
     onrestorefocus?: () => void;
   } = $props();
@@ -23,6 +27,16 @@
   let summary = $state<HTMLParagraphElement>();
   let rawReview = $state<HTMLButtonElement>();
   let retry = $state<HTMLButtonElement>();
+  let recoveryOpen = $state(false);
+  let recoveryOptions = $state<HTMLButtonElement>();
+  let recoveryMessage = $state('');
+  let recoveryError = $state('');
+  let activityPane = $state<HTMLDivElement>();
+  const recoveryId = $props.id();
+  const hasRecovery = $derived(
+    value.recoveries > 0 ||
+      (recoveryOpen && (busy || !!recoveryMessage || !!recoveryError)),
+  );
   const canRetry = $derived(
     value.state === 'needs-sync' && !value.readOnlyRecovery,
   );
@@ -30,13 +44,23 @@
     ReturnType<NonNullable<SyncPort['inspectOverflow']>>
   > | null>(null);
   $effect(() => onactionchange(busy || !!error || !!inspection));
+  $effect(() => onrecoverychange(recoveryOpen));
   $effect.pre(() => {
     if (!canRetry && retry && document.activeElement === retry)
       summary?.focus();
+    if (!hasRecovery) {
+      if (
+        recoveryOptions === document.activeElement ||
+        (recoveryOpen && activityPane?.contains(document.activeElement))
+      )
+        summary?.focus();
+      recoveryOpen = false;
+    }
   });
   onDestroy(() => {
     alive = false;
     onactionchange(false);
+    onrecoverychange(false);
     onmodalchange(false);
   });
   async function perform(action: () => Promise<void>) {
@@ -50,6 +74,29 @@
         cause instanceof Error
           ? cause.message
           : 'The operation could not finish. Please try again.';
+    } finally {
+      busy = false;
+    }
+  }
+  function dismissRecovery() {
+    if (busy) return;
+    recoveryOptions?.focus();
+    recoveryOpen = false;
+    recoveryMessage = '';
+    recoveryError = '';
+  }
+  async function exportRecovery() {
+    if (busy || value.recoveries === 0) return;
+    busy = true;
+    recoveryMessage = '';
+    recoveryError = '';
+    try {
+      if (await sync.exportRecovery()) recoveryMessage = 'Recovery exported.';
+    } catch (cause) {
+      recoveryError =
+        cause instanceof Error
+          ? cause.message
+          : 'Recovery could not be exported. Please try again.';
     } finally {
       busy = false;
     }
@@ -111,33 +158,70 @@
     <p>{value.detail}</p>
   {/if}
 
-  {#if value.state !== 'local-only' && value.lastConfirmed !== null}
-    {@const confirmed = timestampPresentation(value.lastConfirmed, 'created')}
-    <details class="sync-confirmation">
+  {#if activity || value.lastConfirmed !== null || hasRecovery}
+    <details
+      class="sync-confirmation"
+      ontoggle={(event) => {
+        if (!event.currentTarget.open && recoveryOpen && !busy) {
+          recoveryOpen = false;
+          recoveryMessage = '';
+          recoveryError = '';
+        }
+      }}
+    >
       <summary>Sync details</summary>
-      <p>
-        Last confirmed <time datetime={confirmed.datetime}
-          >{confirmed.label}</time
+      <div class="sync-detail-content">
+        <div>
+          {#if hasRecovery}<button
+              bind:this={recoveryOptions}
+              aria-controls={recoveryId}
+              aria-expanded={recoveryOpen}
+              aria-disabled={busy}
+              onclick={() => {
+                if (busy) return;
+                if (recoveryOpen) dismissRecovery();
+                else recoveryOpen = true;
+              }}>Recovery options</button
+            >{/if}
+        </div>
+        <!-- svelte-ignore a11y_no_noninteractive_tabindex (Keyboard access to the scrollable activity.) -->
+        <div
+          id={recoveryId}
+          bind:this={activityPane}
+          class="sync-detail-activity"
+          role="region"
+          aria-label={recoveryOpen ? 'Recovery' : 'Sync activity'}
+          tabindex={recoveryOpen ? undefined : 0}
         >
-      </p>
+          {#if recoveryOpen && hasRecovery}
+            <p role="status">{recoveryMessage}</p>
+            {#if recoveryError}<p role="alert">{recoveryError}</p>{/if}
+            <button
+              aria-disabled={busy || value.recoveries === 0}
+              onclick={exportRecovery}>Export recovery</button
+            >
+            <button aria-disabled={busy} onclick={dismissRecovery}
+              >Dismiss recovery</button
+            >
+          {:else}
+            {#if value.state !== 'local-only' && value.lastConfirmed !== null}
+              {@const confirmed = timestampPresentation(
+                value.lastConfirmed,
+                'created',
+              )}
+              <p>
+                Last confirmed <time datetime={confirmed.datetime}
+                  >{confirmed.label}</time
+                >
+              </p>
+            {/if}
+            {@render activity?.()}
+          {/if}
+        </div>
+      </div>
     </details>
   {/if}
 
-  {#if value.recoveries > 0}
-    <section class="sync-recovery">
-      <h3>Recovered work</h3>
-      <p>
-        {value.recoveries}
-        {value.recoveries === 1 ? 'recovery item' : 'recovery items'} available to
-        export.
-      </p>
-      <button
-        aria-disabled={busy}
-        onclick={() => void perform(() => sync.exportRecovery())}
-        >Export recovery</button
-      >
-    </section>
-  {/if}
   {#if value.overflow}
     <section class="sync-recovery">
       <h3>Raw library recovery</h3>

@@ -114,7 +114,7 @@ export const sync: SyncPort = {
   async exportRecovery() {
     await recoveryDelay;
     if (failRecovery) throw new Error('Synthetic export failure');
-    setSync({ detail: 'Recovery export requested.' });
+    return 'scratchtree-recovery.json';
   },
   async exportOverflow() {
     if (failRecovery) throw new Error('Synthetic export failure');

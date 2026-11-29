@@ -109,11 +109,13 @@
     recoveries: 0,
   });
   let syncActionActive = $state(false);
+  let syncRecoveryOpen = $state(false);
   let recoveryModal = $state(false);
   let compactSync = $derived(
     !!sync &&
       (recoveryModal ||
         syncActionActive ||
+        syncRecoveryOpen ||
         syncState.overflow ||
         syncState.state === 'needs-sync'),
   );
@@ -304,10 +306,26 @@
         !detailsOpen &&
         syncState.state !== 'needs-sync' &&
         !syncState.overflow &&
+        !syncRecoveryOpen &&
         !recoveryModal
       )
         focusDetailsFromSync();
       syncActionActive = active;
+    });
+  }
+  function updateSyncRecovery(open: boolean) {
+    untrack(() => {
+      if (
+        !open &&
+        syncRecoveryOpen &&
+        !detailsOpen &&
+        !syncActionActive &&
+        syncState.state !== 'needs-sync' &&
+        !syncState.overflow &&
+        !recoveryModal
+      )
+        focusDetailsFromSync();
+      syncRecoveryOpen = open;
     });
   }
   let composerEpochs = $state<Record<string, number>>({});
@@ -2164,7 +2182,7 @@
     return (
       target instanceof Element &&
       !!target.closest(
-        'input,textarea,select,button,a,summary,[role="status"][tabindex="-1"],[contenteditable="true"],[role="textbox"]',
+        'input,textarea,select,button,a,summary,.sync-detail-activity,[role="status"][tabindex="-1"],[contenteditable="true"],[role="textbox"]',
       )
     );
   }
@@ -2285,9 +2303,31 @@
 </script>
 
 <svelte:window onkeydown={commands} />
-{#snippet feedback(compact: boolean)}
+{#snippet activity(compact: boolean)}
   {@const orderUnsaved =
     keyboardOrder && !viewState.query.trim() && !viewState.keyboardReorderError}
+  <p
+    class:sr-only={compact ||
+      (!viewState.pendingCapture &&
+        !orderUnsaved &&
+        ['Ready', 'Saved', 'Draft saved'].includes(viewState.status))}
+    role="status"
+    aria-live="polite"
+  >
+    {#if viewState.pendingCapture}
+      Saving note… <span class="sr-only">{pendingCaptureHint}.</span>
+    {:else if orderUnsaved}
+      Order unsaved
+    {:else}
+      {#key viewState.moveConfirmation}{viewState.status}{/key}
+    {/if}
+  </p>
+  {#if !compact && viewState.moveConfirmation && (viewState.status !== viewState.moveConfirmation.message || viewState.pendingCapture || orderUnsaved)}
+    <p>Last move: {viewState.moveConfirmation.message}</p>
+  {/if}
+{/snippet}
+{#snippet syncActivity()}{@render activity(false)}{/snippet}
+{#snippet feedback(compact: boolean)}
   <section
     class="workspace-feedback"
     class:compact
@@ -2311,30 +2351,14 @@
       </p>{/if}
     {#if sync && (!compact || compactSync)}<SyncStatus
         {sync}
+        activity={compact ? undefined : syncActivity}
         value={syncState}
         onactionchange={updateSyncAction}
+        onrecoverychange={updateSyncRecovery}
         onmodalchange={(active) => (recoveryModal = active)}
         onrestorefocus={() => detailsToggle?.focus()}
       />{/if}
-    <p
-      class:sr-only={compact ||
-        (!viewState.pendingCapture &&
-          !orderUnsaved &&
-          ['Ready', 'Saved', 'Draft saved'].includes(viewState.status))}
-      role="status"
-      aria-live="polite"
-    >
-      {#if viewState.pendingCapture}
-        Saving note… <span class="sr-only">{pendingCaptureHint}.</span>
-      {:else if orderUnsaved}
-        Order unsaved
-      {:else}
-        {#key viewState.moveConfirmation}{viewState.status}{/key}
-      {/if}
-    </p>
-    {#if !compact && viewState.moveConfirmation && (viewState.status !== viewState.moveConfirmation.message || viewState.pendingCapture || orderUnsaved)}
-      <p>Last move: {viewState.moveConfirmation.message}</p>
-    {/if}
+    {#if !sync || compact}{@render activity(compact)}{/if}
     <p role="alert">{viewState.keyboardReorderError || viewState.error}</p>
     {#if paletteRetry && viewState.mutationRetry && paletteRetry.epoch === workspaceEpoch && paletteRetry.identity === displayedRetry}
       <p role="status">

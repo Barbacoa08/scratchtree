@@ -55,6 +55,17 @@ export function historyOperationId(command: IntentCommand): string | undefined {
       return command.request.id;
   }
 }
+/** Commands with the same target own the same metadata, including group completion. */
+export function metadataTarget(command: IntentCommand): string | undefined {
+  switch (command.kind) {
+    case 'setItemColor':
+      return canonicalJson(['color', command.id]);
+    case 'setItemDone':
+      return canonicalJson(['done', command.id]);
+    case 'setItemsDone':
+      return canonicalJson(['done', ...[...command.ids].sort()]);
+  }
+}
 /** Only actual operation-owned changes are retained; unchanged Markdown is absent. */
 export type ItemFieldDeltas = {
   [
