@@ -10,6 +10,7 @@
   import ItemCard, { type PendingNote } from './ItemCard.svelte';
   import ColorPalette from './ColorPalette.svelte';
   import MoveDialog, { type MoveDestination } from './MoveDialog.svelte';
+  import { createMoveSearch } from '../move-search/cache';
   import MoveToast from './MoveToast.svelte';
   import { SiblingDrag, siblingDragType } from '../workspace/sibling-drag';
   import { createReorderMotion } from '../workspace/reorder-motion';
@@ -167,6 +168,7 @@
     primary: string;
     returnTo: HTMLElement | null;
     destinations: MoveDestination[];
+    search: (query: string, signal: AbortSignal) => Promise<string[] | null>;
     pending: boolean;
     error: string;
     request: MoveItems | null;
@@ -175,6 +177,7 @@
   let moveToast = $state.raw<MoveConfirmation | null>(null);
   let openingMove = $state(false);
   let moveSequence = 0;
+  const moveSearch = createMoveSearch();
   let paletteSequence = 0;
   let paletteRetry = $state.raw<{
     session: number;
@@ -754,6 +757,7 @@
         selection.clear();
         setSelected('');
         clearDrag();
+        moveSearch.clear();
         workspaceEpoch++;
         navigation.reset(next.location);
       }
@@ -969,6 +973,7 @@
       unsubscribeAuth?.();
       unsubscribeSync?.();
       unsubscribe();
+      moveSearch.clear();
       controller.dispose();
     };
   });
@@ -1715,11 +1720,14 @@
         }
     const destinations: MoveDestination[] = [];
     for (const scope of ['live', 'trash'] as const) {
-      const trees = snapshot.items.filter(
-        (item) => item.kind === 'tree' && scopes.get(item.id) === scope,
+      const candidates = snapshot.items.filter(
+        (item) => scopes.get(item.id) === scope,
       );
       const rootLabel = scope === 'live' ? 'Root' : 'Trash';
-      const presentation = createHierarchyPresentation(trees, rootLabel);
+      const presentation = createHierarchyPresentation(
+        candidates.filter((item) => item.kind === 'tree'),
+        rootLabel,
+      );
       destinations.push(
         {
           key: scope,
@@ -1727,7 +1735,7 @@
           path: '',
           location: { scope, itemId: null },
         },
-        ...trees
+        ...candidates
           .filter((item) => !excluded.has(item.id))
           .map((item) => ({
             key: item.id,
@@ -1743,6 +1751,8 @@
       ids,
       primary: selected,
       destinations,
+      search: (query, signal) =>
+        moveSearch.search(snapshot.items, query, signal),
       pending: false,
       error: '',
       request: null,
@@ -2990,6 +3000,7 @@
               selectedEditingContext = null;
               expandedNotes = {};
               editHeights = {};
+              moveSearch.clear();
               workspaceEpoch++;
               navigation.reset(controller.state.location);
               historyRevision++;
@@ -3047,6 +3058,7 @@
 
 {#if moveSession}
   <MoveDialog
+    searchDestinations={moveSession.search}
     destinations={moveSession.destinations}
     count={moveSession.ids.length}
     pending={moveSession.pending}

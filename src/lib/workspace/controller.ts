@@ -65,7 +65,13 @@ export type WorkspaceOperation =
 class ChangedGroupDeletion extends Error {}
 
 type HistoryAction = 'Move' | 'Reorder' | 'Delete';
-type HistoryEntry = { id: string; action: HistoryAction; edit: HistoryEdit };
+type HistoryEntry = {
+  id: string;
+  action: HistoryAction;
+  edit: HistoryEdit;
+  // Redo may need to promote this destination again after the user exits it.
+  promotionCandidate?: string;
+};
 const WORKSPACE_HISTORY_LIMIT = 10;
 
 type CompletionIntent =
@@ -1683,7 +1689,6 @@ export class WorkspaceController {
       const target = this.state.snapshot.items.find((x) => x.id === to.itemId);
       if (
         !target ||
-        target.kind !== 'tree' ||
         effectiveScope(this.state.snapshot.items, target.id) !== to.scope
       )
         throw new Error('This destination is unavailable.');
@@ -2046,7 +2051,7 @@ export class WorkspaceController {
     }
     this.history = [
       ...this.history.slice(0, this.historyCursor),
-      { id, action, edit },
+      { id, action, edit, promotionCandidate: edit.promotedDestination },
     ].slice(-WORKSPACE_HISTORY_LIMIT);
     this.historyCursor = this.history.length;
     this.patch(this.historyAvailability());
@@ -2066,6 +2071,7 @@ export class WorkspaceController {
         request.proof.before,
         request.proof.after,
         request.ids,
+        request.to.itemId,
       ),
       saved,
     );
@@ -2155,14 +2161,31 @@ export class WorkspaceController {
             return false;
           }
           entry = next;
-          captured ??= {
-            id: crypto.randomUUID(),
-            actionId: entry.id,
-            edit: entry.edit,
-            direction,
-            deletion: entry.action === 'Delete',
-          };
+          if (!captured) {
+            let promotedDestination = entry.edit.promotedDestination;
+            if (
+              direction === 'undo' &&
+              promotedDestination === this.state.location.itemId
+            ) {
+              // Empty trees stay open until the user exits them.
+              promotedDestination = undefined;
+            } else if (direction === 'redo' && entry.promotionCandidate) {
+              const destination = this.state.snapshot.items.find(
+                (item) => item.id === entry!.promotionCandidate,
+              );
+              promotedDestination =
+                destination?.kind === 'note' ? destination.id : undefined;
+            }
+            captured = {
+              id: crypto.randomUUID(),
+              actionId: entry.id,
+              edit: { ...entry.edit, promotedDestination },
+              direction,
+              deletion: entry.action === 'Delete',
+            };
+          }
           const saved = await this.repo.applyHistory(captured);
+          entry.edit = captured.edit;
           this.historyCursor += direction === 'undo' ? -1 : 1;
           this.retryIntent = null;
           this.clearHistoryRetry();

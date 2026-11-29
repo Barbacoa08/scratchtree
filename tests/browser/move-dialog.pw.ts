@@ -853,3 +853,55 @@ test('pending group Undo Retry shares the shortcut and button guard and preserve
   expect(requests).toHaveLength(1);
   expect(requests[0].edit.ids).toEqual([ids[0], ids[2]]);
 });
+
+for (const viewport of [
+  { width: 1280, height: 800 },
+  { width: 390, height: 640 },
+]) {
+  test(`Move keeps its frame and controls still while searching at ${viewport.width}px`, async ({
+    page,
+  }) => {
+    await page.setViewportSize(viewport);
+    const ids = await seed(page);
+    await card(page, ids[0]).click();
+    await page.keyboard.press('m');
+    const dialog = page.getByRole('dialog', { name: 'Move notes' });
+    const search = dialog.getByRole('searchbox');
+    await expect(dialog.getByRole('listbox')).toHaveAttribute(
+      'aria-busy',
+      'false',
+    );
+    const geometry = () =>
+      dialog.evaluate((node) =>
+        [
+          node,
+          node.querySelector('input')!,
+          node.querySelector('[role=listbox]')!,
+          ...node.querySelectorAll('button'),
+        ].map((el) => {
+          const { x, y, width, height } = el.getBoundingClientRect();
+          return [x, y, width, height];
+        }),
+      );
+    const initial = await geometry();
+    expect(Math.abs(initial[0][3] - viewport.height * 0.8)).toBeLessThanOrEqual(
+      1,
+    );
+    for (const query of ['destination alpha', 'xyzzymissing', '']) {
+      await search.fill(query);
+      await expect(dialog.getByRole('listbox')).toHaveAttribute(
+        'aria-busy',
+        'false',
+      );
+      expect(await geometry()).toEqual(initial);
+      if (query === 'xyzzymissing') {
+        await expect(
+          dialog.getByText('No matching destinations.'),
+        ).toBeVisible();
+        await expect(
+          dialog.getByRole('button', { name: 'Move', exact: true }),
+        ).toBeDisabled();
+      }
+    }
+  });
+}

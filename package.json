@@ -1,6 +1,6 @@
 {
   "name": "scratchtree",
-  "version": "0.3.5",
+  "version": "0.3.6",
   "private": true,
   "type": "module",
   "packageManager": "pnpm@12.4.1",
@@ -35,6 +35,7 @@
     "dexie": "4.4.7",
     "dexie-cloud-addon": "4.4.16",
     "markdown-it": "15.0.3",
+    "minisearch": "7.2.0",
     "svelte": "5.57.3"
   },
   "devDependencies": {
