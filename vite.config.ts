@@ -49,6 +49,9 @@ export default defineConfig(({ mode }) => {
   const moveTiming = mode === 'move-timing';
   const sidebarTiming = mode === 'sidebar-timing';
   const timing = moveTiming || sidebarTiming;
+  // SvelteKit's postbuild workers resolve this file again using MODE.
+  // Keep their generated-file paths aligned with the initiating timing build.
+  if (timing) process.env.MODE = mode;
   return {
     ...(timing && {
       define: {
