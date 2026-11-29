@@ -59,6 +59,7 @@
   import type { Repository } from '../platform/workspace';
   import { copyMarkdown, openExternal } from '../platform/actions';
   import { timestampPresentation } from '../domain/timestamps';
+  import { markerColors } from '../workspace/colors';
   import { attachCloseGuard, type CloseAdapter } from '../platform/lifecycle';
   import { createNativeCloseAdapter } from '../platform/native-lifecycle';
   import { isLinuxDesktop } from '../platform/desktop-platform';
@@ -107,7 +108,6 @@
     detail: null,
     recoveries: 0,
   });
-  let syncAttention = $state(false);
   let syncActionActive = $state(false);
   let recoveryModal = $state(false);
   let compactSync = $derived(
@@ -115,9 +115,7 @@
       (recoveryModal ||
         syncActionActive ||
         syncState.overflow ||
-        syncState.state === 'needs-sync' ||
-        (syncState.state !== 'up-to-date' &&
-          (syncState.detail || syncState.recoveries || syncAttention))),
+        syncState.state === 'needs-sync'),
   );
   let authTrigger = $state<HTMLButtonElement>();
   let dialogWasOpen = false;
@@ -286,6 +284,7 @@
   let detailsToggle = $state<HTMLButtonElement>();
   let detailsRail = $state<HTMLElement>();
   let detailsPane = $state<HTMLElement>();
+  let retryLoad = $state<HTMLButtonElement>();
   function focusDetailsFromSync() {
     if (
       detailsPane
@@ -303,7 +302,7 @@
         !active &&
         syncActionActive &&
         !detailsOpen &&
-        syncState.state === 'up-to-date' &&
+        syncState.state !== 'needs-sync' &&
         !syncState.overflow &&
         !recoveryModal
       )
@@ -2165,7 +2164,7 @@
     return (
       target instanceof Element &&
       !!target.closest(
-        'input,textarea,select,button,a,[contenteditable="true"],[role="textbox"]',
+        'input,textarea,select,button,a,summary,[role="status"][tabindex="-1"],[contenteditable="true"],[role="textbox"]',
       )
     );
   }
@@ -2301,7 +2300,7 @@
     aria-label="Editor status"
   >
     <h2 class:sr-only={compact}><Icon name="info" /> Status</h2>
-    {#if !compact}<p>
+    {#if !compact && (!sync || syncState.state === 'local-only')}<p>
         {authState.authenticated
           ? 'Local saves and cloud sync.'
           : browserBackup
@@ -2313,11 +2312,18 @@
     {#if sync && (!compact || compactSync)}<SyncStatus
         {sync}
         value={syncState}
-        onattentionchange={(active) => (syncAttention = active)}
         onactionchange={updateSyncAction}
         onmodalchange={(active) => (recoveryModal = active)}
+        onrestorefocus={() => detailsToggle?.focus()}
       />{/if}
-    <p class:sr-only={compact} role="status" aria-live="polite">
+    <p
+      class:sr-only={compact ||
+        (!viewState.pendingCapture &&
+          !orderUnsaved &&
+          ['Ready', 'Saved', 'Draft saved'].includes(viewState.status))}
+      role="status"
+      aria-live="polite"
+    >
       {#if viewState.pendingCapture}
         Saving note… <span class="sr-only">{pendingCaptureHint}.</span>
       {:else if orderUnsaved}
@@ -2430,16 +2436,17 @@
       <p role="status">{viewState.status}</p>
       {#if viewState.error}<p role="alert">{viewState.error}</p>
         {#if !syncState.readOnlyRecovery}<button
+            bind:this={retryLoad}
             onclick={() => controller.start()}>Retry loading library</button
           >{/if}
       {/if}
-      {#if sync && (syncState.overflow || syncAttention || syncActionActive)}
+      {#if sync && (syncState.overflow || syncActionActive)}
         <SyncStatus
           {sync}
           value={syncState}
-          onattentionchange={(active) => (syncAttention = active)}
           onactionchange={updateSyncAction}
           onmodalchange={(active) => (recoveryModal = active)}
+          onrestorefocus={() => retryLoad?.focus()}
         />
       {/if}
     </section>
@@ -2816,28 +2823,59 @@
           <h2>Details and shortcuts</h2>
           <p>
             {visibleNotes.length}
-            {visibleNotes.length === 1 ? 'note' : 'notes'} · {browserBackup
-              ? 'In this browser'
-              : linuxDesktop
-                ? 'On this device'
-                : 'On this Mac'}
+            {visibleNotes.length === 1 ? 'note' : 'notes'}
           </p>
-          {#if selectedNote}{@const created = timestampPresentation(
-              selectedNote.createdAt,
-              'full',
-            )}
-            <p>
-              Created <time datetime={created.datetime}>{created.label}</time>
-            </p>
-            <button
-              onclick={(event) => openPalette(event.currentTarget)}
-              disabled={blocked}>Assign color</button
-            >
-            <p>Color: {selectedNote.color ?? 'None'}</p>
-            {#if viewState.query.trim()}<p>
-                Open the containing tree to reorder search results.
-              </p>{/if}
-          {/if}
+          <div class="details-selection">
+            <div class="details-created">
+              {#if selectedNote}
+                {@const created = timestampPresentation(
+                  selectedNote.createdAt,
+                  'created',
+                )}
+                <span>Created</span>
+                {#if created.lines}
+                  <time datetime={created.datetime}>
+                    <span>{created.lines.date}</span>
+                    <span>{created.lines.time}</span>
+                  </time>
+                {:else}
+                  <span>{created.label}</span>
+                {/if}
+              {:else}
+                <span>Select a note to see its details.</span>
+              {/if}
+            </div>
+            <div class="details-color-slot">
+              {#if selectedNote}
+                {@const color = selectedNote.color}
+                <button
+                  class="details-color"
+                  aria-haspopup="dialog"
+                  onclick={(event) => openPalette(event.currentTarget)}
+                  disabled={blocked}
+                >
+                  <span
+                    class="details-swatch"
+                    class:uncolored={!color}
+                    style:background-color={color
+                      ? markerColors[color]
+                      : undefined}
+                    aria-hidden="true"
+                  ></span>
+                  <span
+                    >{color
+                      ? color[0].toUpperCase() + color.slice(1)
+                      : 'No color'}</span
+                  >
+                  <span class="details-color-action">Assign color</span>
+                  <Icon name="chevron" />
+                </button>
+              {/if}
+            </div>
+          </div>
+          {#if viewState.query.trim()}<p>
+              Open the containing tree to reorder search results.
+            </p>{/if}
           {#if viewState.location.scope === 'trash'}
             <section aria-label="Trash details">
               <h2>Trash</h2>

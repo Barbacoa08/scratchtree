@@ -1,34 +1,41 @@
 <script lang="ts">
   import type { SyncPort, SyncState } from '../sync/service-types';
+  import { timestampPresentation } from '../domain/timestamps';
   import Icon from './Icon.svelte';
   import RecoveryDialog from './RecoveryDialog.svelte';
   import { tick, onDestroy } from 'svelte';
   let {
     sync,
     value,
-    onattentionchange = () => {},
     onactionchange = () => {},
     onmodalchange = () => {},
+    onrestorefocus = () => {},
   }: {
     sync: SyncPort;
     value: SyncState;
-    onattentionchange?: (active: boolean) => void;
     onactionchange?: (active: boolean) => void;
     onmodalchange?: (active: boolean) => void;
+    onrestorefocus?: () => void;
   } = $props();
   let alive = true;
-  let expanded = $state(false);
   let busy = $state(false);
   let error = $state('');
-  let toggle = $state<HTMLButtonElement>();
+  let summary = $state<HTMLParagraphElement>();
+  let rawReview = $state<HTMLButtonElement>();
+  let retry = $state<HTMLButtonElement>();
+  const canRetry = $derived(
+    value.state === 'needs-sync' && !value.readOnlyRecovery,
+  );
   let inspection = $state<Awaited<
     ReturnType<NonNullable<SyncPort['inspectOverflow']>>
   > | null>(null);
-  $effect(() => onattentionchange(expanded));
   $effect(() => onactionchange(busy || !!error || !!inspection));
+  $effect.pre(() => {
+    if (!canRetry && retry && document.activeElement === retry)
+      summary?.focus();
+  });
   onDestroy(() => {
     alive = false;
-    onattentionchange(false);
     onactionchange(false);
     onmodalchange(false);
   });
@@ -53,7 +60,9 @@
     onmodalchange(false);
     error = '';
     void tick().then(() => {
-      if (alive && !inspection) toggle?.focus();
+      if (inspection || document.activeElement !== document.body) return;
+      if (alive && summary?.isConnected) (rawReview ?? summary).focus();
+      else onrestorefocus();
     });
   }
   async function removeRaw(request: { epoch: string; ids: string[] }) {
@@ -63,60 +72,84 @@
       inspection = await sync.inspectOverflow();
     });
   }
+  const icons = {
+    'local-only': 'monitor',
+    'needs-sync': 'warning',
+    syncing: 'sync',
+    'up-to-date': 'check',
+  } as const;
   const labels = {
     'local-only': 'Local only',
-    'needs-sync': 'Needs sync',
+    'needs-sync': 'Sync needs attention',
     syncing: 'Syncing',
     'up-to-date': 'Up to date',
   };
 </script>
 
 <div class="sync-status">
-  <button
-    class="sync-status-toggle"
-    bind:this={toggle}
-    aria-expanded={expanded}
-    onclick={() => (expanded = !expanded)}
-    ><Icon
-      name={value.state === 'local-only'
-        ? 'monitor'
-        : value.state === 'needs-sync'
-          ? 'warning'
-          : value.state === 'syncing'
-            ? 'sync'
-            : 'check'}
-    /><span aria-live="polite">{labels[value.state]}</span></button
+  <p
+    class="sync-status-summary"
+    class:sync-warning={value.state === 'needs-sync'}
+    bind:this={summary}
+    tabindex="-1"
+    role="status"
   >
-  {#if expanded}
-    <div class="sync-status-details">
+    <Icon name={icons[value.state]} />
+    {labels[value.state]}
+  </p>
+
+  {#if value.state === 'needs-sync'}
+    {#if value.detail}<p>{value.detail}</p>{/if}
+    {#if canRetry}
+      <button
+        bind:this={retry}
+        aria-disabled={busy}
+        onclick={() => void perform(() => sync.retry())}>Retry sync</button
+      >
+    {/if}
+  {:else if value.state === 'local-only' && value.detail}
+    <p>{value.detail}</p>
+  {/if}
+
+  {#if value.state !== 'local-only' && value.lastConfirmed !== null}
+    {@const confirmed = timestampPresentation(value.lastConfirmed, 'created')}
+    <details class="sync-confirmation">
+      <summary>Sync details</summary>
       <p>
-        {value.lastConfirmed === null
-          ? 'No sync confirmed yet.'
-          : `Last confirmed: ${new Date(value.lastConfirmed).toLocaleString()}`}
+        Last confirmed <time datetime={confirmed.datetime}
+          >{confirmed.label}</time
+        >
       </p>
-      {#if value.detail}<p>{value.detail}</p>{/if}
-      {#if value.state === 'needs-sync' && !value.readOnlyRecovery}<button
-          disabled={busy}
-          onclick={() => void perform(() => sync.retry())}>Retry sync</button
-        >{/if}
-      {#if value.recoveries > 0}<p>
-          {value.recoveries} recovery {value.recoveries === 1
-            ? 'item'
-            : 'items'}
-        </p>
-      {/if}
-      {#if value.recoveries > 0}<button
+    </details>
+  {/if}
+
+  {#if value.recoveries > 0}
+    <section class="sync-recovery">
+      <h3>Recovered work</h3>
+      <p>
+        {value.recoveries}
+        {value.recoveries === 1 ? 'recovery item' : 'recovery items'} available to
+        export.
+      </p>
+      <button
+        aria-disabled={busy}
+        onclick={() => void perform(() => sync.exportRecovery())}
+        >Export recovery</button
+      >
+    </section>
+  {/if}
+  {#if value.overflow}
+    <section class="sync-recovery">
+      <h3>Raw library recovery</h3>
+      <button
+        aria-disabled={busy}
+        onclick={() => void perform(() => sync.exportOverflow())}
+        >Export full raw library</button
+      >
+      {#if value.overflow.correctable !== false && sync.inspectOverflow && sync.purgeOverflow}
+        <button
+          bind:this={rawReview}
           aria-disabled={busy}
-          onclick={() => void perform(() => sync.exportRecovery())}
-          >Export recovery</button
-        >{/if}
-      {#if value.overflow}<button
-          disabled={busy}
-          onclick={() => void perform(() => sync.exportOverflow())}
-          >Export full raw library</button
-        >{/if}
-      {#if value.overflow && value.overflow.correctable !== false && sync.inspectOverflow && sync.purgeOverflow}<button
-          disabled={busy}
           onclick={() =>
             void perform(async () => {
               const result = await sync.inspectOverflow!();
@@ -124,16 +157,17 @@
               onmodalchange(true);
               inspection = result;
             })}>Review raw notes</button
-        >{/if}
-      {#if error && !inspection}<p role="alert">{error}</p>{/if}
-    </div>
+        >
+      {/if}
+    </section>
   {/if}
-</div>
+  {#if error && !inspection}<p role="alert">{error}</p>{/if}
 
-{#if inspection}<RecoveryDialog
-    {inspection}
-    pending={busy}
-    {error}
-    onremove={(request) => void removeRaw(request)}
-    onclose={closeRecovery}
-  />{/if}
+  {#if inspection}<RecoveryDialog
+      {inspection}
+      pending={busy}
+      {error}
+      onremove={(request) => void removeRaw(request)}
+      onclose={closeRecovery}
+    />{/if}
+</div>
