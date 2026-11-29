@@ -366,12 +366,12 @@
   }
   input {
     min-width: 0;
-    margin: 0.5rem 0;
+    margin: 0.5rem 0 0;
     padding: 0.5rem;
     color: inherit;
     background: var(--control);
     border: 1px solid var(--border);
-    border-radius: 0.35rem;
+    border-radius: 0.4rem 0.4rem 0 0;
     font: inherit;
   }
   .results-area {
@@ -392,11 +392,11 @@
     position: relative;
     grid-area: 1 / 1;
     min-height: 0;
-    scrollbar-gutter: stable;
     overflow-anchor: none;
     overflow: auto;
     border: 1px solid var(--border);
-    border-radius: 0.4rem;
+    border-top: 0;
+    border-radius: 0 0 0.4rem 0.4rem;
   }
   [role='option'] {
     padding: 0.65rem 0.75rem;
@@ -446,6 +446,10 @@
   :focus-visible {
     outline: 2px solid var(--focus);
     outline-offset: 2px;
+  }
+  input:focus-visible,
+  .destinations:focus-visible {
+    outline-offset: -2px;
   }
   @media (max-height: 42rem) {
     dialog {

@@ -266,3 +266,35 @@ test('clearing a pending search immediately restores browsable results', async (
     dialog.getByRole('button', { name: 'Move', exact: true }),
   ).toBeEnabled();
 });
+
+test('the destination list meets the input and short result rows span its inner width', async ({
+  page,
+}) => {
+  await page.goto('/?fixture');
+  const composer = page.getByRole('textbox', { name: 'New note Markdown' });
+  for (const text of ['Move source', 'Travel plans', 'Travel work']) {
+    await composer.fill(text);
+    await page.getByRole('button', { name: 'Save note' }).click();
+  }
+  await page.getByText('Move source', { exact: true }).click();
+  await page.keyboard.press('m');
+  const dialog = page.getByRole('dialog', { name: 'Move notes' });
+  await dialog.getByRole('searchbox').fill('travel');
+  await expect(dialog.getByRole('option')).toHaveCount(2);
+  const gaps = await dialog.evaluate((node) => {
+    const input = node.querySelector('input')!.getBoundingClientRect();
+    const list = node.querySelector<HTMLElement>('[role=listbox]')!;
+    const box = list.getBoundingClientRect();
+    const row = list.querySelector('[role=option]')!.getBoundingClientRect();
+    return {
+      seam: box.top - input.bottom,
+      rightEdge: box.right - input.right,
+      rowInset:
+        box.right -
+        row.right -
+        parseFloat(getComputedStyle(list).borderRightWidth),
+    };
+  });
+  for (const gap of Object.values(gaps))
+    expect(Math.abs(gap)).toBeLessThanOrEqual(1);
+});
