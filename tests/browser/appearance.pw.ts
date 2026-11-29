@@ -1,8 +1,50 @@
-import { expect, test, type Page } from '@playwright/test';
+import { expect, test, type Locator, type Page } from '@playwright/test';
 
 async function openEditor(page: Page) {
   await page.goto('/?fixture&visual');
   await page.getByRole('textbox', { name: 'New note Markdown' }).waitFor();
+}
+
+async function selectAppearance(page: Page, theme: 'light' | 'dark') {
+  await page
+    .getByRole('radio', {
+      name: theme === 'light' ? 'Light' : 'Dark',
+      exact: true,
+    })
+    .check();
+}
+
+async function expectNormalTextContrast(elements: Locator, subject: string) {
+  const contrasts = await elements.evaluateAll((elements) => {
+    function luminance(color: string) {
+      const channels = color
+        .match(/[\d.]+/g)!
+        .slice(0, 3)
+        .map(Number)
+        .map((channel) => {
+          const normalized = channel / 255;
+          return normalized <= 0.04045
+            ? normalized / 12.92
+            : ((normalized + 0.055) / 1.055) ** 2.4;
+        });
+      return channels[0] * 0.2126 + channels[1] * 0.7152 + channels[2] * 0.0722;
+    }
+
+    return elements.map((element) => {
+      const style = getComputedStyle(element);
+      const foreground = luminance(style.color);
+      const background = luminance(style.backgroundColor);
+      return {
+        text: element.textContent,
+        ratio:
+          (Math.max(foreground, background) + 0.05) /
+          (Math.min(foreground, background) + 0.05),
+      };
+    });
+  });
+  expect(contrasts.length, subject).toBeGreaterThan(0);
+  for (const { ratio, text } of contrasts)
+    expect(ratio, `${subject} text “${text}”`).toBeGreaterThanOrEqual(4.5);
 }
 
 test('saved appearance is applied before the application starts', async ({
@@ -85,18 +127,13 @@ test('switching appearance preserves composer source and its Undo history', asyn
   await expect(editor).toHaveText('Unfinished Markdown');
 });
 
-for (const theme of ['light', 'dark']) {
+for (const theme of ['light', 'dark'] as const) {
   test(`${theme} appearance has readable surfaces and can capture and edit Markdown`, async ({
     page,
   }) => {
     await page.setViewportSize({ width: 1440, height: 960 });
     await openEditor(page);
-    await page
-      .getByRole('radio', {
-        name: theme === 'light' ? 'Light' : 'Dark',
-        exact: true,
-      })
-      .check();
+    await selectAppearance(page, theme);
     const root = page.locator('html');
     await expect(root).toHaveAttribute('data-theme', theme);
     await expect(root).toHaveCSS('color-scheme', theme);
@@ -110,32 +147,9 @@ for (const theme of ['light', 'dark']) {
       if (theme === 'light') expect(channel).toBeGreaterThan(200);
       else expect(channel).toBeLessThan(60);
     }
-    const contrast = await page
-      .locator('.note-card')
-      .first()
-      .evaluate((card) => {
-        function luminance(color: string) {
-          const channels = color
-            .match(/[\d.]+/g)!
-            .slice(0, 3)
-            .map(Number)
-            .map((n) => {
-              n /= 255;
-              return n <= 0.04045 ? n / 12.92 : ((n + 0.055) / 1.055) ** 2.4;
-            });
-          return (
-            channels[0] * 0.2126 + channels[1] * 0.7152 + channels[2] * 0.0722
-          );
-        }
-        const style = getComputedStyle(card);
-        const foreground = luminance(style.color);
-        const background = luminance(style.backgroundColor);
-        return (
-          (Math.max(foreground, background) + 0.05) /
-          (Math.min(foreground, background) + 0.05)
-        );
-      });
-    expect(contrast).toBeGreaterThanOrEqual(4.5);
+    const firstCard = page.locator('.note-card').first();
+    await firstCard.waitFor({ state: 'attached' });
+    await expectNormalTextContrast(firstCard, 'Note card');
     const editor = page.getByRole('textbox', { name: 'New note Markdown' });
     await editor.fill('A **clear** idea with `visible Markdown`');
     await editor.press('Enter');
@@ -152,5 +166,16 @@ for (const theme of ['light', 'dark']) {
     await page.screenshot({
       path: `test-results/captures/appearance/${theme}-overview.png`,
     });
+  });
+
+  test(`${theme} shortcut keycaps meet normal text contrast`, async ({
+    page,
+  }) => {
+    await page.goto('/?fixture');
+    await selectAppearance(page, theme);
+    await expectNormalTextContrast(
+      page.locator('.shortcut-list kbd, .composer kbd'),
+      'Shortcut keycap',
+    );
   });
 }
