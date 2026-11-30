@@ -67,6 +67,7 @@ export class PersistentSession {
   private preservingSwitch?: { epoch: string; generation: number };
   private join: string | null = null;
   private automatic = false;
+  private transportError: string | null = null;
   private expiredRecovery = false;
   private receiptState: SyncState = {
     state: 'local-only',
@@ -322,15 +323,12 @@ export class PersistentSession {
         void s
           .lifecycle(() => session.enableTransport(a.account!))
           .catch((error) => {
-            if (!session.closed && !session.receiptState.overflow)
-              session.publish({
-                ...session.receiptState,
-                state: 'needs-sync',
-                detail:
-                  error instanceof Error && error.message === cacheWaitMessage
-                    ? cacheWaitMessage
-                    : 'Could not start sync. Retry when connected.',
-              });
+            if (session.closed || session.automatic) return;
+            session.transportError =
+              error instanceof Error && error.message === cacheWaitMessage
+                ? cacheWaitMessage
+                : 'Could not start sync. Retry when connected.';
+            session.presentStatus();
           });
       } else {
         const local = new DexieRepository(
@@ -711,12 +709,15 @@ export class PersistentSession {
   private bind(repo: DexieRepository) {
     this.engine?.close();
     this.repo = repo;
+    if (this.automatic || this.activation.mode !== 'attached')
+      this.transportError = null;
     this.engine = new SyncEngine({
       repository: repo,
       db: repo.db,
       files: this.options.files,
       fetch: this.options.fetch,
       serialize: this.lifecycle,
+      confirmServer: this.automatic,
       onInvalidation: () => {
         if (this.repo === repo && !this.closed)
           void this.refreshController().catch(() => {});
@@ -742,7 +743,13 @@ export class PersistentSession {
                 ? 'Review and confirm the note merge.'
                 : 'Retrieving your synced notes.'),
           }
-        : this.receiptState;
+        : this.transportError && this.receiptState.state !== 'needs-sync'
+          ? {
+              ...this.receiptState,
+              state: 'needs-sync',
+              detail: this.transportError,
+            }
+          : this.receiptState;
     for (const f of this.listeners) f(this.syncState);
   }
   private async refreshController() {

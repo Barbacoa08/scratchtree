@@ -43,6 +43,8 @@ for (const scenario of [
   'head',
   'sequence',
   'attached-cold',
+  'attached-cold-confirmation',
+  'attached-cold-confirmation-retry',
   'pending-transport-signout',
   'pending-adoption-signout',
   'empty-pointer',

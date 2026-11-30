@@ -101,6 +101,7 @@ export interface SyncEngineOptions {
   files: BackupFiles;
   serialize: <T>(work: () => Promise<T>) => Promise<T>;
   onInvalidation: () => void | Promise<void>;
+  confirmServer?: boolean;
   fetch?: typeof fetch;
   now?: () => number;
   turnTimeoutMs?: number;
@@ -124,7 +125,9 @@ export class SyncEngine implements SyncPort {
   private generation = 0;
   private scanAfter = 0;
   private cleanupAfter = '';
-  constructor(private options: SyncEngineOptions) {}
+  constructor(private options: SyncEngineOptions) {
+    if (options.db.cloudEnabled) this.state.state = 'syncing';
+  }
   subscribe(listener: (s: SyncState) => void) {
     this.listeners.add(listener);
     listener(this.state);
@@ -281,6 +284,12 @@ export class SyncEngine implements SyncPort {
     if (this.closed || signal.aborted) return false;
     if (!db.cloudEnabled) {
       this.patch({ state: 'local-only', detail: null, recoveries });
+      return;
+    }
+    // The writable startup cache still needs local validation. The automatic
+    // binding owns server confirmation once transport is ready.
+    if (this.options.confirmServer === false) {
+      this.patch({ state: 'syncing', detail: null, recoveries });
       return;
     }
     const currentEpoch = await repository.readCurrentEpoch();
