@@ -12,6 +12,10 @@
     live = true,
     disabled,
     onopen,
+    dropTargetId,
+    ondragover,
+    ondragleave,
+    ondrop,
   }: {
     presentation: HierarchyPresentation;
     showCommandHints?: boolean;
@@ -20,6 +24,10 @@
     live?: boolean;
     disabled: boolean;
     onopen: (id: string | null) => void;
+    dropTargetId: string | null;
+    ondragover: (event: DragEvent, id: string) => void;
+    ondragleave: (event: DragEvent, id: string) => void;
+    ondrop: (event: DragEvent, id: string) => void;
   } = $props();
   let expanded = $state(new Set<string>());
   $effect(() => {
@@ -47,9 +55,14 @@
   >
   <hr class="root-separator" />
   {#each rows as row (row.tree.id)}
+    <!-- svelte-ignore a11y_no_static_element_interactions (The row accepts pointer drops. The Move dialog provides the keyboard equivalent.) -->
     <div
       class="tree-row navigation-hint-anchor"
       class:current={currentId === row.tree.id}
+      class:tree-drop-target={dropTargetId === row.tree.id}
+      ondragover={(event) => ondragover(event, row.tree.id)}
+      ondragleave={(event) => ondragleave(event, row.tree.id)}
+      ondrop={(event) => ondrop(event, row.tree.id)}
       style:padding-left={`${Math.min(row.depth, 2) * 8}px`}
     >
       {#if row.hasChildren}<button

@@ -12,7 +12,11 @@
   import MoveDialog, { type MoveDestination } from './MoveDialog.svelte';
   import { createMoveSearch } from '../move-search/cache';
   import MoveToast from './MoveToast.svelte';
-  import { SiblingDrag, siblingDragType } from '../workspace/sibling-drag';
+  import {
+    SiblingDrag,
+    siblingDragType,
+    type DropPlacement,
+  } from '../workspace/sibling-drag';
   import { createReorderMotion } from '../workspace/reorder-motion';
   import type { MoveItems } from '../platform/workspace';
   import Icon from './Icon.svelte';
@@ -192,7 +196,7 @@
     epoch: number;
   } | null>(null);
   const siblingDrag = new SiblingDrag();
-  let dragGuide = $state<{ id: string; edge: 'before' | 'after' } | null>(null);
+  let dragGuide = $state<{ id: string; edge: DropPlacement } | null>(null);
   function clearDrag() {
     siblingDrag.clear();
     dragGuide = null;
@@ -1638,8 +1642,11 @@
   }
   async function executeMove(
     request: MoveItems,
-    primary = selected,
-    session?: MoveSession,
+    {
+      primary = selected,
+      session,
+      path,
+    }: { primary?: string; session?: MoveSession; path?: string } = {},
   ) {
     if ((blocked && moveSession !== session) || viewState.query.trim()) return;
     const intent = ++interaction,
@@ -1654,14 +1661,6 @@
       session.error = '';
     }
     try {
-      const destination = session?.destinations.find(
-        ({ location }) =>
-          location.scope === request.to.scope &&
-          location.itemId === request.to.itemId,
-      );
-      const path = destination
-        ? [destination.path, destination.label].filter(Boolean).join(' / ')
-        : undefined;
       const ok = await controller.moveItems($state.snapshot(request), path);
       if (epoch !== workspaceEpoch) return;
       if (!ok) {
@@ -1824,7 +1823,13 @@
       return;
     }
     session.request = request;
-    void executeMove(request, session.primary, session);
+    const destination = session.destinations.find(({ location }) =>
+      sameLocation(location, request.to),
+    );
+    const path = destination
+      ? [destination.path, destination.label].filter(Boolean).join(' / ')
+      : undefined;
+    void executeMove(request, { primary: session.primary, session, path });
   }
   async function moveKey(event: KeyboardEvent, id: string) {
     if (
@@ -1906,9 +1911,12 @@
     const rect = (event.currentTarget as HTMLElement).getBoundingClientRect();
     return event.clientY < rect.top + rect.height / 2 ? 'before' : 'after';
   }
-  function dragOver(event: DragEvent, id: string) {
-    const edge = dropPosition(event),
-      transfer = event.dataTransfer;
+  function dragOver(
+    event: DragEvent,
+    id: string,
+    edge: DropPlacement = dropPosition(event),
+  ) {
+    const transfer = event.dataTransfer;
     if (
       blocked ||
       !transfer ||
@@ -1928,7 +1936,20 @@
     transfer.dropEffect = 'move';
     dragGuide = { id, edge };
   }
-  function dropItem(event: DragEvent, id: string) {
+  function leaveDropTarget(event: DragEvent, id: string, inside = false) {
+    if (
+      dragGuide?.id === id &&
+      (dragGuide.edge === 'inside') === inside &&
+      (!(event.relatedTarget instanceof Node) ||
+        !(event.currentTarget as HTMLElement).contains(event.relatedTarget))
+    )
+      dragGuide = null;
+  }
+  function dropItem(
+    event: DragEvent,
+    id: string,
+    edge: DropPlacement = dropPosition(event),
+  ) {
     const transfer = event.dataTransfer;
     const request =
       transfer && !blocked
@@ -1937,7 +1958,7 @@
             controller.state.location,
             controller.state.query,
             id,
-            dropPosition(event),
+            edge,
             Array.from(transfer.types),
             transfer.getData(siblingDragType),
           )
@@ -1947,8 +1968,16 @@
     event.preventDefault();
     event.stopPropagation();
     if (request) {
-      const captured = captureMove(request.ids, request.group, request.toIndex);
-      if (captured) void executeMove(captured);
+      const tree = edge === 'inside' ? hierarchy.index.get(id) : undefined;
+      const path = tree
+        ? `${hierarchy.label(tree.parentId).text} / ${itemLabel(tree)}`
+        : undefined;
+      const captured = captureMove(
+        [...request.ids],
+        request.group,
+        request.toIndex,
+      );
+      if (captured) void executeMove(captured, { path });
     }
   }
   function focusInline(options?: { end?: boolean }) {
@@ -2312,14 +2341,18 @@
         !orderUnsaved &&
         ['Ready', 'Saved', 'Draft saved'].includes(viewState.status))}
     role="status"
-    aria-live="polite"
+    aria-live={!viewState.pendingCapture &&
+    !orderUnsaved &&
+    viewState.status === viewState.moveConfirmation?.message
+      ? 'off'
+      : 'polite'}
   >
     {#if viewState.pendingCapture}
       Saving note… <span class="sr-only">{pendingCaptureHint}.</span>
     {:else if orderUnsaved}
       Order unsaved
     {:else}
-      {#key viewState.moveConfirmation}{viewState.status}{/key}
+      {viewState.status}
     {/if}
   </p>
   {#if !compact && viewState.moveConfirmation && (viewState.status !== viewState.moveConfirmation.message || viewState.pendingCapture || orderUnsaved)}
@@ -2506,6 +2539,10 @@
             live={viewState.location.scope === 'live'}
             disabled={navigationBlocked}
             onopen={(id) => void openTree(id)}
+            dropTargetId={dragGuide?.edge === 'inside' ? dragGuide.id : null}
+            ondragover={(event, id) => dragOver(event, id, 'inside')}
+            ondragleave={(event, id) => leaveDropTarget(event, id, true)}
+            ondrop={(event, id) => dropItem(event, id, 'inside')}
           />
           {#if showCommandHints && !browserBackup}<span
               class="command-hint home-command-hint"
@@ -2653,6 +2690,15 @@
           {/if}
         </div>
         <p
+          class="sr-only"
+          id="move-status"
+          aria-live="polite"
+          aria-atomic="true"
+        >
+          {#key viewState.moveConfirmation}{viewState.moveConfirmation
+              ?.message}{/key}
+        </p>
+        <p
           id="note-selection"
           class="sr-only"
           aria-live="polite"
@@ -2702,19 +2748,14 @@
                     !!viewState.keyboardReorderError))}
               dragDisabled={keyboardOrder !== null}
               selectionDisabled={selectionBlocked}
-              dropEdge={dragGuide?.id === entry.id ? dragGuide.edge : null}
+              dropEdge={dragGuide?.id === entry.id &&
+              dragGuide.edge !== 'inside'
+                ? dragGuide.edge
+                : null}
               ondragstart={(event) => startDrag(event, entry.id)}
               ondragend={clearDrag}
               ondragover={(event) => dragOver(event, entry.id)}
-              ondragleave={(event) => {
-                if (
-                  !(event.relatedTarget instanceof Node) ||
-                  !(event.currentTarget as HTMLElement).contains(
-                    event.relatedTarget,
-                  )
-                )
-                  dragGuide = null;
-              }}
+              ondragleave={(event) => leaveDropTarget(event, entry.id)}
               ondrop={(event) => dropItem(event, entry.id)}
               onmovekey={(event) => moveKey(event, entry.id)}
               selected={selectedIds.has(entry.id)}

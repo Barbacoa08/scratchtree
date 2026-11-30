@@ -37,7 +37,7 @@ On macOS, the close guard flushes pending source and uses the native application
 
 Native window preferences are separate from IndexedDB and backups: a bounded version-1 JSON record stores normal logical outer bounds under the current app identity’s config directory. Restore once after page load, preserve a safely reachable titlebar even for spanning windows, and clamp inaccessible placement after display changes. Minimized, maximized, and fullscreen modes reopen normally at the last captured normal frame. Geometry preference errors must never block notes. Browser and pure frame-math tests do not establish native reopen behavior.
 
-The frontend owns sibling drag and drop. Keep the Tauri window’s native file-drop handler disabled (`dragDropEnabled: false`), retain capture-phase file rejection and background default cancellation, and preserve ordinary editor text-drop source and history.
+The frontend owns note drag and drop. Keep the Tauri window’s native file-drop handler disabled (`dragDropEnabled: false`), retain capture-phase file rejection and background default cancellation, and preserve ordinary editor text-drop source and history.
 
 The permanent release identity is `tech.barbajoe.scratchtree`. Ordinary development Preview builds use `tech.barbajoe.scratchtree.preview`; disposable probes require an explicitly authorized, distinct identity from both. Keep compiled configuration, bundle metadata, and code-signing identifiers consistent. Never access the original third-party app's store or automatically read an earlier alpha profile. New profiles start empty. Alpha breaking changes are accepted; compatibility aliases, legacy readers, and schema migration ladders are not retained for prior branding. Any future breaking change still needs an explicit backup/transfer procedure before using actual notes. One-time private conversion is acceptable; never replace text inside user Markdown. Synthetic browser fixtures are development/test-only and do not establish native persistence.
 
@@ -53,7 +53,9 @@ Existing-account OTP uses a private server-side allowed-email preflight on the s
 
 Use note for each content-bearing entry and note tree / tree for its hierarchy. Use parent and sibling without suffixes, and child note where needed. Root names the top navigation destination. Use library only for all stored data; otherwise say notes, Root, or editor. Write a note labels Command-N and Space; Command-N first enters a selected item. Saved fenced and indented code blocks offer Copy code without fences or line numbers. Keep the inspiration credit in the landing-page footer only.
 
-An acknowledged M move between locations shows one upper-right toast with the moved note count and the captured destination path. It preserves focus and lasts five visible seconds, paused during hover or focus. Go to tree visits the exact destination through normal navigation. Details retains the latest move until replacement or restart.
+Dropping an owned card drag onto a visible sidebar tree appends the captured siblings as children in source order, using the same validated move, history, and Retry as M. Highlight only eligible destination rows. The current parent, a selected tree, and any of its descendants reject the drop.
+
+An acknowledged move between locations shows one upper-right toast with the moved note count and the captured destination path. It preserves focus and lasts five visible seconds, paused during hover or focus. Go to tree visits the exact destination through normal navigation. Details retains the latest move until replacement or restart.
 
 ## Working process
 
