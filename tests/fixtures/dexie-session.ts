@@ -3,7 +3,7 @@ import { PersistentSession } from '../../src/lib/sync/session';
 import { ScratchtreeDatabase } from '../../src/lib/sync/database';
 import { resolveIntent } from '../../src/lib/sync/recovery';
 import { readJournalMetadata, digest } from '../../src/lib/sync/intents';
-import type { AuthState } from '../../src/lib/sync/service-types';
+import type { AuthState, SyncState } from '../../src/lib/sync/service-types';
 import type { UserLogin, DXCUserInteraction } from 'dexie-cloud-addon';
 const assert = (x: unknown, m: string) => {
   if (!x) throw Error(m);
@@ -50,6 +50,8 @@ export async function run(which: string) {
     userId: 'synthetic',
   };
   const staleRetry = which.startsWith('queued-retry-');
+  let serveConfirmation = false,
+    fullReads = 0;
   let atLogout:
     { constructs: number; pulls: number; fetches: number } | undefined;
   let blockConfirmation: (() => Promise<void>) | undefined;
@@ -142,7 +144,7 @@ export async function run(which: string) {
         },
         options: { databaseUrl: 'https://example.invalid' },
       };
-      if (staleRetry) {
+      if (staleRetry || serveConfirmation) {
         const idle = { subscribe: () => ({ unsubscribe() {} }) };
         Object.assign(api, {
           events: { syncComplete: idle },
@@ -192,6 +194,22 @@ export async function run(which: string) {
       createDatabase: factory,
       fetch: async (url) => {
         fetches++;
+        if (serveConfirmation) {
+          const path = new URL(String(url)).pathname.split('/');
+          switch (path[2]) {
+            case 'libraries':
+              return Response.json(
+                await remote.libraries.get(decodeURIComponent(path[3])),
+              );
+            case 'notes':
+              fullReads++;
+              return Response.json(await remote.notes.toArray());
+            case 'orders':
+              return Response.json(await remote.orders.toArray());
+            case 'purges':
+              return Response.json(await remote.purges.toArray());
+          }
+        }
         if (String(url).includes('/my/')) {
           const wait = blockConfirmation;
           blockConfirmation = undefined;
@@ -1059,6 +1077,85 @@ export async function run(which: string) {
           (await load()).items[0].markdown === 'local',
         'sign-out retained notes and did not reopen transport',
       );
+      return 'ok';
+    }
+    if (which.startsWith('attached-cold-confirmation')) {
+      assert(
+        (await remote.pending.count()) === 0,
+        'signed-in fixture starts without unconfirmed edits',
+      );
+      s.close();
+      serveConfirmation = true;
+      failAuto = which.endsWith('-retry');
+      const opening = latch(),
+        allowTransport = latch(),
+        needsSync = latch(),
+        cacheRechecked = latch(),
+        confirmed = latch();
+      onReopen = (_previous, next) => {
+        next.on('ready', () => {
+          opening.release();
+          return allowTransport.wait;
+        });
+      };
+      s = await open();
+      const states: { value: SyncState; enabled: boolean }[] = [];
+      let enabled = false;
+      s.observeEnabledSyncAccount((account) => (enabled = account !== null));
+      s.sync.subscribe((value) => {
+        states.push({ value, enabled });
+        if (value.state === 'needs-sync') needsSync.release();
+        if (value.recoveries === 1) cacheRechecked.release();
+        if (enabled && value.state === 'up-to-date') confirmed.release();
+      });
+      try {
+        await (failAuto ? needsSync.wait : opening.wait);
+        const beforeTransport = fullReads;
+        assert(
+          (await load()).items[0]?.markdown === 'local' && !enabled,
+          'the saved notes remain available while transport is unavailable',
+        );
+        allowTransport.release();
+        if (failAuto) {
+          const detail = states.at(-1)?.value.detail;
+          await remote.recovery.add({
+            id: crypto.randomUUID(),
+            kind: 'source',
+            itemId: id,
+            originEpoch: epoch,
+            reason: 'rejected',
+            markdown: 'synthetic retained input',
+            recordedAt: 1,
+          });
+          await cacheRechecked.wait;
+          const status = states.at(-1)?.value;
+          assert(
+            detail &&
+              status?.state === 'needs-sync' &&
+              status.detail === detail,
+            'cache revalidation must keep the transport failure and Retry',
+          );
+          failAuto = false;
+          await s.sync.retry();
+        }
+        await confirmed.wait;
+        assert(
+          beforeTransport === 0 && fullReads === 1,
+          'expected a single full confirmation after transport opens, saw ' +
+            JSON.stringify({ beforeTransport, fullReads }),
+        );
+        assert(
+          states.every(
+            ({ value, enabled }) =>
+              value.state !== 'local-only' &&
+              (enabled ||
+                (value.state !== 'up-to-date' && value.lastConfirmed === null)),
+          ) && states.at(-1)?.value.lastConfirmed != null,
+          'the signed-in workspace only confirms after transport binds',
+        );
+      } finally {
+        allowTransport.release();
+      }
       return 'ok';
     }
     if (which === 'attached-cold') {
