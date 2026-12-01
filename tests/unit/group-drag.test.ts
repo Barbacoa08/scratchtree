@@ -67,3 +67,24 @@ it('treats a selected block already at the requested gap as neutral', () => {
     drag.preview(snapshot, home, '', ids[3], 'before', [siblingDragType]),
   ).toBeNull();
 });
+
+it('rechecks sidebar destination visibility on the latest snapshot when dropping', () => {
+  const drag = new SiblingDrag();
+  const before = structuredClone(snapshot);
+  before.items[2].kind = 'tree';
+  before.items[4].parentId = ids[2];
+  const token = drag.begin([ids[1], ids[3]], home);
+  expect(
+    drag.preview(before, home, '', ids[2], 'inside', [siblingDragType]),
+  ).toEqual({
+    ids: [ids[1], ids[3]],
+    group: { scope: 'live', itemId: ids[2] },
+    toIndex: 1,
+  });
+
+  const after = structuredClone(before);
+  after.items[2].done = true;
+  expect(
+    drag.drop(after, home, '', ids[2], 'inside', [siblingDragType], token),
+  ).toBeNull();
+});

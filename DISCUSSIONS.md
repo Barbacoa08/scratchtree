@@ -16,7 +16,7 @@ The desktop interface uses locally authored CSS; no desktop styling library is s
 
 ## Cross-parent movement
 
-Decide whether dragging should move items between parents and whether selection across different parents should be supported. See [the current editor commands](README.md#capture-and-edit) for sibling rearrangement and the Move dialog.
+Dragging a note or sibling selection onto a sidebar tree moves the notes into that tree. Selection across different parents remains open. See [the current editor commands](README.md#capture-and-edit) for sidebar drops, sibling rearrangement, and the Move dialog.
 
 ## Keyboard selection and batch actions
 
