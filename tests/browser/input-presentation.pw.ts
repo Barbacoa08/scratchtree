@@ -95,9 +95,15 @@ test('copy retains card selection without a stream ring or text range', async ({
   expect(await stream.evaluate((el) => getComputedStyle(el).outlineStyle)).toBe(
     'none',
   );
-  expect(
-    await card.evaluate((el) => getComputedStyle(el).borderColor),
-  ).not.toBe('rgba(0, 0, 0, 0)');
+  await expect(card).toHaveCSS('outline-style', 'solid');
+  const copyOutline = await card.evaluate((el) => {
+    const { outlineColor, outlineWidth } = getComputedStyle(el);
+    return { color: outlineColor, width: outlineWidth };
+  });
+  expect([
+    { color: 'rgb(105, 122, 139)', width: '1px' },
+    { color: 'rgb(146, 202, 255)', width: '2px' },
+  ]).toContainEqual(copyOutline);
   await page.keyboard.press('ArrowDown');
   await page.keyboard.press('e');
   await expect(
@@ -168,6 +174,11 @@ for (const constrained of [false, true]) {
     await page.keyboard.press('ArrowDown');
     await expect(stream).toHaveCSS('outline-style', 'none');
     await expect(cards(page).first()).toHaveCSS('outline-style', 'solid');
+    await expect(cards(page).first()).toHaveCSS('outline-width', '2px');
+    await expect(cards(page).first()).toHaveCSS(
+      'outline-color',
+      'rgb(146, 202, 255)',
+    );
     const composerRoot = page.locator('.composer .cm-editor');
     await expect(composerRoot).not.toHaveClass(/cm-focused/);
     await expect(composerRoot).toHaveCSS('outline-style', 'none');
@@ -181,7 +192,12 @@ for (const constrained of [false, true]) {
     await capture(page).focus();
     await expect(capture(page)).toBeFocused();
     await expect(composerRoot).toHaveClass(/cm-focused/);
-    await expect(cards(page).first()).toHaveCSS('outline-style', 'none');
+    await expect(cards(page).first()).toHaveCSS('outline-style', 'solid');
+    await expect(cards(page).first()).toHaveCSS('outline-width', '1px');
+    await expect(cards(page).first()).toHaveCSS(
+      'outline-color',
+      'rgb(105, 122, 139)',
+    );
     await page.keyboard.insertText('continued');
     await expect(capture(page)).toHaveText('continued');
   });
