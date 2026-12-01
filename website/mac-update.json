@@ -1,10 +1,10 @@
 {
-  "version": "0.4.2",
-  "notes": "Drop a note or selection onto a sidebar tree to move it there. Scratchtree confirms the destination after saving. Startup sync confirms once after the transport handoff.",
+  "version": "0.4.3",
+  "notes": "Selected notes without an assigned color use a thin slate outline in Light and Dark. Keyboard focus and inline editing keep the blue cue.",
   "platforms": {
     "darwin-aarch64": {
-      "url": "https://github.com/Barbacoa08/scratchtree/releases/download/v0.4.2/Scratchtree-0.4.2-aarch64.app.tar.gz",
-      "signature": "dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIHRhdXJpIHNlY3JldCBrZXkKUlVUaW83ZFZDaDRveFBoSzJsYmdYU3EwZU5NZkZMODJMYnFVRGJqMjBxVkZleVFuWVlTNWZKZDZ2L3A0Rlg0NC9id0lhU3QycHVnMjl2WEJ1RUxMZTVDY2EvSlViS1lHTUFFPQp0cnVzdGVkIGNvbW1lbnQ6IHRpbWVzdGFtcDoxNzk2MDgzNTIzCWZpbGU6U2NyYXRjaHRyZWUtMC40LjItYWFyY2g2NC5hcHAudGFyLmd6CXZlcnNpb246MC40LjIKQ0YrRDY2VHFJUE9xSmV6cE5hK0xNRWpHcWxFUUxjUEtPQmJwTWRpQlUwTk5ZSG5Kem13TmQwTER6SUh6WEZKMVI5bFRpdllFUnR6amdIT3pzRXRtQXc9PQo="
+      "url": "https://github.com/Barbacoa08/scratchtree/releases/download/v0.4.3/Scratchtree-0.4.3-aarch64.app.tar.gz",
+      "signature": "dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIHRhdXJpIHNlY3JldCBrZXkKUlVUaW83ZFZDaDRveExHZnpuV2N3ZlFnb0FjQVBZY2MrdWx3OHZIcDhpNWYzTnpGWE1mWThsSGZVTGl0SDZqSjNEOGdwMG1aT25kMmQ4TmFHQ3hpa3NTd0tGNGM2VXJPV1EwPQp0cnVzdGVkIGNvbW1lbnQ6IHRpbWVzdGFtcDoxNzk2MTAwNTgyCWZpbGU6U2NyYXRjaHRyZWUtMC40LjMtYWFyY2g2NC5hcHAudGFyLmd6CXZlcnNpb246MC40LjMKaFQ2U0dNZDJjVjNoeUJ1R0s4NzJHUHBZSWdibU9qaDdkZkNXT0pveHVMcHI1b2Z1ancyM2ZvSjNBSVdTNzZGZEJCbFpTT015ZERnNCtMUVN0azdxREE9PQo="
     }
   }
 }
