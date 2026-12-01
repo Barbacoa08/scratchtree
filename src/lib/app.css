@@ -11,6 +11,7 @@
   --muted: #aaa;
   --border: #393939;
   --accent: #d1b184;
+  --note-selection-outline: #697a8b;
   --control: #222;
   --control-hover: #353535;
   --focus: #92caff;
@@ -69,6 +70,7 @@ html[data-theme='light'] {
   --muted: #555b63;
   --border: #767c84;
   --accent: #80501a;
+  --note-selection-outline: #6b7b8a;
   --control: #fff;
   --control-hover: #e0e4e9;
   --focus: #005bb5;
@@ -128,6 +130,7 @@ html[data-theme='light'] {
     --muted: #555b63;
     --border: #767c84;
     --accent: #80501a;
+    --note-selection-outline: #6b7b8a;
     --control: #fff;
     --control-hover: #e0e4e9;
     --focus: #005bb5;
@@ -398,6 +401,12 @@ kbd {
 .note-card.selected {
   border-color: var(--selection-color, var(--accent));
   box-shadow: 0 0 0 1px var(--selected-edge);
+}
+.note-card.selected:where([data-colored='false']:not(.editing)) {
+  border-color: transparent;
+  box-shadow: none;
+  outline: 1px solid var(--note-selection-outline);
+  outline-offset: -1px;
 }
 .note-meta {
   position: absolute;

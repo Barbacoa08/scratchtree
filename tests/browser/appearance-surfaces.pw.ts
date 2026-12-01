@@ -14,6 +14,50 @@ async function expectSurface(surface: Locator, theme: string) {
 }
 
 for (const theme of ['light', 'dark']) {
+  test(`${theme} selected notes use a slate hairline until the editor takes focus`, async ({
+    page,
+  }) => {
+    await page.goto('/?fixture');
+    await page
+      .getByRole('radio', {
+        name: theme === 'light' ? 'Light' : 'Dark',
+        exact: true,
+      })
+      .check();
+    const capture = page.getByRole('textbox', { name: 'New note Markdown' });
+    await capture.fill('Review the release checklist');
+    await capture.press('Enter');
+    const note = page.getByRole('article', { name: 'Saved note' });
+    const stream = page.getByRole('region', { name: 'Note stream' });
+    const focus = theme === 'light' ? 'rgb(0, 91, 181)' : 'rgb(146, 202, 255)';
+    const slate =
+      theme === 'light' ? 'rgb(107, 123, 138)' : 'rgb(105, 122, 139)';
+
+    await note.click();
+    await page.getByRole('searchbox').focus();
+    await expect(note).toHaveClass(/selected/);
+    await expect(note).toHaveCSS('outline-width', '1px');
+    await expect(note).toHaveCSS('outline-color', slate);
+    await expect(note).toHaveCSS('border-color', 'rgba(0, 0, 0, 0)');
+
+    await capture.focus();
+    await capture.press('Escape');
+    await expect(stream).toBeFocused();
+    await expect(note).toHaveCSS('outline-width', '2px');
+    await expect(note).toHaveCSS('outline-color', focus);
+
+    await page.keyboard.press('e');
+    await expect(note).toHaveClass(/editing/);
+    await expect(note).toHaveCSS('border-color', focus);
+
+    await page.keyboard.press('Escape');
+    await page.keyboard.press('l');
+    await page.getByRole('button', { name: 'Pink', exact: true }).click();
+    await page.getByRole('searchbox').focus();
+    await expect(note).toHaveCSS('outline-style', 'none');
+    await expect(note).toHaveCSS('border-color', 'rgb(216, 148, 189)');
+  });
+
   test(`${theme} palette and move dialog remain usable at 150% text`, async ({
     page,
   }) => {
