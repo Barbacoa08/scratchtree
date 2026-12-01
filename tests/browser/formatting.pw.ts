@@ -22,39 +22,41 @@ for (const mode of ['capture', 'inline'] as const) {
       await page.keyboard.press('e');
       editor = inline(page);
     }
-    await editor.press('Meta+a');
-    await editor.press('Meta+b');
+    await editor.press('ControlOrMeta+a');
+    await editor.press('ControlOrMeta+b');
     await expect(editor).toHaveText('**word**');
     expect(await page.evaluate(() => getSelection()?.toString())).toBe('word');
-    await editor.press('Meta+i');
+    await editor.press('ControlOrMeta+i');
     await expect(editor).toHaveText('***word***');
-    await editor.press('Meta+z');
+    await editor.press('ControlOrMeta+z');
     await expect(editor).toHaveText('**word**');
-    await editor.press('Meta+Shift+z');
+    await editor.press('ControlOrMeta+Shift+Z');
     await expect(editor).toHaveText('***word***');
-    await editor.press('Meta+b');
+    await editor.press('ControlOrMeta+b');
     await expect(editor).toHaveText('*word*');
     await editor.press('ArrowRight');
     await editor.press('ArrowLeft');
-    await editor.press('Meta+i');
+    await editor.press('ControlOrMeta+i');
     await expect(editor).toHaveText('word');
-    await editor.press('Meta+a');
-    await page.keyboard.insertText('`code`');
-    await editor.press('Meta+a');
-    await editor.press('Meta+b');
-    await expect(editor).toHaveText('`code`');
+    // Use plain text so the inline-code guard cannot mask a composing Bold.
+    await editor.press('ControlOrMeta+a');
     await editor.dispatchEvent('compositionstart');
     await editor.dispatchEvent('keydown', {
       key: 'b',
-      metaKey: true,
+      metaKey: process.platform === 'darwin',
+      ctrlKey: process.platform !== 'darwin',
       isComposing: true,
     });
     await editor.dispatchEvent('compositionend');
     // CodeMirror view 6.43.15 intentionally ignores Safari's first key for
     // 100 ms after compositionend (ignoreDuringComposition), covering reversed
-    // IME confirmation-event order. These synthetic Enter/Escape commands are
-    // a later user action, so let that real guard expire before sending them.
+    // IME confirmation-event order. Let that guard expire before later keys.
     await page.waitForTimeout(120);
+    await expect(editor).toHaveText('word');
+    await editor.press('ControlOrMeta+a');
+    await page.keyboard.insertText('`code`');
+    await editor.press('ControlOrMeta+a');
+    await editor.press('ControlOrMeta+b');
     await expect(editor).toHaveText('`code`');
     if (mode === 'inline') {
       await editor.press('Escape');
@@ -77,7 +79,7 @@ test('E always places caret at source end while cached Undo and autosave caret s
 }) => {
   await page.goto('/?fixture');
   await capture(page).fill('first\nlast');
-  await capture(page).press('Meta+Enter');
+  await capture(page).press('ControlOrMeta+Enter');
   await stream(page).focus();
   await page.keyboard.press('e');
   await page.keyboard.insertText('!');
@@ -99,9 +101,9 @@ test('E always places caret at source end while cached Undo and autosave caret s
   await page.keyboard.press('e');
   await page.keyboard.insertText('END');
   await expect(inline(page)).toHaveText('firstxylast!END');
-  await inline(page).press('Meta+z');
+  await inline(page).press('ControlOrMeta+z');
   await expect(inline(page)).toHaveText('firstxylast!');
-  await inline(page).press('Meta+z');
+  await inline(page).press('ControlOrMeta+z');
   await expect(inline(page)).toHaveText('firstlast!');
 });
 test('Command slash searches and Command 1 goes Root from an editor without losing drafts or edits', async ({
