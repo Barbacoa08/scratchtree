@@ -1,10 +1,10 @@
 {
-  "version": "0.4.1",
-  "notes": "Recovery options open on request and confirm successful exports. Sync details keeps routine editor activity in a stable disclosure. Sync avoids duplicate recovery from confirmed local changes.",
+  "version": "0.4.2",
+  "notes": "Drop a note or selection onto a sidebar tree to move it there. Scratchtree confirms the destination after saving. Startup sync confirms once after the transport handoff.",
   "platforms": {
     "darwin-aarch64": {
-      "url": "https://github.com/Barbacoa08/scratchtree/releases/download/v0.4.1/Scratchtree-0.4.1-aarch64.app.tar.gz",
-      "signature": "dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIHRhdXJpIHNlY3JldCBrZXkKUlVUaW83ZFZDaDRveE5QSFRmYnEvRVVzY1VLUVhnWVJIWUhQOTlhKzR6azFZbHNxeWpiQXorQnB2VVV5K0xaUWVPSzFDaittM3BFTXUrQk5BZzI4Mm83SHhKT3VPSG1ZUmdZPQp0cnVzdGVkIGNvbW1lbnQ6IHRpbWVzdGFtcDoxNzk1OTcyMTk2CWZpbGU6U2NyYXRjaHRyZWUtMC40LjEtYWFyY2g2NC5hcHAudGFyLmd6CXZlcnNpb246MC40LjEKeldHeFZ3b09HRHByRG1FSmVVREVRaS9FeUxCS2FxTWt6eUdwNzcxd2RKeGliM1ZQQlBWYkFVMjY3SHF5RVd3cmxPcFpIMXJhQlc1a0k2VlZSUGErQ2c9PQo="
+      "url": "https://github.com/Barbacoa08/scratchtree/releases/download/v0.4.2/Scratchtree-0.4.2-aarch64.app.tar.gz",
+      "signature": "dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIHRhdXJpIHNlY3JldCBrZXkKUlVUaW83ZFZDaDRveFBoSzJsYmdYU3EwZU5NZkZMODJMYnFVRGJqMjBxVkZleVFuWVlTNWZKZDZ2L3A0Rlg0NC9id0lhU3QycHVnMjl2WEJ1RUxMZTVDY2EvSlViS1lHTUFFPQp0cnVzdGVkIGNvbW1lbnQ6IHRpbWVzdGFtcDoxNzk2MDgzNTIzCWZpbGU6U2NyYXRjaHRyZWUtMC40LjItYWFyY2g2NC5hcHAudGFyLmd6CXZlcnNpb246MC40LjIKQ0YrRDY2VHFJUE9xSmV6cE5hK0xNRWpHcWxFUUxjUEtPQmJwTWRpQlUwTk5ZSG5Kem13TmQwTER6SUh6WEZKMVI5bFRpdllFUnR6amdIT3pzRXRtQXc9PQo="
     }
   }
 }
