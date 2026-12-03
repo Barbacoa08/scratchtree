@@ -69,9 +69,12 @@ async function fixture({
   let creates = 0;
   let voids = 0;
   let reservationId = '';
-  let providerSubscription:
-    | { collectible: boolean; terminal: boolean; observedAt: number }
-    | 'unavailable' = 'unavailable';
+  type Observation = NonNullable<
+    Awaited<ReturnType<NonNullable<Billing['inspectSubscription']>>>
+  >;
+  let providerSubscription: Observation | 'unavailable' = 'unavailable';
+  let inspectStarted: (() => void) | undefined;
+  let blockInspect: Promise<void> | undefined;
   let canonical: Awaited<ReturnType<Billing['settlement']>> = null;
   const handle = createAccountService({
     store: backing,
@@ -115,16 +118,46 @@ async function fixture({
       },
       manage: async () => 'https://sandbox-customer-portal.paddle.com/example',
       settlement: async () => canonical,
-      inspectSubscription: async () => {
-        if (providerSubscription === 'unavailable')
+      inspectSubscription: async (_key, purchase) => {
+        const captured = providerSubscription;
+        inspectStarted?.();
+        await blockInspect;
+        if (captured === 'unavailable')
           throw Error('Sandbox provider unavailable');
-        return providerSubscription;
+        const anchor = captured.terminalHistory?.findIndex(
+          (item) => item.transactionId === purchase.transactionId,
+        );
+        return {
+          ...captured,
+          terminalHistory:
+            anchor !== undefined && anchor !== -1
+              ? captured.terminalHistory?.slice(anchor)
+              : undefined,
+        };
       },
     },
   });
   return {
     request: (path: string, body?: object) => handle(webRequest(path, body)),
     handle,
+    markLegacyTerminal: async () => {
+      const key = `accounts/${accountKey(databaseUrl, subject)}`;
+      const row = await backing.read(key);
+      const account = row?.value as { purchase: Record<string, unknown> };
+      await backing.write(
+        key,
+        {
+          ...account,
+          purchase: {
+            ...account.purchase,
+            collectible: false,
+            subscriptionTerminal: true,
+            terminalCutoffVerified: true,
+          },
+        },
+        row!.etag,
+      );
+    },
     shift: (millis: number) => {
       time += millis;
     },
@@ -134,10 +167,20 @@ async function fixture({
     attempts: () => creates,
     voids: () => voids,
     providerSubscription: (
-      state: { collectible: boolean; terminal: boolean } | 'unavailable',
+      state:
+        | (Omit<Observation, 'observedAt'> & { observedAt?: number })
+        | 'unavailable',
     ) => {
       providerSubscription =
-        state === 'unavailable' ? state : { ...state, observedAt: time };
+        state === 'unavailable' ? state : { observedAt: time, ...state };
+    },
+    holdProviderRead: () => {
+      const started = new Promise<void>((resolve) => {
+        inspectStarted = resolve;
+      });
+      const hold = Promise.withResolvers<void>();
+      blockInspect = hold.promise;
+      return { started, release: () => hold.resolve() };
     },
     readyRequest: { libraryId, epoch: 'epoch-1' },
     settle: async (
@@ -681,6 +724,492 @@ it('preserves newer collectible subscription evidence across a paid rollover', a
   });
 });
 
+it('uses the verified earlier billing date for grace and its settled renewal', async () => {
+  const f = await expiredTrialFixture();
+  await status(await f.request('checkout', { offer: 'standard-monthly' }));
+  const paidStart = start + day;
+  const oldDue = start + 32 * day;
+  const newDue = paidStart + 2 * day;
+  await f.settle('paid', '2', paidStart, oldDue, {
+    subscriptionTerminal: false,
+  });
+  f.shift(day);
+  const changedAt = start + 2 * day;
+  await f.settle('subscription', '3', 0, 0, {
+    subscriptionBillingPeriod: { periodStart: paidStart, periodEnd: newDue },
+    subscriptionObservedAt: changedAt,
+    subscriptionTerminal: false,
+  });
+  const iso = (time: number) => new Date(time).toISOString();
+  expect(await status(await f.request('status'))).toMatchObject({
+    state: 'paid',
+    accessUntil: iso(newDue),
+    renewsAt: iso(newDue),
+  });
+  await f.settle('subscription', '4', 0, 0, {
+    subscriptionBillingPeriod: { periodStart: paidStart, periodEnd: oldDue },
+    subscriptionObservedAt: changedAt - 1,
+    subscriptionTerminal: false,
+  });
+  f.shift(day + 60_000);
+  const firstFailure = newDue + 60_000;
+  await f.settle('failure', '5', newDue, oldDue, {
+    subscriptionObservedAt: firstFailure,
+    subscriptionTerminal: false,
+  });
+  expect(await status(await f.request('status'))).toMatchObject({
+    state: 'grace',
+    accessUntil: iso(firstFailure + 7 * day),
+    paymentFailedAt: iso(firstFailure),
+  });
+  f.shift(day);
+  await f.settle('failure', '6', newDue, oldDue, {
+    subscriptionTerminal: false,
+  });
+  await f.settle('subscription', '7', 0, 0, {
+    subscriptionBillingPeriod: { periodStart: newDue, periodEnd: oldDue },
+    subscriptionTerminal: false,
+  });
+  expect(await status(await f.request('status'))).toMatchObject({
+    state: 'grace',
+    accessUntil: iso(firstFailure + 7 * day),
+    paymentFailedAt: iso(firstFailure),
+  });
+  const renewal = {
+    transactionId: id('txn', '2'),
+    subscriptionTerminal: false,
+  };
+  await f.settle('paid', '8', newDue, oldDue, renewal);
+  const settled = await status(await f.request('status'));
+  expect(settled).toMatchObject({
+    state: 'paid',
+    accessUntil: iso(oldDue),
+    renewsAt: iso(oldDue),
+    paymentFailedAt: null,
+  });
+  await f.settle('failure', '9', newDue, oldDue, {
+    occurredAt: firstFailure,
+    ...renewal,
+  });
+  expect(await status(await f.request('status'))).toMatchObject({
+    version: settled.version,
+    state: 'paid',
+    paymentFailedAt: null,
+  });
+});
+
+it('keeps a later billing date on the same paid term through scheduled cancellation', async () => {
+  const f = await expiredTrialFixture();
+  await status(await f.request('checkout', { offer: 'standard-monthly' }));
+  const paidStart = start + day;
+  const oldDue = start + 32 * day;
+  const newDue = oldDue + 3 * day;
+  await f.settle('paid', '2', paidStart, oldDue);
+  f.shift(day);
+  await f.settle('subscription', '3', 0, 0, {
+    collectible: false,
+    subscriptionBillingPeriod: { periodStart: paidStart, periodEnd: newDue },
+    subscriptionTerminal: false,
+  });
+  f.shift(31 * day);
+  expect(await status(await f.request('status'))).toMatchObject({
+    state: 'paid',
+    accessUntil: new Date(newDue).toISOString(),
+    renewsAt: null,
+    canCheckout: false,
+    retainUntil: null,
+  });
+});
+
+it.each(['paid', 'failure'] as const)(
+  'recovers an early renewal settled as %s after Paddle has already advanced the period',
+  async (kind) => {
+    const f = await expiredTrialFixture();
+    await status(await f.request('checkout', { offer: 'standard-monthly' }));
+    const paidStart = start + day;
+    const oldDue = start + 32 * day;
+    const newDue = paidStart + 2 * day;
+    await f.settle('paid', '2', paidStart, oldDue, {
+      subscriptionObservedAt: paidStart,
+      subscriptionTerminal: false,
+    });
+    f.shift(2 * day + 60_000);
+    const observedAt = newDue + 60_000;
+    const nextTerm = {
+      transactionId: id('txn', '2'),
+      subscriptionObservedAt: observedAt,
+      subscriptionTerminal: false,
+    };
+    await f.settle(kind, '3', newDue, oldDue, {
+      ...nextTerm,
+      confirmedRecurringTerm: true,
+      subscriptionObservedAt: paidStart - 1,
+    });
+    expect(await status(await f.request('status'))).toMatchObject({
+      state: 'paid',
+      accessUntil: new Date(oldDue).toISOString(),
+      paymentFailedAt: null,
+    });
+    // A delayed subscription event may have already observed the new provider period.
+    await f.settle('subscription', '4', 0, 0, {
+      subscriptionObservedAt: observedAt,
+      subscriptionTerminal: false,
+    });
+    await f.settle(kind, '5', newDue, oldDue, {
+      ...nextTerm,
+      confirmedRecurringTerm: true,
+    });
+    expect(await status(await f.request('status'))).toMatchObject(
+      kind === 'paid'
+        ? {
+            state: 'paid',
+            accessUntil: new Date(oldDue).toISOString(),
+            paymentFailedAt: null,
+          }
+        : {
+            state: 'grace',
+            accessUntil: new Date(observedAt + 7 * day).toISOString(),
+            paymentFailedAt: new Date(observedAt).toISOString(),
+          },
+    );
+    if (kind === 'paid') {
+      // The prior transaction has the same original period end as this renewal.
+      await f.settle('revoked', '6', paidStart, oldDue);
+      expect(await status(await f.request('status'))).toMatchObject({
+        state: 'paid',
+        accessUntil: new Date(oldDue).toISOString(),
+      });
+    }
+  },
+);
+
+it('adopts a consumed active billing date from the scheduled read without rewriting it later', async () => {
+  const f = await expiredTrialFixture();
+  await status(await f.request('checkout', { offer: 'standard-monthly' }));
+  const paidStart = start + day;
+  const oldDue = start + 32 * day;
+  const newDue = start + 3 * day;
+  await f.settle('paid', '2', paidStart, oldDue, {
+    subscriptionTerminal: false,
+  });
+  f.shift(day);
+  await f.settle('subscription', '3', 0, 0, { subscriptionTerminal: false });
+  f.providerSubscription({
+    collectible: true,
+    terminal: false,
+    billingPeriod: { periodStart: paidStart, periodEnd: newDue },
+  });
+  const key = accountKey(databaseUrl, subject);
+  await f.handle.refreshDueAccount(key);
+  const repaired = await status(await f.request('status'));
+  expect(repaired).toMatchObject({
+    state: 'paid',
+    renewsAt: new Date(newDue).toISOString(),
+  });
+  await f.handle.refreshDueAccount(key);
+  expect(await status(await f.request('status'))).toMatchObject({
+    version: repaired.version,
+  });
+});
+
+it('settles an early completed renewal after a newer subscription observation moves that term’s endpoint', async () => {
+  const f = await expiredTrialFixture();
+  await status(await f.request('checkout', { offer: 'standard-monthly' }));
+  const paidStart = start + day;
+  const firstDue = start + 32 * day;
+  const rollover = paidStart + 2 * day;
+  const transactionEnd = firstDue + 2 * day;
+  const revisedEnd = transactionEnd + 3 * day;
+  await f.settle('paid', '2', paidStart, firstDue, {
+    subscriptionTerminal: false,
+  });
+  f.shift(3 * day);
+  await f.settle('subscription', '3', 0, 0, {
+    subscriptionBillingPeriod: {
+      periodStart: rollover,
+      periodEnd: revisedEnd,
+    },
+    subscriptionTerminal: false,
+  });
+  await f.settle('paid', '4', rollover, transactionEnd, {
+    transactionId: id('txn', '2'),
+    subscriptionObservedAt: rollover,
+    subscriptionTerminal: false,
+    confirmedRecurringTerm: true,
+  });
+  expect(await status(await f.request('status'))).toMatchObject({
+    state: 'paid',
+    accessUntil: new Date(revisedEnd).toISOString(),
+    renewsAt: new Date(revisedEnd).toISOString(),
+  });
+});
+
+it('holds stale cancellation history when canonical payment advances the account during the read', async () => {
+  const f = await expiredTrialFixture();
+  await status(await f.request('checkout', { offer: 'standard-monthly' }));
+  const paidStart = start + day;
+  const due = start + 32 * day;
+  const nextDue = start + 63 * day;
+  await f.settle('paid', '2', paidStart, due, {
+    subscriptionTerminal: false,
+  });
+  f.shift(31 * day);
+  f.providerSubscription({
+    collectible: false,
+    terminal: true,
+    terminalHistory: [
+      { kind: 'paid', transactionId, periodStart: paidStart, periodEnd: due },
+    ],
+  });
+  const provider = f.holdProviderRead();
+  const pending = f.request('status');
+  await provider.started;
+  await f.settle('paid', '3', due, nextDue, {
+    transactionId: id('txn', '2'),
+    subscriptionTerminal: true,
+    collectible: false,
+  });
+  provider.release();
+  expect(await status(await pending)).toMatchObject({
+    state: 'paid',
+    accessUntil: new Date(nextDue).toISOString(),
+    canCheckout: false,
+    retainUntil: null,
+  });
+});
+
+it('validates a missing cancellation at status and preserves the hold on provider outage', async () => {
+  const f = await expiredTrialFixture();
+  await status(await f.request('checkout', { offer: 'standard-monthly' }));
+  const due = start + 32 * day;
+  await f.settle('paid', '2', start + day, due, {
+    subscriptionObservedAt: start + day,
+    subscriptionTerminal: false,
+  });
+  f.shift(30 * day);
+  const scheduled = { periodStart: start + day, periodEnd: due };
+  await f.settle('subscription', '3', 0, 0, {
+    collectible: false,
+    subscriptionTerminal: false,
+    subscriptionBillingPeriod: scheduled,
+    scheduledCancellationPeriod: scheduled,
+  });
+  // The latest provider schedule is newer than this delivered observation.
+  await f.settle('subscription', '4', 0, 0, {
+    collectible: true,
+    subscriptionTerminal: false,
+    subscriptionObservedAt: due - 2 * day,
+  });
+  f.shift(day);
+  const held = {
+    state: 'expired',
+    canManage: true,
+    canSync: false,
+    canCheckout: false,
+    retainUntil: null,
+  };
+  const dueAccount = accountKey(databaseUrl, subject);
+  expect(await status(await f.request('status'))).toMatchObject(held);
+  await expect(f.handle.refreshDueAccount(dueAccount)).rejects.toThrow(
+    'Sandbox provider unavailable',
+  );
+  f.providerSubscription({
+    collectible: false,
+    terminal: true,
+    observedAt: start,
+  });
+  expect(await status(await f.request('status'))).toMatchObject(held);
+  f.providerSubscription({ collectible: false, terminal: true });
+  expect(await status(await f.request('status'))).toMatchObject({
+    ...held,
+    state: 'checking-renewal',
+  });
+  expect(
+    (await f.request('checkout', { offer: 'generous-monthly' })).status,
+  ).toBe(409);
+  const terminalHistory = [
+    {
+      kind: 'paid' as const,
+      transactionId,
+      periodStart: start + day,
+      periodEnd: due,
+    },
+  ];
+  f.shift(60_000);
+  f.providerSubscription({
+    collectible: false,
+    terminal: true,
+    canceledAt: due + 60_000,
+    terminalHistory,
+  });
+  expect(await status(await f.request('status'))).toMatchObject({
+    ...held,
+    state: 'checking-renewal',
+  });
+  f.shift(60_000);
+  f.providerSubscription({
+    collectible: false,
+    terminal: true,
+    canceledAt: due,
+    terminalHistory,
+  });
+  const expired = {
+    state: 'expired',
+    canManage: true,
+    canSync: false,
+    canCheckout: true,
+    retainUntil: new Date(due + 180 * day).toISOString(),
+  };
+  const resolved = await status(await f.request('status'));
+  expect(resolved).toMatchObject(expired);
+  await expect(f.handle.refreshDueAccount(dueAccount)).resolves.toBe(
+    'terminal',
+  );
+  expect(await status(await f.request('status'))).toMatchObject({
+    ...expired,
+    version: resolved.version,
+  });
+});
+
+it.each(['anchor', 'renewal'] as const)(
+  'holds an unknown cutoff after an unobserved extension beyond the last paid %s',
+  async (lastPaid) => {
+    const f = await expiredTrialFixture();
+    const change = { offer: 'generous-monthly' };
+    await status(await f.request('checkout', { offer: 'standard-monthly' }));
+    const paidStart = start + day;
+    const due = start + 32 * day;
+    const renewedDue = start + 63 * day;
+    const canceledAt = start + 91 * day;
+    await f.settle('paid', '2', paidStart, due);
+    f.shift(91 * day);
+    const terminalHistory = [
+      {
+        kind: 'paid' as const,
+        transactionId,
+        periodStart: paidStart,
+        periodEnd: due,
+      },
+    ];
+    if (lastPaid === 'renewal') {
+      terminalHistory.push({
+        kind: 'paid',
+        transactionId: id('txn', '2'),
+        periodStart: due,
+        periodEnd: renewedDue,
+      });
+    }
+    f.providerSubscription({
+      collectible: false,
+      terminal: true,
+      canceledAt,
+      terminalHistory,
+    });
+    expect(await status(await f.request('status'))).toMatchObject({
+      state: 'checking-renewal',
+      canSync: false,
+      canCheckout: false,
+      retainUntil: null,
+    });
+    expect((await f.request('checkout', change)).status).toBe(409);
+  },
+);
+
+it('reopens legacy terminal verification after a scheduled cancellation was withdrawn', async () => {
+  const f = await expiredTrialFixture();
+  await status(await f.request('checkout', { offer: 'standard-monthly' }));
+  const periodStart = start + day;
+  const periodEnd = start + 32 * day;
+  const period = { periodStart, periodEnd };
+  await f.settle('paid', '2', periodStart, periodEnd, {
+    subscriptionTerminal: false,
+  });
+  f.shift(day);
+  await f.settle('subscription', '3', 0, 0, {
+    collectible: false,
+    subscriptionTerminal: false,
+    scheduledCancellationPeriod: period,
+  });
+  f.shift(day);
+  await f.settle('subscription', '4', 0, 0, {
+    collectible: true,
+    subscriptionTerminal: false,
+  });
+  f.shift(30 * day);
+  await f.markLegacyTerminal();
+  f.providerSubscription({
+    collectible: false,
+    terminal: true,
+    canceledAt: periodEnd,
+    terminalHistory: [{ ...period, kind: 'paid', transactionId }],
+  });
+  expect(await status(await f.request('status'))).toMatchObject({
+    state: 'checking-renewal',
+    canCheckout: false,
+    retainUntil: null,
+  });
+});
+
+it.each(['paid', 'failure'] as const)(
+  'recovers a missing %s renewal before publishing the cancellation cutoff',
+  async (kind) => {
+    const f = await expiredTrialFixture();
+    const change = { offer: 'generous-monthly' };
+    await status(await f.request('checkout', { offer: 'standard-monthly' }));
+    const paidStart = start + day;
+    const due = start + 32 * day;
+    const nextDue = start + 63 * day;
+    await f.settle('paid', '2', paidStart, due);
+    if (kind === 'paid') {
+      f.shift(32 * day);
+      const scheduled = { periodStart: due, periodEnd: nextDue };
+      await f.settle('subscription', '4', 0, 0, {
+        collectible: false,
+        subscriptionTerminal: false,
+        subscriptionBillingPeriod: scheduled,
+        scheduledCancellationPeriod: scheduled,
+      });
+      f.shift(31 * day);
+    } else f.shift(63 * day);
+    await f.settle('subscription', '3', 0, 0, {
+      collectible: false,
+      subscriptionTerminal: true,
+    });
+    expect(await status(await f.request('status'))).toMatchObject({
+      canCheckout: false,
+      retainUntil: null,
+    });
+    const firstAt = due + 60_000;
+    const renewal = {
+      transactionId: id('txn', '2'),
+      periodStart: due,
+      periodEnd: nextDue,
+    };
+    f.providerSubscription({
+      collectible: false,
+      terminal: true,
+      canceledAt: nextDue,
+      terminalHistory: [
+        { kind: 'paid', transactionId, periodStart: paidStart, periodEnd: due },
+        kind === 'failure'
+          ? { ...renewal, kind, firstAt }
+          : { ...renewal, kind },
+      ],
+    });
+    expect(await status(await f.request('status'))).toMatchObject({
+      state: 'expired',
+      canCheckout: true,
+      accessUntil: new Date(
+        kind === 'paid' ? nextDue : firstAt + 7 * day,
+      ).toISOString(),
+      retainUntil: new Date(
+        (kind === 'paid' ? nextDue : firstAt + 7 * day) + 180 * day,
+      ).toISOString(),
+    });
+    await status(await f.request('checkout', change));
+  },
+);
+
 it('holds replacement after a refund and a scheduled cancellation or pause', async () => {
   const f = await expiredTrialFixture();
   await status(await f.request('checkout', { offer: 'standard-monthly' }));
@@ -710,6 +1239,20 @@ it('requires a fresh terminal subscription read despite cached cancellation and 
     collectible: false,
     subscriptionTerminal: true,
   });
+  const history = [
+    {
+      kind: 'paid' as const,
+      transactionId,
+      periodStart: start + day,
+      periodEnd: start + 32 * day,
+      revokedAt: start + day,
+    },
+  ];
+  f.providerSubscription({
+    collectible: false,
+    terminal: true,
+    terminalHistory: history,
+  });
   expect(await status(await f.request('status'))).toMatchObject({
     canManage: true,
     canCheckout: true,
@@ -730,7 +1273,11 @@ it('requires a fresh terminal subscription read despite cached cancellation and 
   });
   expect(f.attempts()).toBe(1);
   f.shift(day);
-  f.providerSubscription({ collectible: false, terminal: true });
+  f.providerSubscription({
+    collectible: false,
+    terminal: true,
+    terminalHistory: history,
+  });
   await status(await f.request('checkout', change));
   expect(f.attempts()).toBe(2);
 });

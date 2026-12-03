@@ -50,6 +50,17 @@ interface Checkout {
   transactionId: string;
   url: string;
 }
+interface BillingPeriod {
+  periodStart: number;
+  periodEnd: number;
+}
+export type TerminalTransaction = BillingPeriod & {
+  transactionId: string;
+} & (
+    { kind: 'paid'; revokedAt?: number } | { kind: 'failure'; firstAt: number }
+  );
+type TerminalCutoffEvidence =
+  'scheduled-cancel' | 'failed-renewal' | 'revocation';
 interface PaidPeriod {
   reservationId: string;
   firstTransactionId: string;
@@ -58,11 +69,16 @@ interface PaidPeriod {
   customerId: string;
   periodStart: number;
   periodEnd: number;
+  // The bound subscription may move the end of this same settled term.
+  renewalAt?: number;
   offer: Offer;
   collectible: boolean;
   occurredAt: number;
   subscriptionObservedAt?: number;
   subscriptionTerminal?: boolean;
+  terminalCutoffEvidence?: TerminalCutoffEvidence;
+  verifiedBillingPeriod?: BillingPeriod;
+  scheduledCancellationPeriod?: BillingPeriod;
   renewalFailure?: { transactionId: string; start: number; firstAt: number };
   revokedAt?: number;
 }
@@ -95,6 +111,9 @@ export interface Settlement {
   collectible: boolean;
   subscriptionObservedAt?: number;
   subscriptionTerminal?: boolean;
+  subscriptionBillingPeriod?: BillingPeriod;
+  scheduledCancellationPeriod?: BillingPeriod;
+  confirmedRecurringTerm?: boolean;
 }
 type SubscriptionBinding = Pick<
   PaidPeriod,
@@ -104,6 +123,10 @@ export interface SubscriptionObservation {
   collectible: boolean;
   terminal: boolean;
   observedAt: number;
+  billingPeriod?: BillingPeriod;
+  scheduledCancellationPeriod?: BillingPeriod;
+  canceledAt?: number;
+  terminalHistory?: TerminalTransaction[];
 }
 export interface Billing {
   selling: boolean;
@@ -113,7 +136,8 @@ export interface Billing {
   customer(email: string): Promise<string>;
   inspectSubscription?(
     key: string,
-    purchase: SubscriptionBinding,
+    purchase: SubscriptionBinding &
+      Partial<Pick<PaidPeriod, 'transactionId' | 'periodStart' | 'periodEnd'>>,
   ): Promise<SubscriptionObservation | null>;
   create(key: string, reservation: Reservation): Promise<Checkout>;
   recover(key: string, reservation: Reservation): Promise<Checkout | null>;
@@ -179,6 +203,11 @@ const setupOnly = (account: Account) =>
   !account.reservation;
 const trialEnd = (account: Account) =>
   account.trial ? account.trial.startedAt + trialDuration : 0;
+const paidEnd = (purchase: PaidPeriod) =>
+  purchase.renewalAt ?? purchase.periodEnd;
+const ended = (purchase: PaidPeriod) =>
+  purchase.subscriptionTerminal === true &&
+  purchase.terminalCutoffEvidence !== undefined;
 const iso = (millis: number | null) =>
   millis === null ? null : new Date(millis).toISOString();
 const sameOffer = (a: Offer, b: Offer) =>
@@ -206,7 +235,7 @@ function access(account: Account, now: number) {
   const endOfTrial = trialEnd(account);
   const purchase = account.purchase;
   const endOfPaid = purchase
-    ? Math.min(purchase.revokedAt ?? purchase.periodEnd, purchase.periodEnd)
+    ? Math.min(purchase.revokedAt ?? Infinity, paidEnd(purchase))
     : 0;
   const graceEnd = purchase?.renewalFailure
     ? purchase.renewalFailure.firstAt + graceDuration
@@ -226,13 +255,17 @@ function access(account: Account, now: number) {
       deadline: setupDeadline(account),
       retention: null,
     };
-  if (purchase?.collectible && purchase.revokedAt === undefined)
+  if (
+    purchase &&
+    ((purchase.collectible && purchase.revokedAt === undefined) ||
+      (purchase.subscriptionTerminal && !ended(purchase)))
+  )
     return { state: 'checking-renewal', deadline: cutoff, retention: null };
   return {
     state: 'expired',
     deadline: cutoff || setupDeadline(account),
     retention:
-      cutoff && (!purchase || purchase.subscriptionTerminal === true)
+      cutoff && (!purchase || ended(purchase))
         ? cutoff + cloudRetentionDuration
         : null,
   };
@@ -240,7 +273,7 @@ function access(account: Account, now: number) {
 
 const checkoutEligible = (account: Account, state: string) =>
   state === 'expired' &&
-  (!account.purchase || account.purchase.subscriptionTerminal === true) &&
+  (!account.purchase || ended(account.purchase)) &&
   !!(account.trial || account.purchase);
 
 function accessStatus(
@@ -271,7 +304,7 @@ function accessStatus(
     setupEndsAt: iso(setupOnly(account) ? setupDeadline(account) : null),
     canCheckout: selling && checkoutEligible(account, state),
     subscriptionCollectible: purchase?.collectible === true,
-    renewsAt: iso(purchase?.collectible ? purchase.periodEnd : null),
+    renewsAt: iso(purchase?.collectible ? paidEnd(purchase) : null),
     paymentFailedAt: iso(purchase?.renewalFailure?.firstAt ?? null),
     canSync: state !== 'expired' && state !== 'checking-renewal',
     accessUntil: iso(deadline),
@@ -367,6 +400,155 @@ export function parseBillingEvent(value: unknown): BillingEvent | null {
   };
 }
 
+function withObservedBillingPeriod(
+  purchase: PaidPeriod,
+  billingPeriod?: BillingPeriod,
+): PaidPeriod {
+  if (
+    purchase.subscriptionTerminal ||
+    purchase.revokedAt !== undefined ||
+    purchase.renewalFailure ||
+    billingPeriod?.periodStart !== purchase.periodStart ||
+    billingPeriod.periodEnd <= purchase.periodStart
+  )
+    return purchase;
+  return {
+    ...purchase,
+    renewalAt:
+      billingPeriod.periodEnd === purchase.periodEnd
+        ? undefined
+        : billingPeriod.periodEnd,
+  };
+}
+
+function matchesCoverage(left: PaidPeriod, right: PaidPeriod) {
+  return (
+    left.transactionId === right.transactionId &&
+    left.periodStart === right.periodStart &&
+    left.periodEnd === right.periodEnd &&
+    left.renewalAt === right.renewalAt &&
+    left.revokedAt === right.revokedAt &&
+    left.renewalFailure?.transactionId ===
+      right.renewalFailure?.transactionId &&
+    left.renewalFailure?.start === right.renewalFailure?.start &&
+    left.renewalFailure?.firstAt === right.renewalFailure?.firstAt
+  );
+}
+
+function samePeriod(left?: BillingPeriod, right?: BillingPeriod) {
+  return (
+    left?.periodStart === right?.periodStart &&
+    left?.periodEnd === right?.periodEnd
+  );
+}
+
+function reconcileTerminalHistory(
+  purchase: PaidPeriod,
+  observed: SubscriptionObservation,
+) {
+  const [anchor, ...renewals] = observed.terminalHistory ?? [];
+  if (
+    !observed.terminal ||
+    anchor?.kind !== 'paid' ||
+    anchor.transactionId !== purchase.transactionId ||
+    anchor.periodStart !== purchase.periodStart ||
+    anchor.periodEnd !== purchase.periodEnd
+  )
+    return;
+  const knownFailure = purchase.renewalFailure;
+  if (
+    knownFailure &&
+    !renewals.some(
+      (renewal) =>
+        renewal.transactionId === knownFailure.transactionId &&
+        renewal.periodStart === knownFailure.start,
+    )
+  )
+    return;
+  let latest: PaidPeriod = {
+    ...purchase,
+    revokedAt: anchor.revokedAt,
+    renewalFailure: undefined,
+    terminalCutoffEvidence: undefined,
+  };
+  let previousStart = anchor.periodStart;
+  for (const renewal of renewals) {
+    if (renewal.periodStart <= previousStart) return;
+    previousStart = renewal.periodStart;
+    if (renewal.kind === 'paid') {
+      const adjusted = purchase.verifiedBillingPeriod;
+      latest = {
+        ...latest,
+        transactionId: renewal.transactionId,
+        periodStart: renewal.periodStart,
+        periodEnd: renewal.periodEnd,
+        renewalAt:
+          adjusted?.periodStart === renewal.periodStart &&
+          adjusted.periodEnd !== renewal.periodEnd
+            ? adjusted.periodEnd
+            : undefined,
+        revokedAt: renewal.revokedAt,
+        renewalFailure: undefined,
+        occurredAt: observed.observedAt,
+      };
+    } else {
+      if (latest.renewalFailure || renewal.firstAt < renewal.periodStart)
+        return;
+      latest = {
+        ...latest,
+        renewalAt: renewal.periodStart,
+        renewalFailure: {
+          transactionId: renewal.transactionId,
+          start: renewal.periodStart,
+          firstAt:
+            knownFailure?.transactionId === renewal.transactionId
+              ? Math.min(knownFailure.firstAt, renewal.firstAt)
+              : renewal.firstAt,
+        },
+      };
+    }
+  }
+  if (latest.renewalFailure)
+    return { ...latest, terminalCutoffEvidence: 'failed-renewal' as const };
+  const scheduled = purchase.scheduledCancellationPeriod;
+  if (
+    scheduled?.periodStart === latest.periodStart &&
+    scheduled.periodEnd === observed.canceledAt
+  ) {
+    return {
+      ...latest,
+      renewalAt:
+        scheduled.periodEnd === latest.periodEnd
+          ? undefined
+          : scheduled.periodEnd,
+      terminalCutoffEvidence: 'scheduled-cancel' as const,
+    };
+  }
+  if (
+    latest.revokedAt !== undefined &&
+    latest.revokedAt >= latest.periodStart &&
+    latest.revokedAt <= paidEnd(latest)
+  )
+    return { ...latest, terminalCutoffEvidence: 'revocation' as const };
+  return latest;
+}
+
+function confirmsEarlierRenewal(purchase: PaidPeriod, settlement: Settlement) {
+  return (
+    settlement.confirmedRecurringTerm === true &&
+    settlement.subscriptionObservedAt !== undefined &&
+    (settlement.subscriptionObservedAt >=
+      (purchase.subscriptionObservedAt ?? 0) ||
+      (settlement.kind === 'paid' &&
+        purchase.verifiedBillingPeriod?.periodStart ===
+          settlement.periodStart)) &&
+    settlement.periodStart > purchase.periodStart &&
+    settlement.periodStart < paidEnd(purchase) &&
+    settlement.occurredAt >= settlement.periodStart &&
+    !purchase.renewalFailure
+  );
+}
+
 function applySettlement(
   account: Account,
   settlement: Settlement,
@@ -409,11 +591,34 @@ function applySettlement(
       : sameSubscription
         ? current.subscriptionObservedAt
         : undefined,
+    terminalCutoffEvidence: newerSubscription
+      ? undefined
+      : sameSubscription
+        ? current.terminalCutoffEvidence
+        : undefined,
+    verifiedBillingPeriod:
+      ((!sameSubscription ||
+        newerSubscription ||
+        (!current.verifiedBillingPeriod &&
+          observedAt === current.subscriptionObservedAt)) &&
+        settlement.subscriptionBillingPeriod) ||
+      (sameSubscription ? current.verifiedBillingPeriod : undefined),
+    scheduledCancellationPeriod:
+      !sameSubscription ||
+      (newerSubscription && settlement.subscriptionTerminal === false)
+        ? settlement.scheduledCancellationPeriod
+        : current.scheduledCancellationPeriod,
   };
   const updated =
     sameSubscription && newerSubscription
-      ? { ...current, ...subscription }
+      ? withObservedBillingPeriod(
+          { ...current, ...subscription },
+          subscription.verifiedBillingPeriod,
+        )
       : undefined;
+  const known = updated ?? current;
+  const earlierRenewal =
+    sameSubscription && known && confirmsEarlierRenewal(known, settlement);
   let purchase: PaidPeriod | undefined;
   switch (settlement.kind) {
     case 'paid':
@@ -426,21 +631,29 @@ function applySettlement(
         const revoked = settlement.kind === 'revoked';
         if (settlement.occurredAt <= current.occurredAt) break;
         purchase = {
-          ...current,
-          ...subscription,
+          ...(updated ?? current),
           revokedAt: revoked
             ? (current.revokedAt ?? settlement.occurredAt)
             : undefined,
           occurredAt: settlement.occurredAt,
+          terminalCutoffEvidence:
+            revoked === (current.revokedAt !== undefined)
+              ? (updated ?? current).terminalCutoffEvidence
+              : undefined,
         };
         break;
       }
-      if (sameSubscription && settlement.periodEnd <= current.periodEnd) break;
+      if (
+        sameSubscription &&
+        settlement.periodStart < paidEnd(updated ?? current) &&
+        !earlierRenewal
+      )
+        break;
       if (
         !sameSubscription &&
         current &&
-        (current.subscriptionTerminal !== true ||
-          (current.periodEnd > settlement.periodStart &&
+        (!ended(current) ||
+          (paidEnd(current) > settlement.periodStart &&
             current.revokedAt === undefined))
       )
         return null;
@@ -456,25 +669,32 @@ function applySettlement(
         periodEnd: settlement.periodEnd,
         offer: settlement.offer,
         ...subscription,
+        terminalCutoffEvidence: undefined,
         occurredAt: settlement.occurredAt,
         revokedAt:
           settlement.kind === 'revoked' ? settlement.occurredAt : undefined,
       };
+      purchase = withObservedBillingPeriod(
+        purchase,
+        subscription.verifiedBillingPeriod,
+      );
       break;
     }
     case 'failure': {
       if (
         !sameSubscription ||
-        current.revokedAt !== undefined ||
-        settlement.periodStart !== current.periodEnd ||
-        settlement.occurredAt < current.periodEnd
+        !known ||
+        known.revokedAt !== undefined ||
+        (settlement.periodStart !== paidEnd(known) && !earlierRenewal) ||
+        settlement.occurredAt < settlement.periodStart
       )
         break;
-      const prior = current.renewalFailure;
+      const prior = known.renewalFailure;
       if (prior && prior.firstAt <= settlement.occurredAt) break;
       purchase = {
-        ...current,
-        ...subscription,
+        ...known,
+        terminalCutoffEvidence: undefined,
+        renewalAt: earlierRenewal ? settlement.periodStart : known.renewalAt,
         renewalFailure: {
           transactionId: settlement.transactionId,
           start: settlement.periodStart,
@@ -531,27 +751,99 @@ export function createAccountService(options: AccountOptions) {
         503,
         'Paddle could not confirm the earlier subscription. Try again.',
       );
+    let terminalVerified = false;
     const result = await update(key, (account) => {
+      terminalVerified = false;
       const current = account?.purchase;
-      if (!account || !current || !sameBinding(current, original)) return null;
+      if (
+        !account ||
+        !current ||
+        !sameBinding(current, original) ||
+        !matchesCoverage(current, original) ||
+        current.occurredAt !== original.occurredAt
+      )
+        return null;
       const observedAt = current.subscriptionObservedAt ?? 0;
       if (
         fresh.observedAt < observedAt ||
         (fresh.observedAt === observedAt &&
-          current.subscriptionTerminal !== undefined)
+          current.subscriptionTerminal !== undefined &&
+          (current.subscriptionTerminal !== fresh.terminal ||
+            current.collectible !== fresh.collectible))
+      )
+        return null;
+      const settled = reconcileTerminalHistory(current, fresh);
+      terminalVerified = settled?.terminalCutoffEvidence !== undefined;
+      const billingPeriod =
+        fresh.observedAt === observedAt && current.verifiedBillingPeriod
+          ? current.verifiedBillingPeriod
+          : (fresh.billingPeriod ?? current.verifiedBillingPeriod);
+      const purchase = withObservedBillingPeriod(
+        {
+          ...(settled ?? current),
+          collectible: fresh.collectible,
+          subscriptionTerminal: fresh.terminal,
+          subscriptionObservedAt: fresh.observedAt,
+          terminalCutoffEvidence: settled?.terminalCutoffEvidence,
+          verifiedBillingPeriod: billingPeriod,
+          scheduledCancellationPeriod: fresh.terminal
+            ? current.scheduledCancellationPeriod
+            : fresh.observedAt !== observedAt ||
+                !current.scheduledCancellationPeriod
+              ? fresh.scheduledCancellationPeriod
+              : current.scheduledCancellationPeriod,
+        },
+        billingPeriod,
+      );
+      if (
+        matchesCoverage(purchase, current) &&
+        purchase.collectible === current.collectible &&
+        purchase.subscriptionTerminal === current.subscriptionTerminal &&
+        purchase.subscriptionObservedAt === current.subscriptionObservedAt &&
+        purchase.terminalCutoffEvidence === current.terminalCutoffEvidence &&
+        samePeriod(
+          purchase.scheduledCancellationPeriod,
+          current.scheduledCancellationPeriod,
+        ) &&
+        samePeriod(
+          purchase.verifiedBillingPeriod,
+          current.verifiedBillingPeriod,
+        )
       )
         return null;
       return {
         ...account,
-        purchase: {
-          ...current,
-          collectible: fresh.collectible,
-          subscriptionTerminal: fresh.terminal,
-          subscriptionObservedAt: fresh.observedAt,
-        },
+        purchase,
       };
     });
-    return { fresh, account: result.account };
+    return { terminalVerified, account: result.account };
+  }
+
+  function needsSubscriptionRefresh(account: Account, currentTime: number) {
+    const purchase = account.purchase;
+    if (!purchase || ended(purchase)) return false;
+    const { state } = access(account, currentTime);
+    return state === 'expired' || state === 'checking-renewal';
+  }
+
+  async function refreshDueAccount(key: string) {
+    if (!isAccountKey(key)) return 'skipped';
+    const account = (await load(key))?.account;
+    const purchase = account?.purchase;
+    if (!purchase) return 'skipped';
+    if (ended(purchase)) return 'terminal';
+    if (account.lifetime) return 'skipped';
+    if (
+      access(account, now()).state !== 'paid' &&
+      !needsSubscriptionRefresh(account, now())
+    )
+      return 'skipped';
+    const result = await refreshSubscription(key, purchase);
+    const current = result.account;
+    if (current?.purchase && ended(current.purchase)) return 'terminal';
+    return current && needsSubscriptionRefresh(current, now())
+      ? 'unresolved'
+      : 'skipped';
   }
 
   async function checkout(
@@ -587,11 +879,11 @@ export function createAccountService(options: AccountOptions) {
           409,
           'Checkout opens when the current sync coverage ends.',
         );
-      const { fresh } = await refreshSubscription(key, original);
-      if (!fresh.terminal)
+      const { terminalVerified } = await refreshSubscription(key, original);
+      if (!terminalVerified)
         throw new RequestError(
           409,
-          'End the existing subscription before starting a new checkout.',
+          'Paddle has not confirmed that earlier sync coverage has ended.',
         );
     }
     const allowed = (account: Account) =>
@@ -837,15 +1129,12 @@ export function createAccountService(options: AccountOptions) {
         });
         const account = result.account!;
         const purchase = account.purchase;
-        if (purchase && purchase.subscriptionTerminal === undefined) {
-          const { state } = access(account, now());
-          if (state === 'expired' || state === 'checking-renewal') {
-            try {
-              const refreshed = await refreshSubscription(key, purchase);
-              if (refreshed.account) return json(grant(refreshed.account));
-            } catch {
-              // Keep account management available while provider confirmation is unavailable.
-            }
+        if (purchase && needsSubscriptionRefresh(account, now())) {
+          try {
+            const refreshed = await refreshSubscription(key, purchase);
+            if (refreshed.account) return json(grant(refreshed.account));
+          } catch {
+            // Keep account management available while provider confirmation is unavailable.
           }
         }
         return json(grant(account));
@@ -929,5 +1218,5 @@ export function createAccountService(options: AccountOptions) {
       return json({ error: 'Account service unavailable. Try again.' }, 503);
     }
   };
-  return Object.assign(handle, { processEvent });
+  return Object.assign(handle, { processEvent, refreshDueAccount });
 }

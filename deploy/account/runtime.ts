@@ -1,3 +1,4 @@
+import { refreshDueAccounts } from '../../server/billing/due-accounts';
 import { reconcileBillingEvents } from '../../server/billing/reconcile';
 import { getStore } from '@netlify/blobs';
 import { createDexieVerification } from '../../server/billing/dexie';
@@ -129,12 +130,26 @@ export function createStagingRuntime(env = process.env) {
     handle,
     payment,
     reconcile: billing
-      ? () =>
-          reconcileBillingEvents({
-            store,
-            listEvents: billing.listEvents,
-            process: handle.processEvent,
-          })
+      ? async () => {
+          const [events, accounts] = await Promise.allSettled([
+            reconcileBillingEvents({
+              store,
+              listEvents: billing.listEvents,
+              process: handle.processEvent,
+            }),
+            refreshDueAccounts({
+              store,
+              async *list(prefix) {
+                for await (const page of blobs.list({ prefix, paginate: true }))
+                  yield page.blobs;
+              },
+              refresh: handle.refreshDueAccount,
+            }),
+          ]);
+          if (events.status === 'rejected' || accounts.status === 'rejected')
+            throw Error('Staging billing reconciliation could not finish.');
+          return `events ${events.value}, accounts ${accounts.value}`;
+        }
       : undefined,
   };
 }

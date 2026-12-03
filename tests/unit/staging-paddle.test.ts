@@ -41,7 +41,7 @@ function fixture(config?: { checkoutUrl?: string }) {
     currency_code: 'USD',
     collection_mode: 'automatic',
     items: [{ quantity: 1, price }],
-    billing_period: period,
+    billing_period: period as typeof period | null,
     adjustments: [] as object[],
     details: {
       totals: {
@@ -64,9 +64,12 @@ function fixture(config?: { checkoutUrl?: string }) {
     billing_cycle: price.billing_cycle,
     items: transfer.items,
     current_billing_period: period,
-    scheduled_change: null as { action: string } | null,
+    next_billed_at: period.ends_at as string | null,
+    canceled_at: null as string | null,
+    scheduled_change: null as { action: string; effective_at?: string } | null,
     updated_at: period.starts_at,
   };
+  const history = { rows: [transfer] as Record<string, unknown>[] };
   const client = createPaddleBilling({
     key: 'pdl_sdbx_apikey_fixture',
     checkoutUrl: config ? config.checkoutUrl : checkoutUrl,
@@ -76,6 +79,14 @@ function fixture(config?: { checkoutUrl?: string }) {
       expect(parsed.origin).toBe('https://sandbox-api.paddle.com');
       if (parsed.pathname === `/transactions/${transactionId}`)
         return Response.json({ data: transfer });
+      if (parsed.pathname === '/transactions') {
+        expect(parsed.searchParams.get('subscription_id')).toBe(subscriptionId);
+        expect(parsed.searchParams.get('include')).toBe('adjustments');
+        return Response.json({
+          data: history.rows,
+          meta: { pagination: { has_more: false } },
+        });
+      }
       if (parsed.pathname === `/subscriptions/${subscriptionId}`)
         return Response.json({ data: sub });
       if (parsed.pathname === `/adjustments/${id('adj')}`)
@@ -97,12 +108,18 @@ function fixture(config?: { checkoutUrl?: string }) {
     sub,
     period,
     transfer,
-    inspect: () =>
+    history,
+    inspect: (includeHistory = false) =>
       client.inspectSubscription(key, {
         subscriptionId,
         customerId,
         reservationId: reservation,
         offer,
+        ...(includeHistory && {
+          transactionId,
+          periodStart: Date.parse(period.starts_at),
+          periodEnd: Date.parse(period.ends_at),
+        }),
       }),
     settle: (incoming = event) => client.settlement(incoming, quote),
     event,
@@ -422,6 +439,196 @@ it('distinguishes a scheduled end and a resumable pause from a terminal subscrip
   });
   f.sub.customer_id = id('ctm', '2');
   expect(await f.inspect()).toBeNull();
+});
+
+it('observes a changed billing date only for a collecting active subscription with matching canonical dates', async () => {
+  const f = fixture();
+  const newDue = '2027-01-01T23:59:00.000Z';
+  f.sub.current_billing_period = { ...f.period, ends_at: newDue };
+  const event = {
+    ...f.event,
+    type: 'subscription.updated',
+    resource: subscriptionId,
+  };
+  expect(await f.settle(event)).not.toHaveProperty('subscriptionBillingPeriod');
+  f.sub.next_billed_at = newDue;
+  const billingPeriod = {
+    periodStart: Date.parse(f.period.starts_at),
+    periodEnd: Date.parse(newDue),
+  };
+  expect(await f.settle(event)).toMatchObject({
+    kind: 'subscription',
+    subscriptionBillingPeriod: billingPeriod,
+  });
+  expect(await f.inspect()).toMatchObject({ billingPeriod });
+  f.sub.scheduled_change = { action: 'cancel' };
+  expect(await f.settle(event)).not.toHaveProperty('subscriptionBillingPeriod');
+  f.sub.next_billed_at = null;
+  f.sub.scheduled_change = { action: 'cancel', effective_at: newDue };
+  expect(await f.settle(event)).toMatchObject({
+    collectible: false,
+    subscriptionBillingPeriod: billingPeriod,
+    scheduledCancellationPeriod: billingPeriod,
+  });
+  f.sub.scheduled_change = { action: 'pause', effective_at: newDue };
+  expect(await f.settle(event)).not.toHaveProperty(
+    'scheduledCancellationPeriod',
+  );
+  f.sub.scheduled_change = null;
+  f.sub.status = 'past_due';
+  expect(await f.settle(event)).not.toHaveProperty('subscriptionBillingPeriod');
+});
+
+it('confirms a recurring rollover only when the canonical resources agree on the period', async () => {
+  const f = fixture();
+  f.transfer.origin = 'subscription_recurring';
+  expect(await f.settle()).toMatchObject({
+    kind: 'paid',
+    confirmedRecurringTerm: true,
+  });
+  f.sub.current_billing_period = {
+    ...f.period,
+    ends_at: '2027-01-10T23:59:00.000Z',
+  };
+  f.sub.next_billed_at = f.sub.current_billing_period.ends_at;
+  expect(await f.settle()).toMatchObject({
+    kind: 'paid',
+    confirmedRecurringTerm: true,
+    periodEnd: Date.parse(f.period.ends_at),
+    subscriptionBillingPeriod: {
+      periodEnd: Date.parse(f.sub.next_billed_at),
+    },
+  });
+  f.sub.current_billing_period = {
+    ...f.period,
+    starts_at: '2026-12-20T23:59:00.000Z',
+  };
+  f.sub.status = 'past_due';
+  f.transfer.status = 'past_due';
+  const failed = { ...f.event, type: 'transaction.past_due' };
+  expect(await f.settle(failed)).not.toHaveProperty('confirmedRecurringTerm');
+  f.sub.current_billing_period = f.period;
+  expect(await f.settle(failed)).toMatchObject({
+    kind: 'failure',
+    confirmedRecurringTerm: true,
+  });
+  f.transfer.status = 'canceled';
+  expect(await f.settle(failed)).toBeNull();
+  f.transfer.status = 'completed';
+  f.transfer.billing_period = null;
+  Object.assign(f.transfer, { billed_at: f.period.starts_at });
+  expect(await f.settle()).toBeNull();
+});
+
+it('verifies canceled-subscription history from the exact paid transaction and holds unsupported charges', async () => {
+  const f = fixture();
+  f.sub.status = 'canceled';
+  f.sub.canceled_at = f.period.ends_at;
+  f.sub.updated_at = f.period.ends_at;
+  const renewal = {
+    ...f.transfer,
+    id: id('txn', '2'),
+    origin: 'subscription_recurring',
+    billing_period: {
+      starts_at: f.period.ends_at,
+      ends_at: '2027-02-03T23:59:00.000Z',
+    },
+  };
+  f.history.rows = [renewal, f.transfer];
+  expect(await f.inspect(true)).toMatchObject({
+    terminal: true,
+    canceledAt: Date.parse(f.period.ends_at),
+    terminalHistory: [
+      { kind: 'paid', transactionId },
+      { kind: 'paid', transactionId: renewal.id },
+    ],
+  });
+  const paymentMethodChange = {
+    id: id('txn', '3'),
+    subscription_id: subscriptionId,
+    customer_id: customerId,
+    collection_mode: 'automatic',
+    currency_code: 'USD',
+    origin: 'subscription_payment_method_change',
+    status: 'ready',
+    custom_data: null,
+    billing_period: f.period,
+    items: [{ proration: { rate: '0', billing_period: f.period } }],
+    payments: [],
+    details: {
+      totals: {
+        currency_code: 'USD',
+        subtotal: '0',
+        tax: '0',
+        discount: '0',
+        total: '0',
+        grand_total: '0',
+      },
+    },
+  };
+  f.history.rows = [paymentMethodChange, renewal, f.transfer];
+  expect(await f.inspect(true)).toMatchObject({
+    terminalHistory: [
+      { kind: 'paid', transactionId },
+      { kind: 'paid', transactionId: renewal.id },
+    ],
+  });
+  paymentMethodChange.details.totals.grand_total = '1';
+  expect(await f.inspect(true)).not.toHaveProperty('terminalHistory');
+  f.history.rows = [
+    {
+      ...renewal,
+      status: 'canceled',
+      payments: [{ status: 'error', created_at: f.period.ends_at }],
+    },
+    f.transfer,
+  ];
+  expect(await f.inspect(true)).toMatchObject({
+    terminalHistory: [
+      { kind: 'paid', transactionId },
+      {
+        kind: 'failure',
+        transactionId: renewal.id,
+        firstAt: Date.parse(f.period.ends_at),
+      },
+    ],
+  });
+  f.history.rows = [
+    {
+      ...renewal,
+      details: {
+        totals: { ...renewal.details.totals, grand_total: '175' },
+      },
+    },
+    f.transfer,
+  ];
+  expect(await f.inspect(true)).not.toHaveProperty('terminalHistory');
+  f.history.rows = [renewal];
+  expect(await f.inspect(true)).not.toHaveProperty('terminalHistory');
+});
+
+it('derives terminal revocation from the decisive approved adjustment', async () => {
+  const f = fixture();
+  f.sub.status = 'canceled';
+  f.transfer.adjustments = [
+    {
+      action: 'refund',
+      status: 'approved',
+      totals: { total: '200' },
+      updated_at: '2026-12-10T00:00:00Z',
+    },
+    {
+      action: 'credit',
+      status: 'approved',
+      totals: { total: '1' },
+      updated_at: '2026-12-11T00:00:00Z',
+    },
+  ];
+  expect(await f.inspect(true)).toMatchObject({
+    terminalHistory: [
+      { kind: 'paid', revokedAt: Date.parse('2026-12-10T00:00:00Z') },
+    ],
+  });
 });
 
 it('still reads and settles an existing subscription without a checkout URL', async () => {

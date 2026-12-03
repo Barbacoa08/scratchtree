@@ -11,6 +11,7 @@ import {
   type Offer,
   type Reservation,
   type SubscriptionObservation,
+  type TerminalTransaction,
 } from './service';
 
 const api = 'https://sandbox-api.paddle.com';
@@ -200,7 +201,7 @@ function period(value: unknown) {
 }
 
 function firstFailedAttempt(value: unknown, start: number, notifiedAt: number) {
-  let first = notifiedAt;
+  let first: number | undefined;
   if (Array.isArray(value)) {
     for (const row of value) {
       const payment = record(row);
@@ -208,7 +209,8 @@ function firstFailedAttempt(value: unknown, start: number, notifiedAt: number) {
       if (
         payment?.status === 'error' &&
         attempted >= start &&
-        attempted < first
+        attempted <= notifiedAt &&
+        (first === undefined || attempted < first)
       )
         first = attempted;
     }
@@ -220,6 +222,7 @@ function approvedAdjustments(value: unknown, charged: number) {
   // A successful chargeback revokes coverage until the net dispute is reversed.
   let refunded = 0;
   let disputed = 0;
+  const effects = new Map<number, { refunded: number; disputed: number }>();
   if (value !== undefined && value !== null && !Array.isArray(value))
     throw Error('Invalid adjustment data.');
   for (const item of (value ?? []) as unknown[]) {
@@ -233,11 +236,85 @@ function approvedAdjustments(value: unknown, charged: number) {
       continue;
     const total = amount(record(adjustment.totals)?.total);
     if (!Number.isFinite(total)) throw Error('Invalid adjustment amount.');
-    if (adjustment.action === 'chargeback') disputed += total;
-    else if (adjustment.action === 'chargeback_reverse') disputed -= total;
-    else refunded += total;
+    const observedAt = timestamp(adjustment.updated_at);
+    const effect = effects.get(observedAt) ?? { refunded: 0, disputed: 0 };
+    if (adjustment.action === 'chargeback') {
+      disputed += total;
+      effect.disputed += total;
+    } else if (adjustment.action === 'chargeback_reverse') {
+      disputed -= total;
+      effect.disputed -= total;
+    } else {
+      refunded += total;
+      effect.refunded += total;
+    }
+    effects.set(observedAt, effect);
   }
-  return disputed > 0 || refunded >= charged;
+  const revoked = disputed > 0 || refunded >= charged;
+  let revokedAt: number | undefined;
+  if (revoked && !effects.has(NaN)) {
+    refunded = 0;
+    disputed = 0;
+    for (const [time, effect] of [...effects].sort(([a], [b]) => a - b)) {
+      refunded += effect.refunded;
+      disputed += effect.disputed;
+      revokedAt =
+        disputed > 0 || refunded >= charged ? (revokedAt ?? time) : undefined;
+    }
+  }
+  return { revoked, revokedAt };
+}
+
+function proration(transaction: Record<string, unknown>, allowZero = false) {
+  return [transaction.items, record(transaction.details)?.line_items].some(
+    (items) =>
+      Array.isArray(items) &&
+      items.some((item) => {
+        const value = record(item)?.proration;
+        return value != null && !(allowZero && record(value)?.rate === '0');
+      }),
+  );
+}
+
+function paymentMethodChange(row: Record<string, unknown>) {
+  const totals = record(record(row.details)?.totals);
+  return (
+    row.origin === 'subscription_payment_method_change' &&
+    totals?.currency_code === 'USD' &&
+    ['subtotal', 'tax', 'discount', 'total', 'grand_total'].every(
+      (field) => amount(totals[field]) === 0,
+    ) &&
+    (row.adjustments == null ||
+      (Array.isArray(row.adjustments) && row.adjustments.length === 0)) &&
+    Array.isArray(row.payments) &&
+    row.payments.every((payment) => amount(record(payment)?.amount) === 0) &&
+    !proration(row, true)
+  );
+}
+
+function terminalTransaction(
+  row: Record<string, unknown>,
+  dates: { periodStart: number; periodEnd: number },
+  transactionId: string,
+  offer: Offer,
+): TerminalTransaction | null | false {
+  const fields = { ...dates, transactionId };
+  if (row.status === 'completed') {
+    const { revoked, revokedAt } = approvedAdjustments(
+      row.adjustments,
+      offer.amount,
+    );
+    if (revoked && revokedAt === undefined) return null;
+    return { ...fields, kind: 'paid', revokedAt };
+  }
+  if (row.status !== 'past_due' && row.status !== 'canceled') return null;
+  const firstAt = firstFailedAttempt(row.payments, dates.periodStart, Infinity);
+  if (firstAt !== undefined) return { ...fields, kind: 'failure', firstAt };
+  return row.status === 'canceled' &&
+    Array.isArray(row.payments) &&
+    row.payments.length === 0
+    ? false
+    : null;
 }
 
 export function sandboxPaymentPage(value: string | undefined) {
@@ -428,13 +505,32 @@ export function createPaddleBilling(options: PaddleOptions) {
     )
       return null;
     const change = record(sub.scheduled_change);
+    const collecting =
+      change?.action !== 'cancel' && change?.action !== 'pause';
+    const dates =
+      status === 'active' ? period(sub.current_billing_period) : undefined;
+    const expectedEnd = timestamp(
+      !collecting && sub.next_billed_at === null
+        ? change?.effective_at
+        : sub.next_billed_at,
+    );
+    const billingPeriod =
+      dates?.periodEnd === expectedEnd &&
+      (collecting || expectedEnd === timestamp(change?.effective_at))
+        ? dates
+        : undefined;
+    const canceledAt = status === 'canceled' ? timestamp(sub.canceled_at) : NaN;
     return {
-      collectible:
-        (status === 'active' || status === 'past_due') &&
-        change?.action !== 'cancel' &&
-        change?.action !== 'pause',
+      collectible: collecting && (status === 'active' || status === 'past_due'),
       terminal: status === 'canceled',
       observedAt,
+      ...(billingPeriod && { billingPeriod }),
+      ...(change?.action === 'cancel' &&
+        billingPeriod && {
+          scheduledCancellationPeriod: billingPeriod,
+        }),
+      ...(Number.isFinite(canceledAt) &&
+        canceledAt <= observedAt && { canceledAt }),
     };
   }
   async function readSubscription(
@@ -485,6 +581,12 @@ export function createPaddleBilling(options: PaddleOptions) {
       subscriptionTerminal: observed.terminal,
       occurredAt: event.occurredAt,
       subscriptionObservedAt: observed.observedAt,
+      ...(observed.billingPeriod && {
+        subscriptionBillingPeriod: observed.billingPeriod,
+      }),
+      ...(observed.scheduledCancellationPeriod && {
+        scheduledCancellationPeriod: observed.scheduledCancellationPeriod,
+      }),
     };
   }
   async function settlement(
@@ -541,7 +643,8 @@ export function createPaddleBilling(options: PaddleOptions) {
     }
     if (
       !providerId(subscription_id, 'sub') ||
-      !matchesTotals(transaction.details, offer)
+      !matchesTotals(transaction.details, offer) ||
+      proration(transaction)
     )
       return null;
     const sub = await one(`/subscriptions/${subscription_id}`);
@@ -565,7 +668,8 @@ export function createPaddleBilling(options: PaddleOptions) {
     if (
       !dates &&
       transaction.billing_period === null &&
-      transaction.status === 'completed'
+      transaction.status === 'completed' &&
+      transaction.origin === 'api'
     ) {
       // Initial checkouts can have a null transaction period. Accept the
       // subscription period only if the initial charge matches its opening.
@@ -575,6 +679,10 @@ export function createPaddleBilling(options: PaddleOptions) {
         dates = initial;
     }
     if (!dates) return null;
+    const current = period(sub.current_billing_period);
+    const recurringStart =
+      transaction.origin === 'subscription_recurring' &&
+      current?.periodStart === dates.periodStart;
     const fields = {
       ...binding,
       ...dates,
@@ -586,30 +694,120 @@ export function createPaddleBilling(options: PaddleOptions) {
       subscriptionTerminal: observed.terminal,
       occurredAt: event.occurredAt,
       subscriptionObservedAt: observed.observedAt,
+      ...(observed.billingPeriod && {
+        subscriptionBillingPeriod: observed.billingPeriod,
+      }),
+      ...(observed.scheduledCancellationPeriod && {
+        scheduledCancellationPeriod: observed.scheduledCancellationPeriod,
+      }),
     };
     if (transaction.status === 'completed')
       return {
         ...fields,
-        kind: approvedAdjustments(transaction.adjustments, offer.amount)
+        ...(recurringStart &&
+          sub.status === 'active' && { confirmedRecurringTerm: true }),
+        kind: approvedAdjustments(transaction.adjustments, offer.amount).revoked
           ? ('revoked' as const)
           : ('paid' as const),
       };
+    const failedAt = firstFailedAttempt(
+      transaction.payments,
+      dates.periodStart,
+      event.occurredAt,
+    );
     if (
       event.type !== 'transaction.completed' &&
       completedEvents.has(event.type) &&
-      (transaction.status === 'past_due' || sub.status === 'past_due') &&
+      (transaction.status === 'past_due' ||
+        (failedAt !== undefined &&
+          (sub.status === 'past_due' || sub.status === 'canceled'))) &&
       transaction.origin === 'subscription_recurring'
     )
       return {
         ...fields,
         kind: 'failure' as const,
-        occurredAt: firstFailedAttempt(
-          transaction.payments,
-          dates.periodStart,
-          event.occurredAt,
-        ),
+        ...(recurringStart &&
+          current?.periodEnd === dates.periodEnd &&
+          transaction.status === 'past_due' &&
+          sub.status === 'past_due' && { confirmedRecurringTerm: true }),
+        occurredAt: failedAt ?? event.occurredAt,
       };
     return null;
+  }
+  async function terminalHistory(
+    snapshot: NonNullable<Awaited<ReturnType<typeof readSubscription>>>,
+    anchor: {
+      transactionId: string;
+      periodStart: number;
+      periodEnd: number;
+    },
+  ) {
+    const query = new URLSearchParams({
+      subscription_id: snapshot.subscriptionId,
+      include: 'adjustments',
+      order_by: 'id[DESC]',
+      per_page: '30',
+    });
+    const transactions: TerminalTransaction[] = [];
+    let after: string | undefined;
+    for (let page = 0; page < 3; page++) {
+      if (after) query.set('after', after);
+      const response = await request(`/transactions?${query}`);
+      const pagination = record(record(response?.meta)?.pagination);
+      if (
+        !Array.isArray(response?.data) ||
+        response.data.length > 30 ||
+        typeof pagination?.has_more !== 'boolean'
+      )
+        return;
+      for (const item of response.data) {
+        const row = record(item);
+        const id = row?.id;
+        if (!row || !providerId(id, 'txn') || (after && id >= after)) return;
+        after = id;
+        const isAnchor = id === anchor.transactionId;
+        const binding = metadata(row.custom_data);
+        if (
+          row.customer_id !== snapshot.customerId ||
+          row.subscription_id !== snapshot.subscriptionId ||
+          row.collection_mode !== 'automatic' ||
+          row.currency_code !== 'USD'
+        )
+          return;
+        const exactMetadata =
+          binding?.accountKey === snapshot.accountKey &&
+          binding.reservationId === snapshot.reservationId;
+        if (
+          !isAnchor &&
+          (row.custom_data === null || exactMetadata) &&
+          paymentMethodChange(row)
+        )
+          continue;
+        if (
+          !exactMetadata ||
+          (row.origin !== 'subscription_recurring' &&
+            !(isAnchor && row.origin === 'api')) ||
+          !matchesItem(row.items, snapshot.offer) ||
+          !matchesTotals(row.details, snapshot.offer) ||
+          proration(row)
+        )
+          return;
+        // A previously verified initial checkout may lack its own period.
+        const dates =
+          isAnchor && row.origin === 'api' && row.billing_period === null
+            ? { periodStart: anchor.periodStart, periodEnd: anchor.periodEnd }
+            : period(row.billing_period);
+        if (!dates) return;
+        const transaction = terminalTransaction(row, dates, id, snapshot.offer);
+        if (transaction === null) return;
+        if (transaction) transactions.push(transaction);
+        if (isAnchor)
+          return transaction && transaction.kind === 'paid'
+            ? transactions.reverse()
+            : undefined;
+      }
+      if (!pagination.has_more || !response.data.length) return;
+    }
   }
   async function findReservation(key: string, reservation: Reservation) {
     if (!providerId(reservation.customerId, 'ctm'))
@@ -759,9 +957,23 @@ export function createPaddleBilling(options: PaddleOptions) {
             ? purchase.offer
             : undefined,
       );
-      return snapshot?.customerId === purchase.customerId
-        ? snapshot.observed
-        : null;
+      if (snapshot?.customerId !== purchase.customerId) return null;
+      const { transactionId, periodStart, periodEnd } = purchase;
+      if (
+        !snapshot.observed.terminal ||
+        !providerId(transactionId, 'txn') ||
+        periodStart === undefined ||
+        periodEnd === undefined
+      )
+        return snapshot.observed;
+      const history = await terminalHistory(snapshot, {
+        transactionId,
+        periodStart,
+        periodEnd,
+      });
+      return history
+        ? { ...snapshot.observed, terminalHistory: history }
+        : snapshot.observed;
     },
     settlement,
     async manage(customerId: string, subscriptionId: string) {
