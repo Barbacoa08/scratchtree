@@ -76,6 +76,10 @@ Mac comes first. Future iOS and Android companions are intended primarily for vi
 
 See the [release guide](docs/RELEASING.md#desktop-update-candidates) for verifying each new offer.
 
+On Mac, **Review update** opens the confirmation dialog. Available release notes appear directly in the dialog, above **Later** and **Update and restart**.
+
+After relaunch, apply the saved Mac window frame before revealing the editor or a single **Opening your notes…** view. Keep the Keychain explanation in that view when opening a saved sync session. Open the editor as soon as notes are ready. If the initial server check takes longer, show **Checking sync…** in expanded Details, followed by **Up to date** after confirmation.
+
 ## Arch package signatures
 
 **Accepted.** Use a dedicated OpenPGP key and a pacman repository with signed packages and indexes. Provide a one-time fingerprint check and repository setup. Keep release signing private keys outside Git, CI, and release assets. Prove trusted installation, rejection paths, and saved notes and drafts across a package upgrade with disposable keys and profiles. The signed repository is hosted as a standalone Netlify project. Pacman can update the Preview after one-time key and repository setup. Enabling the Arch in-app update feed remains a separate decision. [Arch setup](docs/ARCH-PREVIEW.md#signed-repository-setup) · [Signing workflow](docs/RELEASING.md#stage-a-signed-arch-repository-snapshot)

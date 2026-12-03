@@ -5,6 +5,8 @@ pub mod model;
 pub mod recovery;
 mod window_geometry;
 use model::*;
+#[cfg(target_os = "macos")]
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use tauri::{Manager, State};
 use tauri_plugin_clipboard_manager::ClipboardExt;
@@ -134,7 +136,52 @@ async fn recovery_abort(
 }
 
 #[cfg(target_os = "macos")]
+#[derive(Default)]
+struct StartupWindow(AtomicBool);
+
+#[cfg(target_os = "macos")]
+impl StartupWindow {
+    fn shown(&self) -> bool {
+        self.0.load(Ordering::Relaxed)
+    }
+
+    fn show(&self, window: &tauri::Window) -> tauri::Result<()> {
+        if !self.shown() {
+            window.show()?;
+            self.0.store(true, Ordering::Relaxed);
+        }
+        Ok(())
+    }
+}
+
+#[tauri::command]
+async fn startup_show(window: tauri::Window) -> Result<()> {
+    #[cfg(target_os = "macos")]
+    if window.label() == "main" {
+        let (sender, mut result) = tauri::async_runtime::channel(1);
+        // Tao queues the frame setters on this same FIFO queue. Showing the
+        // window here waits for those setters before acknowledging the reveal.
+        dispatch2::DispatchQueue::main().exec_async(move || {
+            let _ = sender.try_send(window.state::<StartupWindow>().show(&window));
+        });
+        return result
+            .recv()
+            .await
+            .ok_or_else(|| storage_error("Startup reveal did not complete"))?
+            .map_err(storage_error);
+    }
+    let _ = window;
+    Ok(())
+}
+
+#[cfg(target_os = "macos")]
 fn reveal_main_window(app: &tauri::AppHandle) {
+    if !app
+        .try_state::<StartupWindow>()
+        .is_some_and(|state| state.shown())
+    {
+        return;
+    }
     let _ = app.show();
     if let Some(window) = app.get_webview_window("main") {
         let _ = window.unminimize();
@@ -147,9 +194,15 @@ pub fn run() {
     let builder = tauri::Builder::default();
     #[allow(unused_mut)]
     let mut context = tauri::generate_context!();
+    #[cfg(target_os = "macos")]
+    for window in &mut context.config_mut().app.windows {
+        if window.label == "main" {
+            window.visible = false;
+        }
+    }
     #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
     let builder = desktop_update::mac::configure(builder, &mut context);
-    builder
+    let builder = builder
         .plugin(tauri_plugin_dialog::init())
         .plugin(
             tauri_plugin_opener::Builder::new()
@@ -165,16 +218,36 @@ pub fn run() {
             app.manage(window_geometry::GeometryState::new(
                 app.path().app_config_dir().ok(),
             ));
+            #[cfg(target_os = "macos")]
+            {
+                app.manage(StartupWindow::default());
+                if let Some(window) = app.get_webview_window("main") {
+                    let window = window.as_ref().window();
+                    window_geometry::restore(&window);
+                    // Fail open if the frontend itself never mounts.
+                    std::thread::spawn(move || {
+                        std::thread::sleep(std::time::Duration::from_secs(10));
+                        dispatch2::DispatchQueue::main().exec_async(move || {
+                            if let Err(error) = window.state::<StartupWindow>().show(&window) {
+                                eprintln!("Cannot show Scratchtree window: {error}");
+                            }
+                        });
+                    });
+                }
+            }
             app.manage(Arc::new(recovery::RecoveryExports::default()));
             Ok(())
-        })
-        .on_page_load(|webview, payload| {
-            if payload.event() == tauri::webview::PageLoadEvent::Finished {
-                window_geometry::restore(&webview.window());
-            }
-        })
+        });
+    #[cfg(not(target_os = "macos"))]
+    let builder = builder.on_page_load(|webview, payload| {
+        if payload.event() == tauri::webview::PageLoadEvent::Finished {
+            window_geometry::restore(&webview.window());
+        }
+    });
+    builder
         .on_window_event(window_geometry::event)
         .invoke_handler(tauri::generate_handler![
+            startup_show,
             external_open_url,
             clipboard_write_text,
             backup_read_text,

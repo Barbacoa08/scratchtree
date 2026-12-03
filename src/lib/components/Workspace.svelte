@@ -79,6 +79,8 @@
     desktopUpdateFooter,
     desktopUpdateOpen = false,
     onDesktopUpdateWorkspace,
+    initialViewHidden = false,
+    showStartupSync = false,
     webSuspended = false,
     appearance = 'system',
     onappearancechange = () => {},
@@ -92,6 +94,8 @@
     desktopUpdateFooter?: Snippet;
     desktopUpdateOpen?: boolean;
     onDesktopUpdateWorkspace?: (workspace: DesktopUpdateWorkspace) => void;
+    initialViewHidden?: boolean;
+    showStartupSync?: boolean;
     webSuspended?: boolean;
     appearance?: AppearancePreference;
     onappearancechange?: (preference: AppearancePreference) => void;
@@ -112,6 +116,7 @@
     detail: null,
     recoveries: 0,
   });
+  let startupSync = $state<'waiting' | 'checking'>();
   let syncActionActive = $state(false);
   let syncRecoveryOpen = $state(false);
   let recoveryModal = $state(false);
@@ -734,6 +739,7 @@
     node.focus();
   }
   onMount(() => {
+    let startupSyncTimer: ReturnType<typeof setTimeout> | undefined;
     const unsubscribeAuth = auth?.subscribe((next) => {
       const closed = dialogWasOpen && !next.open;
       if (authState.phase === 'signing-out' && next.phase !== 'signing-out') {
@@ -755,7 +761,13 @@
     });
     const unsubscribeSync = sync?.subscribe((next) => {
       syncState = next;
+      if (next.state !== 'syncing') {
+        clearTimeout(startupSyncTimer);
+        startupSync = undefined;
+      }
     });
+    if (showStartupSync && syncState.state === 'syncing')
+      startupSync = 'waiting';
     const detachMouseHistory = attachMouseHistory(window, traverseHistory);
     reorderMotion = createReorderMotion(() => stream);
     let previous = controller.state;
@@ -889,7 +901,12 @@
     linuxDesktop = isLinuxDesktop();
     nativeChrome = isTauri() && !linuxDesktop;
     closeAdapter = windowAdapter ?? createNativeCloseAdapter(linuxDesktop);
-    void controller.start().then(() => onready?.(controller));
+    void controller.start().then(() => {
+      if (disposed) return;
+      if (startupSync === 'waiting')
+        startupSyncTimer = setTimeout(() => (startupSync = 'checking'), 750);
+      onready?.(controller);
+    });
     // CSS can drop activeElement to body before the breakpoint event arrives.
     // Remember only the current focus, and let any newer real target take precedence.
     const detailsMedia = window.matchMedia('(max-width: 1050px)');
@@ -980,6 +997,7 @@
       );
     return () => {
       disposed = true;
+      clearTimeout(startupSyncTimer);
       detachMouseHistory();
       reorderMotion?.destroy();
       clearHeldKeys();
@@ -2386,6 +2404,11 @@
         {sync}
         activity={compact ? undefined : syncActivity}
         value={syncState}
+        syncingLabel={startupSync && (compact || startupSync === 'waiting')
+          ? null
+          : startupSync === 'checking'
+            ? 'Checking sync…'
+            : undefined}
         onactionchange={updateSyncAction}
         onrecoverychange={updateSyncRecovery}
         onmodalchange={(active) => (recoveryModal = active)}
@@ -2430,6 +2453,7 @@
 <main
   inert={webSuspended}
   class:native-chrome={nativeChrome}
+  class:workspace-starting={initialViewHidden}
   class:color-save-pending={viewState.operation === 'color' && !modal}
 >
   <header class="app-header">
@@ -2489,13 +2513,22 @@
     {/if}
   </header>
   {#if !viewState.loaded}
-    <section aria-label="Library loading">
-      <p role="status">{viewState.status}</p>
-      {#if viewState.error}<p role="alert">{viewState.error}</p>
+    <section
+      aria-label="Library loading"
+      class:workspace-load-error={viewState.error}
+    >
+      {#if viewState.error}
+        <div role="alert">
+          <h2>Couldn’t load your notes</h2>
+          <p>{viewState.error}</p>
+        </div>
         {#if !syncState.readOnlyRecovery}<button
+            class="workspace-load-retry"
             bind:this={retryLoad}
             onclick={() => controller.start()}>Retry loading library</button
           >{/if}
+      {:else}
+        <p role="status">{viewState.status}</p>
       {/if}
       {#if sync && (syncState.overflow || syncActionActive)}
         <SyncStatus

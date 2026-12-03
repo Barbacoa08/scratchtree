@@ -336,7 +336,7 @@
           : stopped?.action === 'reopen'
             ? 'Update status'
             : offer.platform === 'mac'
-              ? 'Update now'
+              ? 'Review update'
               : 'View update'}</button
       >
     </section>{/if}
@@ -377,10 +377,17 @@
       <pre><code>{archCommand}</code></pre>
     {/if}
     {#if offer.notes && !stopped}
-      <details>
-        <summary>What’s new</summary>
-        <p class="update-notes">{offer.notes}</p>
-      </details>
+      {#if offer.platform === 'mac'}
+        <!-- svelte-ignore a11y_no_noninteractive_tabindex (Keyboard access to long release notes.) -->
+        <section class="update-notes" aria-label="Release notes" tabindex="0">
+          {offer.notes}
+        </section>
+      {:else}
+        <details>
+          <summary>What’s new</summary>
+          <p class="update-notes">{offer.notes}</p>
+        </details>
+      {/if}
     {/if}
     {#if error}<p role="alert">{error}</p>{/if}
     <div role="status">
@@ -510,6 +517,11 @@
   .update-notes {
     white-space: pre-wrap;
     overflow-wrap: anywhere;
+  }
+  .desktop-update-dialog > .update-notes {
+    margin-block: 0.625rem;
+    max-block-size: min(12rem, 32vh);
+    overflow: auto;
   }
   .update-actions {
     display: flex;
