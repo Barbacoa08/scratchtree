@@ -261,7 +261,7 @@ During planned rotation, announce the replacement fingerprint, verify that users
 
 Mac users on 0.3.1 or earlier install the current DMG to enable update checks. Scratchtree 0.3.2 introduced the Mac update channel, and its first feed advertised 0.3.2 itself. Configured Mac builds with the new menu command can check from **Scratchtree → Check for Updates…**, just below **About Scratchtree**. Local-only use makes no automatic update request. Eligible synced devices check when the workspace loads and at the top of the hour, with one catch-up opportunity after a delay. The footer appears only for a newer offer, and the user chooses when to update.
 
-The screenshots use a browser fixture with synthetic notes and an example offer for version 0.2.9.
+On Mac, **Review update** opens a confirmation dialog with any available release notes already visible. The screenshots use an earlier version of the interface, with synthetic notes and an example offer for version 0.2.9.
 
 ![Update available in the left sidebar, with the version and a full-width Update now button above the account controls](media/desktop-update-footer.png)
 

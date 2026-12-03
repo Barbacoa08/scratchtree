@@ -8,6 +8,7 @@
     sync,
     value,
     activity,
+    syncingLabel = 'Syncing',
     onactionchange = () => {},
     onrecoverychange = () => {},
     onmodalchange = () => {},
@@ -16,6 +17,7 @@
     sync: SyncPort;
     value: SyncState;
     activity?: Snippet;
+    syncingLabel?: string | null;
     onactionchange?: (active: boolean) => void;
     onrecoverychange?: (active: boolean) => void;
     onmodalchange?: (active: boolean) => void;
@@ -141,8 +143,10 @@
     tabindex="-1"
     role="status"
   >
-    <Icon name={icons[value.state]} />
-    {labels[value.state]}
+    {#if value.state !== 'syncing' || syncingLabel !== null}
+      <Icon name={icons[value.state]} />
+      {value.state === 'syncing' ? syncingLabel : labels[value.state]}
+    {/if}
   </p>
 
   {#if value.state === 'needs-sync'}

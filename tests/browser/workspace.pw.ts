@@ -120,6 +120,11 @@ test('initial read failure offers retry, then save failure retains source and su
   page,
 }) => {
   await page.goto('/?fixture&failLoad');
+  const notice = page.getByRole('alert');
+  await expect(
+    notice.getByRole('heading', { name: 'Couldn’t load your notes' }),
+  ).toBeVisible();
+  await expect(notice).toContainText('Synthetic local load failure');
   await expect(
     page.getByRole('button', { name: 'Retry loading library' }),
   ).toBeVisible();

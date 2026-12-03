@@ -101,7 +101,9 @@ test('removing the alpha grant stops scheduled network discovery on the running 
 }) => {
   await page.clock.install({ time: new Date(2026, 10, 28, 9, 58) });
   await page.goto('/?fixture&desktopUpdate=mac');
-  await expect(page.getByRole('button', { name: 'Update now' })).toBeVisible();
+  await expect(
+    page.getByRole('button', { name: 'Review update' }),
+  ).toBeVisible();
   await page.evaluate(() => {
     (window as any).__desktopUpdateTest.grant = false;
   });
@@ -116,7 +118,7 @@ test('a scheduled check leaves the focused offer usable after discovery', async 
 }) => {
   await page.clock.install({ time: new Date(2026, 10, 28, 9, 58) });
   await page.goto('/?fixture&desktopUpdate=mac');
-  const button = page.getByRole('button', { name: 'Update now' });
+  const button = page.getByRole('button', { name: 'Review update' });
   await button.focus();
   await page.evaluate(() => {
     (window as any).__desktopUpdateTest.holdCheck = true;
@@ -221,7 +223,7 @@ test('the version and full-width button sit above the account and cancel returns
 }) => {
   await page.goto('/?fixture&desktopUpdate=mac');
   const footer = page.getByRole('region', { name: 'Scratchtree update' });
-  const button = footer.getByRole('button', { name: 'Update now' });
+  const button = footer.getByRole('button');
   await expect(footer).toContainText('Version 0.2.9');
   const gutters = await button.evaluate((element) => {
     const footer = element.closest('section')!.getBoundingClientRect();
@@ -241,7 +243,6 @@ test('the version and full-width button sit above the account and cancel returns
     name: 'Update to Scratchtree 0.2.9',
   });
   await expect(dialog.getByRole('button', { name: 'Later' })).toBeFocused();
-  await dialog.getByText('What’s new', { exact: true }).click();
   await expect(dialog.getByText('Synthetic release notes.')).toBeVisible();
   await page.keyboard.press('Escape');
   await expect(dialog).toHaveCount(0);
@@ -261,7 +262,7 @@ test('failed draft save refuses installation, then Retry installs the captured v
     (window as any).__test.repo.fail = 'checkpoint';
   });
   await page.keyboard.insertText('Keep this unsent update-test draft.');
-  await page.getByRole('button', { name: 'Update now' }).click();
+  await page.getByRole('button', { name: 'Review update' }).click();
   const dialog = page.getByRole('dialog');
   await dialog.getByRole('button', { name: 'Update and restart' }).click();
   await expect(dialog.getByRole('alert')).toContainText('Could not save');
@@ -312,7 +313,7 @@ test('a running update cannot be submitted twice or dismissed, and failure relea
   page,
 }) => {
   await page.goto('/?fixture&desktopUpdate=mac&lifecycle');
-  await page.getByRole('button', { name: 'Update now' }).click();
+  await page.getByRole('button', { name: 'Review update' }).click();
   await page.evaluate(() => {
     (window as any).__desktopUpdateTest.holdInstall = true;
   });
@@ -344,7 +345,9 @@ test('a running update cannot be submitted twice or dismissed, and failure relea
   );
   expect(versions).toEqual(['0.2.9']);
   await dialog.getByRole('button', { name: 'Later' }).click();
-  await expect(page.getByRole('button', { name: 'Update now' })).toBeFocused();
+  await expect(
+    page.getByRole('button', { name: 'Review update' }),
+  ).toBeFocused();
   await expect(
     page.getByRole('textbox', { name: 'New note Markdown' }),
   ).toBeEditable();
@@ -357,7 +360,7 @@ test('the footer stays inside the narrow sidebar in light appearance', async ({
   await page.emulateMedia({ colorScheme: 'light' });
   await page.goto('/?fixture&desktopUpdate=mac');
   const footer = page.getByRole('region', { name: 'Scratchtree update' });
-  const button = footer.getByRole('button', { name: 'Update now' });
+  const button = footer.getByRole('button', { name: 'Review update' });
   await expect(button).toBeVisible();
   const fits = await button.evaluate((element) => {
     const sidebar = element.closest('aside')!;
@@ -381,7 +384,7 @@ test('a close already waiting on its save keeps the update button unavailable', 
   page,
 }) => {
   await page.goto('/?fixture&desktopUpdate=mac&lifecycle');
-  const trigger = page.getByRole('button', { name: 'Update now' });
+  const trigger = page.getByRole('button', { name: 'Review update' });
   await expect(trigger).toBeEnabled();
   const editor = page.getByRole('textbox', { name: 'New note Markdown' });
   await editor.focus();
@@ -407,7 +410,7 @@ test('a recovery blocker raised while saving stops the pending Mac update', asyn
   await editor.focus();
   await page.evaluate(() => (window as any).__test.delayCheckpoint());
   await page.keyboard.insertText('Keep this draft for recovery.');
-  await page.getByRole('button', { name: 'Update now' }).click();
+  await page.getByRole('button', { name: 'Review update' }).click();
   const dialog = page.getByRole('dialog');
   await dialog.getByRole('button', { name: 'Update and restart' }).click();
   await expect(dialog.getByRole('status')).toContainText(
@@ -429,7 +432,7 @@ test('failed restoration shows manual recovery without offering an unsafe retry'
   page,
 }) => {
   await page.goto('/?fixture&desktopUpdate=mac');
-  await page.getByRole('button', { name: 'Update now' }).click();
+  await page.getByRole('button', { name: 'Review update' }).click();
   await page.evaluate(() => {
     (window as any).__desktopUpdateTest.holdInstall = true;
   });
@@ -462,7 +465,7 @@ test('an externally replaced app offers reopen guidance instead of a retry', asy
   page,
 }) => {
   await page.goto('/?fixture&desktopUpdate=mac');
-  await page.getByRole('button', { name: 'Update now' }).click();
+  await page.getByRole('button', { name: 'Review update' }).click();
   await page.evaluate(() => {
     (window as any).__desktopUpdateTest.holdInstall = true;
   });
@@ -480,4 +483,39 @@ test('an externally replaced app offers reopen guidance instead of a retry', asy
   await expect(
     dialog.getByRole('button', { name: /retry|restart/i }),
   ).toHaveCount(0);
+});
+
+test('long Mac release notes keep their start and the update actions reachable', async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 520, height: 360 });
+  const lines = Array.from(
+    { length: 70 },
+    (_, index) => `Change ${index + 1}: An example improvement.`,
+  );
+  await page.route('**/tests/fixtures/desktop-updates.ts*', async (route) => {
+    const response = await route.fetch();
+    await route.fulfill({
+      response,
+      body: (await response.text()).replace('Synthetic release notes.', () =>
+        JSON.stringify(lines.join('\n')).slice(1, -1),
+      ),
+    });
+  });
+  await page.goto('/?fixture&desktopUpdate=mac');
+  await page.getByRole('button', { name: 'Review update' }).click();
+  const dialog = page.getByRole('dialog', {
+    name: 'Update to Scratchtree 0.2.9',
+  });
+  const later = dialog.getByRole('button', { name: 'Later' });
+  const notes = dialog.getByRole('region', { name: 'Release notes' });
+  await expect(later).toBeFocused();
+  await expect(dialog.getByRole('heading')).toBeInViewport();
+  await expect(notes).toBeInViewport();
+  expect(await notes.evaluate((element) => element.scrollTop)).toBe(0);
+  await notes.press('End');
+  await expect
+    .poll(() => notes.evaluate((element) => element.scrollTop))
+    .toBeGreaterThan(0);
+  await expect(later).toBeInViewport();
 });

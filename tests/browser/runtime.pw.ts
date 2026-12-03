@@ -300,7 +300,13 @@ test('slow native startup names the Keychain item before opening and continues w
     (window as any).isTauri = true;
     (window as any).__TAURI_INTERNALS__ = {
       metadata: { currentWindow: { label: 'main' } },
-      invoke: async () => {},
+      invoke: async (command: string) => {
+        if (command === 'startup_show') {
+          (window as any).__releaseReveal = await new Promise((resolve) => {
+            (window as any).__ackReveal = () => resolve(true);
+          });
+        }
+      },
       transformCallback: () => 0,
     };
   });
@@ -314,7 +320,7 @@ test('slow native startup names the Keychain item before opening and continues w
       const originalOpen = PersistentSession.open.bind(PersistentSession);
       PersistentSession.open = async options => {
         await options.beforeOpenCloudCache?.();
-        window.__noticeBeforeOpen = Array.from(document.querySelectorAll('p')).some(node => node.textContent.includes('Scratchtree WebCrypto Master Key'));
+        window.__noticeBeforeOpen = window.__releaseReveal && Array.from(document.querySelectorAll('p')).some(node => node.textContent.includes('Scratchtree WebCrypto Master Key'));
         await new Promise(resolve => { window.__releaseStartup = resolve; });
         return originalOpen(options);
       };
@@ -327,9 +333,16 @@ test('slow native startup names the Keychain item before opening and continues w
     'Opening your notes…',
   );
   await expect(opening.getByText(/If macOS asks for access/)).toBeVisible();
-  expect(await page.evaluate(() => (window as any).__noticeBeforeOpen)).toBe(
-    true,
-  );
+  await expect
+    .poll(() => page.evaluate(() => typeof (window as any).__ackReveal))
+    .toBe('function');
+  expect(
+    await page.evaluate(() => (window as any).__noticeBeforeOpen),
+  ).toBeUndefined();
+  await page.evaluate(() => (window as any).__ackReveal());
+  await expect
+    .poll(() => page.evaluate(() => (window as any).__noticeBeforeOpen))
+    .toBe(true);
   await page.evaluate(() => {
     const button = document.createElement('button');
     button.textContent = 'Newer startup focus';
@@ -383,6 +396,50 @@ test('a long pending startup stays in progress and opens notes automatically', a
   await expect(composer(page)).toBeVisible();
   expect(await page.evaluate(() => (window as any).__startupAttempts)).toBe(1);
   await expect(retry).toHaveCount(0);
+});
+
+test('failed window reveal stops protected cache access until startup retries', async ({
+  page,
+}) => {
+  await page.addInitScript(() => {
+    Object.defineProperty(navigator, 'platform', { value: 'MacIntel' });
+    let revealAttempts = 0;
+    Object.assign(window, {
+      isTauri: true,
+      __TAURI_INTERNALS__: {
+        metadata: { currentWindow: { label: 'main' } },
+        invoke: async (command: string) => {
+          if (command === 'startup_show' && ++revealAttempts === 1)
+            throw new Error('Synthetic window reveal failure');
+        },
+        transformCallback: () => 0,
+      },
+    });
+  });
+  await page.route('**/src/lib/sync/session.ts*', async (route) => {
+    const response = await route.fetch();
+    await route.fulfill({
+      response,
+      body:
+        (await response.text()) +
+        `
+          const originalOpen = PersistentSession.open.bind(PersistentSession);
+          window.__protectedOpens = 0;
+          PersistentSession.open = async options => {
+            await options.beforeOpenCloudCache();
+            window.__protectedOpens++;
+            return originalOpen(options);
+          };
+        `,
+    });
+  });
+  await page.goto('/');
+  const retry = page.getByRole('button', { name: 'Try again' });
+  await expect(retry).toBeVisible();
+  expect(await page.evaluate(() => (window as any).__protectedOpens)).toBe(0);
+  await retry.click();
+  await expect(composer(page)).toBeVisible();
+  expect(await page.evaluate(() => (window as any).__protectedOpens)).toBe(1);
 });
 
 test('a startup failure offers separate persistent local notes as a secondary action', async ({
@@ -497,4 +554,143 @@ test('unavailable browser preferences do not block a healthy local notes library
   await expect(page.getByRole('article', { name: 'Saved note' })).toContainText(
     'IndexedDB works without browser preferences',
   );
+});
+
+test('an initial workspace load keeps the opening view until notes are ready', async ({
+  page,
+}) => {
+  await page.clock.install();
+  await page.goto('/?fixture&desktopUpdate=mac-loading');
+  await page.waitForFunction(() => !!(window as any).__desktopUpdateTest);
+  await page.clock.fastForward(501);
+  const opening = page.getByRole('heading', { name: 'Opening your notes…' });
+  await expect(opening).toBeVisible();
+  await expect(page.getByText('Loading…', { exact: true })).toBeHidden();
+  await expect(composer(page)).toHaveCount(0);
+  await page.evaluate(() => (window as any).__desktopUpdateTest.finishLoad());
+  await expect(composer(page)).toBeVisible();
+  await expect(opening).toHaveCount(0);
+});
+
+for (const slow of [false, true]) {
+  test(`an attached Mac workspace opens while startup sync is pending, slow=${slow}`, async ({
+    page,
+  }) => {
+    await page.setViewportSize({ width: 1280, height: 800 });
+    await page.clock.install();
+    await page.addInitScript(() => {
+      Object.defineProperty(navigator, 'platform', { value: 'MacIntel' });
+      Object.assign(window, {
+        isTauri: true,
+        __TAURI_INTERNALS__: {
+          metadata: { currentWindow: { label: 'main' } },
+          invoke: async () => {},
+          transformCallback: () => 0,
+        },
+      });
+    });
+    await page.route('**/tests/fixtures/auth-ui.ts*', async (route) => {
+      const response = await route.fetch();
+      await route.fulfill({
+        response,
+        body:
+          (await response.text()) +
+          `
+          setAuth({ authenticated: true, phase: 'signed-in' });
+          setSync({ state: 'syncing' });
+        `,
+      });
+    });
+    await page.goto('/?fixture&authFixture');
+    await expect(composer(page)).toBeEditable();
+    await expect(page.getByText('Local only', { exact: true })).toHaveCount(0);
+    await expect(page.getByText('Syncing', { exact: true })).toHaveCount(0);
+    const checking = page.getByText('Checking sync…', { exact: true });
+    await expect(checking).toHaveCount(0);
+    if (slow) {
+      await page.clock.fastForward(800);
+      await expect(checking).toBeVisible();
+      await page.getByRole('button', { name: 'Hide Details' }).click();
+      await expect(checking).toHaveCount(0);
+      await page.getByRole('button', { name: 'Show Details' }).click();
+      await expect(checking).toBeVisible();
+    }
+    await page.evaluate(() =>
+      (window as any).authUiFixture.setSync({
+        state: 'up-to-date',
+        lastConfirmed: Date.now(),
+      }),
+    );
+    await page.clock.fastForward(800);
+    await expect(page.getByText('Up to date', { exact: true })).toBeVisible();
+    await expect(checking).toHaveCount(0);
+    await page.evaluate(() =>
+      (window as any).authUiFixture.setSync({ state: 'syncing' }),
+    );
+    await expect(page.getByText('Syncing', { exact: true })).toBeVisible();
+  });
+}
+
+test('a native menu update check waits until startup guidance is no longer needed', async ({
+  page,
+}) => {
+  await page.addInitScript(() => {
+    Object.defineProperty(navigator, 'platform', { value: 'MacIntel' });
+    const callbacks: Array<() => void> = [];
+    Object.assign(window, {
+      isTauri: true,
+      __TAURI_INTERNALS__: {
+        metadata: { currentWindow: { label: 'main' } },
+        transformCallback: (callback: () => void) =>
+          callbacks.push(callback) - 1,
+        invoke: async (
+          command: string,
+          args: { event?: string; handler?: number },
+        ) => {
+          if (
+            command === 'plugin:event|listen' &&
+            args.event === 'scratchtree-check-for-updates'
+          ) {
+            (window as any).__requestUpdate = callbacks[args.handler!];
+          }
+          return null;
+        },
+      },
+    });
+  });
+  await page.route('**/src/lib/sync/session.ts*', async (route) => {
+    const response = await route.fetch();
+    await route.fulfill({
+      response,
+      body:
+        (await response.text()) +
+        `
+          const originalOpen = PersistentSession.open.bind(PersistentSession);
+          PersistentSession.open = async options => {
+            await new Promise(resolve => { window.__showKeychainGuidance = resolve; });
+            await options.beforeOpenCloudCache();
+            await new Promise(resolve => { window.__finishCacheOpen = resolve; });
+            return originalOpen(options);
+          };
+        `,
+    });
+  });
+  await page.goto('/');
+  await page.waitForFunction(
+    () =>
+      (window as any).__requestUpdate && (window as any).__showKeychainGuidance,
+  );
+  await page.evaluate(() => {
+    (window as any).__requestUpdate();
+    (window as any).__showKeychainGuidance();
+  });
+  const opening = page.getByRole('main', { name: 'Opening your notes…' });
+  await expect(opening.getByText(/If macOS asks for access/)).toBeVisible();
+  await expect(page.getByRole('dialog')).toHaveCount(0);
+  await page.waitForFunction(() => (window as any).__finishCacheOpen);
+  await page.evaluate(() => (window as any).__finishCacheOpen());
+  await expect(
+    page.getByRole('dialog', { name: 'Scratchtree updates' }),
+  ).toBeVisible();
+  await expect(page.getByText('Scratchtree is up to date.')).toBeVisible();
 });

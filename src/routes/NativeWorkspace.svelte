@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { isTauri } from '@tauri-apps/api/core';
+  import { invoke, isTauri } from '@tauri-apps/api/core';
   import { isLinuxDesktop } from '../lib/platform/desktop-platform';
   import { onMount, tick, type Snippet } from 'svelte';
   import { writable } from 'svelte/store';
@@ -34,8 +34,38 @@
   let localRecoveryButton = $state<HTMLButtonElement>();
   let showOpening = $state(false);
   let explainKeychain = $state(false);
+  let workspaceSettled = $state(false);
+  let openingVisible = $derived(
+    showOpening && phase !== 'failed' && !workspaceSettled,
+  );
   let openingController: AbortController | undefined;
   let session: PersistentSession | undefined;
+  let noticeTimer: ReturnType<typeof setTimeout> | undefined;
+  const mac = isTauri() && !isLinuxDesktop();
+  let startupReveal: Promise<void> | undefined;
+
+  function revealStartup() {
+    if (!mac) return;
+    return (startupReveal ??= invoke<void>('startup_show').catch((error) => {
+      startupReveal = undefined;
+      throw error;
+    }));
+  }
+
+  $effect(() => {
+    if (openingVisible || workspaceSettled || phase === 'failed')
+      void tick()
+        .then(revealStartup)
+        .catch((error: unknown) =>
+          console.error('Could not show Scratchtree after launch.', error),
+        );
+  });
+
+  function workspaceOpened(controller: WorkspaceController) {
+    clearTimeout(noticeTimer);
+    ready?.(controller);
+    workspaceSettled = true;
+  }
 
   async function open(useLocalRecovery = false) {
     if (phase === 'opening' || phase === 'ready') return;
@@ -63,7 +93,7 @@
     showOpening = phase === 'failed';
     explainKeychain = false;
     phase = 'opening';
-    const noticeTimer = setTimeout(() => {
+    noticeTimer = setTimeout(() => {
       if (!controller.signal.aborted) showOpening = true;
     }, 500);
     try {
@@ -101,12 +131,14 @@
           useLocalRecovery,
           files: nativeBackupFiles,
           signal: controller.signal,
-          beforeOpenCloudCache: isTauri()
+          beforeOpenCloudCache: mac
             ? async () => {
                 controller.signal.throwIfAborted();
                 showOpening = true;
-                explainKeychain = !isLinuxDesktop();
+                explainKeychain = true;
                 await tick();
+                await revealStartup();
+                controller.signal.throwIfAborted();
               }
             : undefined,
         });
@@ -124,9 +156,9 @@
       }
       phase = 'ready';
     } catch {
+      clearTimeout(noticeTimer);
       if (!controller.signal.aborted) phase = 'failed';
     } finally {
-      clearTimeout(noticeTimer);
       if (restoreFocus) {
         await tick();
         if (
@@ -147,6 +179,7 @@
         : macDesktopUpdates(syncAccount.subscribe);
     void open();
     return () => {
+      clearTimeout(noticeTimer);
       openingController?.abort();
       stopAccount?.();
       session?.close();
@@ -157,10 +190,14 @@
 {#if desktopUpdates}
   <DesktopUpdate
     port={desktopUpdates}
-    blocked={updateWorkspace?.blocked ?? false}
+    blocked={(mac && !workspaceSettled && phase !== 'failed') ||
+      (updateWorkspace?.blocked ?? false)}
     workspaceReady={updateWorkspace?.ready ?? false}
     beforeInstall={async () => updateWorkspace?.beforeInstall() ?? 'blocked'}
-    onmodalchange={(open) => (updateModalOpen = open)}
+    onmodalchange={(open) => {
+      updateModalOpen = open;
+      if (open && !workspaceSettled) showOpening = true;
+    }}
     focusWorkspace={() => updateWorkspace?.focusStream()}
   >
     {#snippet children(footer)}
@@ -184,26 +221,31 @@
         : undefined}
       appearance={appearance.preference}
       onappearancechange={appearance.setPreference}
-      onready={ready}
-    />{:else}<main
+      initialViewHidden={!workspaceSettled}
+      showStartupSync={mac}
+      onready={workspaceOpened}
+    />{/if}
+  {#if !workspaceSettled}<main
       class="startup-screen"
-      aria-labelledby={phase === 'failed' || showOpening
+      aria-labelledby={phase === 'failed' || openingVisible
         ? 'startup-title'
         : undefined}
     >
-      <div role="status">
-        {#if phase === 'opening' && showOpening}
-          <h1 id="startup-title">Opening your notes…</h1>
-          {#if explainKeychain}
-            <p>
-              If macOS asks for access to
-              <strong>“Scratchtree WebCrypto Master Key,”</strong>
-              respond in the macOS dialog. Scratchtree uses this key to keep you signed
-              in. Your notes will open automatically once they’re ready.
-            </p>
-          {/if}
-        {/if}
-      </div>
+      {#if openingVisible}
+        <section aria-label="Library loading">
+          <div role="status">
+            <h1 id="startup-title">Opening your notes…</h1>
+            {#if explainKeychain}
+              <p>
+                If macOS asks for access to
+                <strong>“Scratchtree WebCrypto Master Key,”</strong>
+                respond in the macOS dialog. Scratchtree uses this key to keep you
+                signed in. Your notes will open automatically once they’re ready.
+              </p>
+            {/if}
+          </div>
+        </section>
+      {/if}
       {#if phase === 'failed'}
         <div role="alert">
           <h1 id="startup-title">Couldn’t open your notes</h1>
