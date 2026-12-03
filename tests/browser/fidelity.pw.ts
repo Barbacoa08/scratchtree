@@ -4,7 +4,7 @@ const compose = (p: Page) =>
 const inline = (p: Page) => p.getByRole('textbox', { name: 'Edit Markdown' });
 async function replace(p: Page, text: string, edit = compose(p)) {
   await edit.focus();
-  await edit.press('Meta+a');
+  await edit.press('ControlOrMeta+a');
   await p.keyboard.insertText(text);
 }
 const cards = (p: Page) => p.getByRole('article', { name: 'Saved note' });
@@ -52,7 +52,7 @@ test('inline edit resumes, preserves source/caret/undo, and Escape finishes only
     .click();
   await page.keyboard.insertText('X');
   await expect(inline(page)).toHaveText('*Xunfinished*');
-  await inline(page).press('Meta+z');
+  await inline(page).press('ControlOrMeta+z');
   await expect(inline(page)).toHaveText('*unfinished*');
   await inline(page).press('Escape');
   await expect(inline(page)).toHaveCount(0);
@@ -66,7 +66,7 @@ test('inline edit resumes, preserves source/caret/undo, and Escape finishes only
   ).toEqual([]);
   await expect(compose(page)).toHaveText('capture draft');
 });
-test('Shift Enter continues a list; Cmd Enter submits; composing Enter and shortcut letters remain input', async ({
+test('Shift Enter continues a list; the platform shortcut submits; composing Enter and shortcut letters remain input', async ({
   page,
 }) => {
   await replace(page, '- one');
@@ -84,7 +84,7 @@ test('Shift Enter continues a list; Cmd Enter submits; composing Enter and short
     isComposing: true,
   });
   await expect(cards(page)).toHaveCount(0);
-  await compose(page).press('Meta+Enter');
+  await compose(page).press('ControlOrMeta+Enter');
   await expect(cards(page).locator('li')).toHaveCount(2);
   await replace(page, 'e c / ');
   await expect(compose(page)).toHaveText('e c / ');
@@ -112,8 +112,8 @@ test('selection commands edit/copy/delete only outside inputs, and copy uses exa
   await page.keyboard.press('e');
   await expect(inline(page)).toBeVisible();
   await replace(page, 'draft  \n', inline(page));
-  await inline(page).press('Meta+a');
-  await inline(page).press('Meta+c');
+  await inline(page).press('ControlOrMeta+a');
+  await inline(page).press('ControlOrMeta+c');
   expect(await page.evaluate(() => navigator.clipboard.readText())).toBe(
     'draft  \n',
   );
