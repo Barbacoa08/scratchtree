@@ -102,6 +102,10 @@ export interface SyncEngineOptions {
   serialize: <T>(work: () => Promise<T>) => Promise<T>;
   onInvalidation: () => void | Promise<void>;
   confirmServer?: boolean;
+  beforeUpToDate?: (
+    epoch: string,
+    signal: AbortSignal,
+  ) => Promise<void> | undefined;
   fetch?: typeof fetch;
   now?: () => number;
   turnTimeoutMs?: number;
@@ -600,6 +604,18 @@ export class SyncEngine implements SyncPort {
           canonicalJson(remote.items) === canonicalJson(final.items) &&
           canonicalJson(remote.purgedIds) === canonicalJson(final.purgedIds)
         );
+      }
+      const ready =
+        evidenced && !final.pendingCount
+          ? this.options.beforeUpToDate?.(final.shared.epoch, signal)
+          : undefined;
+      if (ready) {
+        await ready;
+        if (this.closed || signal.aborted) return false;
+        const current = await this.confirmableView();
+        if (!current) return false;
+        evidenced = sharedKey(current.shared) === finalKey;
+        final = current;
       }
       this.baseline = evidenced
         ? { shared: final.shared, key: finalKey }

@@ -1,0 +1,15 @@
+# Select deploy/account as the package directory and the repository root as the base.
+[build]
+  command = "node scripts/build-account-site.mjs"
+  publish = ".projects/account-staging-dist"
+
+[build.environment]
+  NODE_VERSION = "24.21.0"
+  PNPM_VERSION = "12.4.1"
+
+[build.processing.html]
+  pretty_urls = false
+
+[functions]
+  directory = "deploy/account/functions"
+  node_bundler = "esbuild"

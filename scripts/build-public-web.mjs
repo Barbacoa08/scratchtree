@@ -1,14 +1,18 @@
 import { createHash } from 'node:crypto';
-import {
-  copyFileSync,
-  readFileSync,
-  readdirSync,
-  unlinkSync,
-  writeFileSync,
-} from 'node:fs';
+import { readFileSync, readdirSync, unlinkSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
+import { stagingSyncConfig } from './staging-sync.mjs';
 
 const output = resolve(process.argv[2] ?? 'public-web-dist');
+const mode = JSON.parse(
+  readFileSync(join(output, '_app/version.json'), 'utf8'),
+).version;
+if (mode !== 'public-web' && mode !== 'public-web-staging')
+  throw new Error('Expected an editor build.');
+const staging =
+  mode === 'public-web-staging' ? stagingSyncConfig(process.env) : null;
+if (mode === 'public-web-staging' && !staging)
+  throw new Error('The staging editor requires staging service URLs.');
 const digest = (bytes) => createHash('sha256').update(bytes).digest('hex');
 const immutable = '_app/immutable';
 const shell = join(output, 'index.html');
@@ -39,9 +43,17 @@ html = html
 unlinkSync(join(output, 'appearance.js'));
 
 // The blank release field avoids a circular hash of the HTML containing its own ID.
-const headers = readFileSync(
+let headers = readFileSync(
   new URL('../deploy/web/_headers', import.meta.url),
+  'utf8',
 );
+if (staging) {
+  const socket = staging.databaseUrl.replace('https:', 'wss:');
+  headers = headers.replace(
+    "connect-src 'self';",
+    `connect-src 'self' ${staging.databaseUrl} ${socket} ${staging.accountUrl};`,
+  );
+}
 const policy =
   '<meta name="scratchtree-headers" content="' + digest(headers) + '">';
 const marker = '<meta name="scratchtree-release" content="">';
@@ -73,7 +85,16 @@ writeFileSync(
   JSON.stringify({ release, storage: 8, protocol: 1, files }),
 );
 writeFileSync(join(output, '_headers'), headers);
-copyFileSync(
+const worker = readFileSync(
   new URL('../deploy/web/offline-worker.js', import.meta.url),
+  'utf8',
+);
+writeFileSync(
   join(output, 'offline-worker.js'),
+  staging
+    ? worker.replace(
+        '/* STAGING_NETWORK_POLICY */ null',
+        JSON.stringify(staging.policy),
+      )
+    : worker,
 );

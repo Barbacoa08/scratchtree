@@ -50,7 +50,21 @@ export async function run(which: string) {
     userId: 'synthetic',
   };
   const staleRetry = which.startsWith('queued-retry-');
-  let serveConfirmation = false,
+  const stagingRestart = which === 'staging-setup-restart';
+  const stagingExpiryFault = which === 'staging-expiry-rebind';
+  const staging =
+    which === 'staging-access' || stagingRestart || stagingExpiryFault;
+  let entitled = !stagingRestart;
+  let failPausedOpen = false;
+  const pausedOpenAttempt = latch();
+  let automaticCache: ScratchtreeDatabase | undefined;
+  let restarts = 0;
+  let verified = false;
+  let firstLibraryVisible = !staging || stagingRestart;
+  let firstLibraryMissing = false;
+  const syncCompletions = new Set<() => void>();
+  const transportModes: boolean[] = [];
+  let serveConfirmation = staging,
     fullReads = 0;
   let atLogout:
     { constructs: number; pulls: number; fetches: number } | undefined;
@@ -77,11 +91,18 @@ export async function run(which: string) {
     name: string;
     databaseUrl?: string;
     automaticSync?: boolean;
+    cacheOnly?: boolean;
   }) => {
     const db = new ScratchtreeDatabase({ name: opts.name });
     if (opts.name === cloudName || opts.name === cloudName + '-recovery') {
       const profileUser = opts.name === cloudName ? user : recoveryUser;
       constructs++;
+      transportModes.push(!!opts.automaticSync);
+      if (opts.automaticSync) automaticCache = db;
+      if (failPausedOpen && !opts.automaticSync) {
+        pausedOpenAttempt.release();
+        throw Error('Synthetic paused cache could not open.');
+      }
       if (
         which === 'pending-adoption-signout' &&
         !opts.automaticSync &&
@@ -92,8 +113,16 @@ export async function run(which: string) {
         throw Error('Synthetic transport reopen failure');
       if (!opts.automaticSync) controlled = db;
       else if (controlled) onReopen?.(controlled, db);
+      const authListeners = new Set<(user: UserLogin) => void>();
       const api = {
-        currentUser: { getValue: () => profileUser },
+        currentUser: {
+          getValue: () => profileUser,
+          subscribe(listener: (user: UserLogin) => void) {
+            authListeners.add(listener);
+            listener(profileUser);
+            return { unsubscribe: () => authListeners.delete(listener) };
+          },
+        },
         userInteraction: {
           subscribe: (fn: typeof prompt) => {
             prompt = fn;
@@ -138,16 +167,30 @@ export async function run(which: string) {
           if (hang) await new Promise(() => {});
           profileUser.isLoggedIn = false;
           for (const t of db.tables) await t.clear();
+          for (const listener of authListeners) listener(profileUser);
         },
         sync: async () => {
           pulls++;
         },
-        options: { databaseUrl: 'https://example.invalid' },
+        options: {
+          databaseUrl: opts.cacheOnly ? '' : 'https://example.invalid',
+        },
       };
       if (staleRetry || serveConfirmation) {
         const idle = { subscribe: () => ({ unsubscribe() {} }) };
         Object.assign(api, {
-          events: { syncComplete: idle },
+          events: {
+            syncComplete: staging
+              ? {
+                  subscribe(onSyncComplete: () => void) {
+                    syncCompletions.add(onSyncComplete);
+                    return {
+                      unsubscribe: () => syncCompletions.delete(onSyncComplete),
+                    };
+                  },
+                }
+              : idle,
+          },
           syncState: idle,
           webSocketStatus: idle,
         });
@@ -190,14 +233,69 @@ export async function run(which: string) {
         },
       },
       databaseUrl: 'https://example.invalid',
-      accountCheckUrl: 'https://example.invalid/account',
+      ...(staging
+        ? { accountUrl: 'https://account.example.invalid', register: true }
+        : { accountCheckUrl: 'https://example.invalid/account' }),
       createDatabase: factory,
-      fetch: async (url) => {
+      fetch: async (url, init) => {
         fetches++;
+        if (String(url).startsWith('https://account.example.invalid/')) {
+          const path = new URL(String(url)).pathname;
+          assert(
+            new Headers(init?.headers).get('Authorization') ===
+              'Bearer synthetic-token',
+            'billing remains bound to the verified account',
+          );
+          if (path === '/api/account/checkout')
+            return Response.json({
+              url: 'https://account.example.invalid/payments/#synthetic',
+            });
+          if (path === '/api/account/setup') {
+            restarts++;
+            entitled = true;
+          }
+          if (path === '/api/account/ready') {
+            const { libraryId, epoch } = JSON.parse(String(init?.body));
+            const pointer = await remote.libraries.get(libraryId);
+            assert(
+              !!pointer && pointer.epoch === epoch && fullReads > 0,
+              'trial readiness follows an exact verified server view',
+            );
+            verified = true;
+          }
+          const now = Date.now();
+          return Response.json({
+            subject: who,
+            email: 'dev@example.invalid',
+            state: entitled ? (verified ? 'trial' : 'setup') : 'expired',
+            canSync: entitled,
+            accessUntil: new Date(
+              now +
+                (entitled
+                  ? stagingExpiryFault && verified
+                    ? 1500
+                    : 60000
+                  : -60000),
+            ).toISOString(),
+            retainUntil: null,
+            automaticUpdates: entitled,
+            canCheckout: verified && !entitled,
+            canResumeSetup: stagingRestart && restarts === 0,
+            setupEndsAt: new Date(
+              now + (entitled ? 60000 : -60000),
+            ).toISOString(),
+            serverTime: new Date(now).toISOString(),
+            version: entitled ? 2 : 3,
+          });
+        }
         if (serveConfirmation) {
           const path = new URL(String(url)).pathname.split('/');
           switch (path[2]) {
             case 'libraries':
+              if (!firstLibraryVisible) {
+                firstLibraryMissing = true;
+                return new Response(null, { status: 404 });
+              }
               return Response.json(
                 await remote.libraries.get(decodeURIComponent(path[3])),
               );
@@ -264,6 +362,156 @@ export async function run(which: string) {
   };
   try {
     await load();
+    if (stagingRestart) {
+      const authorBefore = 'Keep **exact local input**  \r\n';
+      await capture(authorBefore);
+      await sign();
+      assert(
+        state.authenticated && state.phase === 'syncing',
+        'verified identity is usable while setup is paused',
+      );
+      assert(
+        transportModes.at(-1) === false,
+        'elapsed setup has no automatic transport',
+      );
+      await s.billing!.refresh();
+      assert(
+        restarts === 0 && !verified,
+        'passive status does not restart setup or start trial',
+      );
+      await s.billing!.resumeSetup();
+      assert(
+        restarts === 1 && state.phase === 'signed-in',
+        'one explicit restart continues the same verified sign-in',
+      );
+      assert(
+        (await load()).items[0].markdown === authorBefore,
+        'the resumed setup keeps the current exact local source',
+      );
+      return 'ok';
+    }
+    if (staging) {
+      assert(
+        constructs === 0 && fetches === 0,
+        'local use has no account or sync traffic',
+      );
+      const editor = new WorkspaceController(s.repository);
+      await editor.start();
+      s.attachController(editor);
+      const waitingForFirstPush = latch();
+      const confirmed = latch();
+      const stop = s.sync.subscribe((sync) => {
+        if (firstLibraryMissing && sync.state === 'needs-sync')
+          waitingForFirstPush.release();
+        if (sync.state === 'up-to-date') confirmed.release();
+      });
+      await sign();
+      assert(state.phase === 'signed-in', 'verified and entitled sign in');
+      await waitingForFirstPush.wait;
+      assert(!verified, 'a missing remote pointer cannot start a trial');
+      firstLibraryVisible = true;
+      for (const completion of syncCompletions) completion();
+      await Promise.race([
+        confirmed.wait,
+        new Promise((_, reject) =>
+          setTimeout(
+            () =>
+              reject(
+                Error('The empty verified library did not start its trial.'),
+              ),
+            2500,
+          ),
+        ),
+      ]);
+      stop();
+      assert(verified, 'a ready status is required before saying Up to date');
+      await capture('local');
+      const epoch = s.repository.viewEpoch;
+      assert(
+        transportModes.at(-1) === true,
+        'sync is active after a verified grant',
+      );
+      const billing = s.billing!;
+      const pullsBeforePause = pulls;
+      entitled = false;
+      if (stagingExpiryFault) {
+        const failed = latch();
+        failPausedOpen = true;
+        const stop = s.sync.subscribe((state) => {
+          if (
+            state.state === 'needs-sync' &&
+            state.detail?.includes('retained')
+          )
+            failed.release();
+        });
+        await Promise.race([
+          pausedOpenAttempt.wait,
+          new Promise((_, reject) =>
+            setTimeout(
+              () =>
+                reject(Error('Expiry did not report the failed local reopen.')),
+              4000,
+            ),
+          ),
+        ]);
+        assert(
+          automaticCache && !automaticCache.isOpen(),
+          'expiry closes the automatic client before a failed reopen',
+        );
+        await failed.wait;
+        stop();
+        assert(
+          pulls === pullsBeforePause,
+          'an expired account cannot pull during failed recovery',
+        );
+        assert(
+          (await remote.notes.get([epoch!, id]))?.markdown === 'local',
+          'the durable cache retains its exact note',
+        );
+        failPausedOpen = false;
+        await billing.refresh();
+        assert(
+          (await load()).items[0].markdown === 'local',
+          'retry reopens the same offline view',
+        );
+        await s.repository.exportBackup();
+        assert(
+          exported.includes('"markdown":"local"'),
+          'the preserved cache exports after retry',
+        );
+        return 'ok';
+      }
+      await billing.refresh();
+      assert(
+        transportModes.at(-1) === false,
+        'expiry pauses the SDK transport',
+      );
+      assert(
+        state.authenticated && logouts === 0,
+        'billing keeps the verified login',
+      );
+      await edit('Edited while sync is paused.');
+      assert(
+        s.repository.viewEpoch === epoch &&
+          (await load()).items[0].markdown === 'Edited while sync is paused.',
+        'pause preserves the same writable library and exact input',
+      );
+      assert(pulls === pullsBeforePause, 'the paused editor does not pull');
+      assert(
+        (await billing.checkout('standard-monthly')) ===
+          'https://account.example.invalid/payments/#synthetic',
+        'expired account can access checkout',
+      );
+      entitled = true;
+      await billing.refresh();
+      assert(
+        transportModes.at(-1) === true &&
+          s.repository.viewEpoch === epoch &&
+          (await load()).items[0].markdown === 'Edited while sync is paused.',
+        'renewal reopens transport for that same library',
+      );
+      return 'ok';
+    }
     await capture('local');
     if (which === 'local-recovery-preference-failure') {
       s.close();

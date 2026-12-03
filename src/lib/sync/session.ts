@@ -1,9 +1,10 @@
+import { liveQuery } from 'dexie';
 import type { BackupFiles } from '../platform/backup-files';
 import type { RemoteBuffer, Repository } from '../platform/workspace';
 import type { WorkspaceController } from '../workspace/controller';
 import { CloudAuthController, type AuthHost } from './auth';
 import { createAccountPreflight } from './account-preflight';
-import { ScratchtreeDatabase, type DatabaseOptions } from './database';
+import { ScratchtreeDatabase, type DatabaseOptions } from './database-core';
 import { DexieRepository } from './repository';
 import { SyncEngine } from './engine';
 import type { SyncPort, SyncState, AuthState } from './service-types';
@@ -15,10 +16,18 @@ import {
 } from './detached';
 import { digest, libraryIdForUser } from './intents';
 import { reconcileTransfer } from './rejoin';
+import {
+  createStagingAccount,
+  type StagingBillingPort,
+  type StagingGrant,
+} from './staging-account';
 interface Options {
   files: BackupFiles;
   databaseUrl: string;
-  accountCheckUrl: string;
+  accountCheckUrl?: string;
+  accountUrl?: string;
+  register?: boolean;
+  prepareTransport?: () => Promise<void>;
   localName?: string;
   cloudName?: string;
   useLocalRecovery?: boolean;
@@ -49,6 +58,7 @@ export class PersistentSession {
   readonly repository: Repository;
   readonly auth: CloudAuthController;
   readonly sync: SyncPort;
+  readonly billing?: StagingBillingPort;
   private readonly lifecycle = queue();
   private readonly writes = queue();
   private controller?: Controller;
@@ -59,6 +69,7 @@ export class PersistentSession {
     db: ScratchtreeDatabase;
     ready: Promise<unknown>;
     automaticSync: boolean;
+    cacheOnly: boolean;
     abandoned: boolean;
   };
   private closed = false;
@@ -67,8 +78,14 @@ export class PersistentSession {
   private preservingSwitch?: { epoch: string; generation: number };
   private join: string | null = null;
   private automatic = false;
+  private needsCacheReopen = false;
   private transportError: string | null = null;
   private expiredRecovery = false;
+  private accountService?: ReturnType<typeof createStagingAccount>;
+  private grant?: StagingGrant;
+  private grantListeners = new Set<(grant: StagingGrant | undefined) => void>();
+  private grantTimer?: ReturnType<typeof setTimeout>;
+  private grantDeadline?: number;
   private receiptState: SyncState = {
     state: 'local-only',
     lastConfirmed: null,
@@ -88,12 +105,42 @@ export class PersistentSession {
     private plain: ScratchtreeDatabase,
     private activation: Activation,
   ) {
+    if (options.accountUrl) {
+      const service = createStagingAccount(options.accountUrl, options.fetch);
+      this.accountService = service;
+      this.billing = {
+        subscribe: (listener) => {
+          this.grantListeners.add(listener);
+          listener(this.grant);
+          return () => {
+            this.grantListeners.delete(listener);
+          };
+        },
+        refresh: () => this.lifecycle(() => this.refreshGrant()),
+        resumeSetup: () => this.resumeSetup(),
+        checkout: (offer) =>
+          this.lifecycle(async () => {
+            await this.restorePausedCache();
+            return service.checkout(
+              this.identity(this.billingDatabase()),
+              offer,
+            );
+          }),
+        manage: () =>
+          this.lifecycle(async () => {
+            await this.restorePausedCache();
+            return service.manage(this.identity(this.billingDatabase()));
+          }),
+      };
+    }
     const host: AuthHost = {
-      configured: !!options.databaseUrl,
-      accountExists: createAccountPreflight(
-        options.accountCheckUrl,
-        options.fetch,
-      ),
+      configured:
+        !!options.databaseUrl &&
+        !!(options.accountUrl || options.accountCheckUrl),
+      accountExists: options.accountCheckUrl
+        ? createAccountPreflight(options.accountCheckUrl, options.fetch)
+        : undefined,
+      loginIntent: options.register ? 'register' : 'login',
       prepareSignIn: () => this.lifecycle(() => this.prepare()),
       cancelSignIn: () =>
         this.lifecycle(async () => {
@@ -133,6 +180,12 @@ export class PersistentSession {
                   this.repo !== binding
                 )
                   return null;
+                if (
+                  this.automatic &&
+                  this.grantDeadline !== undefined &&
+                  Date.now() >= this.grantDeadline
+                )
+                  this.pauseTransport();
                 if (!this.automatic) await this.enableTransport(account);
                 await this.bound(
                   this.repo.db.cloud.sync({ purpose: 'pull', wait: true }),
@@ -143,9 +196,12 @@ export class PersistentSession {
             : this.engine;
         await engine?.retry();
       },
-      exportRecovery: () => this.engine.exportRecovery(),
-      exportOverflow: () => this.engine.exportOverflow(),
-      inspectOverflow: () => this.engine.inspectOverflow(),
+      exportRecovery: async () =>
+        (await this.recoveryEngine()).exportRecovery(),
+      exportOverflow: async () =>
+        (await this.recoveryEngine()).exportOverflow(),
+      inspectOverflow: async () =>
+        (await this.recoveryEngine()).inspectOverflow(),
       purgeOverflow: (r) =>
         this.expiredRecovery
           ? Promise.reject(
@@ -359,6 +415,8 @@ export class PersistentSession {
   }
   attachController(controller: Controller) {
     this.controller = controller;
+    if (this.automatic && this.grant?.state === 'setup')
+      void this.engine.retry();
   }
   observeEnabledSyncAccount(listener: (account: string | null) => void) {
     let previous: string | null | undefined;
@@ -368,7 +426,8 @@ export class PersistentSession {
         this.automatic &&
         this.activation.mode === 'attached' &&
         this.auth.state.phase === 'signed-in' &&
-        this.auth.state.authenticated
+        this.auth.state.authenticated &&
+        (!this.accountService || this.grant?.automaticUpdates)
           ? this.activation.account
           : null;
       if (account === previous) return;
@@ -396,28 +455,47 @@ export class PersistentSession {
       clearTimeout(timer);
     }
   }
-  private async cloud(mode: 'startup' | 'manual' | 'automatic') {
+  private async cloud(mode: 'startup' | 'manual' | 'automatic' | 'cache') {
     this.check();
     const automaticSync = mode === 'automatic';
+    const cacheOnly =
+      mode === 'cache' || (mode === 'startup' && !!this.accountService);
     if (!this.opening) {
       const opts = {
         name: this.options.cloudName ?? 'scratchtree-cloud-v8',
         databaseUrl: this.options.databaseUrl,
         automaticSync,
+        ...(cacheOnly && { cacheOnly: true }),
       };
-      const db =
-        this.options.createDatabase?.(opts) ?? new ScratchtreeDatabase(opts);
-      const ready = db.open();
-      this.opening = { db, automaticSync, ready, abandoned: false };
-      void ready.catch(() => {
-        if (this.opening?.db === db) {
-          this.opening = undefined;
-          db.close();
-        }
-      });
+      const make = this.options.createDatabase;
+      const CloudDatabase = make
+        ? null
+        : (await import('./database')).ScratchtreeDatabase;
+      this.check();
+      if (!this.opening) {
+        const db = make?.(opts) ?? new CloudDatabase!(opts);
+        const ready = db.open();
+        this.opening = {
+          db,
+          automaticSync,
+          cacheOnly,
+          ready,
+          abandoned: false,
+        };
+        void ready.catch(() => {
+          if (this.opening?.db === db) {
+            this.opening = undefined;
+            db.close();
+          }
+        });
+      }
     }
     const opening = this.opening;
-    if (opening.automaticSync !== automaticSync) throw inactive();
+    if (
+      opening.automaticSync !== automaticSync ||
+      opening.cacheOnly !== cacheOnly
+    )
+      throw inactive();
     opening.abandoned = false;
     // Startup waits for the cache to settle. Route disposal aborts the Session open.
     if (mode === 'startup') await opening.ready;
@@ -464,6 +542,188 @@ export class PersistentSession {
       );
     return account;
   }
+  private identity(db: ScratchtreeDatabase) {
+    const user = db.cloud.currentUser.getValue();
+    if (!user.isLoggedIn || !user.userId || !user.accessToken)
+      throw new Error('Your saved sign-in could not be verified.');
+    return { subject: user.userId, token: user.accessToken };
+  }
+  private billingDatabase() {
+    this.check();
+    const db =
+      this.activation.mode === 'attached' ? this.repo.db : this.candidate;
+    if (!this.auth.state.authenticated || !db?.isOpen())
+      throw new Error('Sign in to manage your account.');
+    return db;
+  }
+  private setGrant(grant?: StagingGrant, requestedAt = Date.now()) {
+    this.grant = grant;
+    this.grantDeadline = grant?.accessUntil
+      ? requestedAt +
+        Date.parse(grant.accessUntil) -
+        Date.parse(grant.serverTime)
+      : undefined;
+    this.scheduleGrantCheck();
+    for (const listener of this.grantListeners) listener(grant);
+    this.presentStatus();
+  }
+  private scheduleGrantCheck() {
+    clearTimeout(this.grantTimer);
+    const grant = this.grant;
+    const deadline = this.grantDeadline;
+    const account = this.activation.account;
+    if (
+      !this.automatic ||
+      !account ||
+      !grant?.canSync ||
+      deadline === undefined
+    )
+      return;
+    const wait = Math.min(86400000, Math.max(0, deadline - Date.now()));
+    this.grantTimer = setTimeout(() => {
+      if (this.closed || this.grant !== grant || !this.automatic) return;
+      if (Date.now() < deadline) {
+        this.scheduleGrantCheck();
+        return;
+      }
+      // Close before waiting on the lifecycle queue or IndexedDB. Both may
+      // be busy or fail while the old SDK client would otherwise keep syncing.
+      this.pauseTransport();
+      void this.lifecycle(async () => {
+        if (
+          this.closed ||
+          this.grant !== grant ||
+          this.activation.account !== account
+        )
+          return;
+        await this.refreshGrant();
+      }).catch((error) => {
+        if (this.closed || this.activation.account !== account) return;
+        this.transportError =
+          this.needsCacheReopen && error instanceof Error
+            ? error.message
+            : 'Could not check sync access. Your work is retained.';
+        this.presentStatus();
+      });
+    }, wait);
+  }
+  private pauseTransport() {
+    this.automatic = false;
+    this.needsCacheReopen = true;
+    this.engine.close();
+    this.repo.close();
+    this.transportError = 'Reopening your saved notes with sync paused.';
+    this.presentStatus();
+  }
+  private async restorePausedCache() {
+    if (!this.needsCacheReopen) return;
+    this.check();
+    try {
+      await this.rebindTransport(this.activation.account!, false);
+    } catch (cause) {
+      throw Error('Could not reopen your saved notes. Your work is retained.', {
+        cause,
+      });
+    }
+    this.transportError = 'Sync is paused. You can keep editing.';
+    this.presentStatus();
+  }
+  private async recoveryEngine() {
+    if (this.needsCacheReopen)
+      await this.lifecycle(() => this.restorePausedCache());
+    return this.engine;
+  }
+  private async requestGrant(db: ScratchtreeDatabase, account: string | null) {
+    const identity = this.identity(db);
+    const requestedAt = Date.now();
+    const grant = await this.accountService!.status(identity);
+    this.check();
+    await this.requireUser(db, account);
+    if (this.identity(db).subject !== identity.subject) throw inactive();
+    const pause = !grant.canSync && this.automatic;
+    if (pause) this.pauseTransport();
+    this.setGrant(grant, requestedAt);
+    if (pause) await this.restorePausedCache();
+    return grant;
+  }
+  private async refreshGrant() {
+    this.check();
+    await this.restorePausedCache();
+    await this.options.prepareTransport?.();
+    const account = this.activation.account;
+    const grant = await this.requestGrant(this.billingDatabase(), account);
+    if (this.activation.mode !== 'attached' || !account) return;
+    if (grant.canSync && !this.automatic) await this.enableTransport(account);
+    else if (!grant.canSync) {
+      this.transportError = 'Sync is paused. You can keep editing.';
+      this.presentStatus();
+    }
+  }
+  private async resumeSetup() {
+    const retrySignIn = await this.lifecycle(async () => {
+      this.check();
+      await this.restorePausedCache();
+      await this.options.prepareTransport?.();
+      const db = this.billingDatabase();
+      const account = this.activation.account;
+      const identity = this.identity(db);
+      const requestedAt = Date.now();
+      const grant = await this.accountService!.resumeSetup(identity);
+      this.check();
+      await this.requireUser(db, account);
+      if (
+        this.billingDatabase() !== db ||
+        this.identity(db).subject !== identity.subject
+      )
+        throw inactive();
+      if (grant.state !== 'setup' || !grant.canSync)
+        throw new Error('Sync setup could not restart. Your work is retained.');
+      this.setGrant(grant, requestedAt);
+      if (this.activation.mode === 'attached') {
+        await this.enableTransport(account!);
+        return false;
+      }
+      return true;
+    });
+    if (retrySignIn && !this.closed) await this.auth.retrySync();
+  }
+  private async checkAccess(db: ScratchtreeDatabase, account: string) {
+    if (!this.accountService) return;
+    const grant = await this.requestGrant(db, account);
+    if (!grant.canSync)
+      throw new Error('Sync is paused. You can keep editing.');
+  }
+  private async confirmAccess(
+    repo: DexieRepository,
+    epoch: string,
+    signal: AbortSignal,
+  ) {
+    if (this.grant?.state !== 'setup') return;
+    if (
+      this.repo !== repo ||
+      this.closed ||
+      this.priorEpoch !== null ||
+      !this.controller?.state.loaded ||
+      repo.viewEpoch !== epoch
+    )
+      throw new Error('Open your notes before starting the trial.');
+    const identity = this.identity(repo.db);
+    const requestedAt = Date.now();
+    const grant = await this.accountService!.ready(
+      identity,
+      {
+        libraryId: repo.libraryId,
+        epoch,
+      },
+      signal,
+    );
+    signal.throwIfAborted();
+    this.check();
+    if (this.repo !== repo || repo.viewEpoch !== epoch) throw inactive();
+    if (grant.state === 'setup' || !grant.canSync)
+      throw new Error('Could not confirm the trial. Your work is retained.');
+    this.setGrant(grant, requestedAt);
+  }
   private async mark(next: Activation) {
     this.check();
     await setActivation(this.plain, next);
@@ -472,7 +732,35 @@ export class PersistentSession {
   private async prepare() {
     this.check();
     if (this.activation.mode === 'attached') throw inactive();
+    await this.options.prepareTransport?.();
+    this.check();
     if (this.activation.cleanupNeeded) await this.cleanup();
+    if (this.accountService) {
+      const cached = await this.cloud('cache');
+      try {
+        if (
+          cached.cloud.currentUser.getValue().isLoggedIn ||
+          (
+            await Promise.all(
+              [
+                cached.libraries,
+                cached.notes,
+                cached.orders,
+                cached.purges,
+                cached.witnesses,
+                cached.pending,
+              ].map((table) => table.count()),
+            )
+          ).some(Boolean)
+        )
+          throw new Error(
+            'Previously saved sync data must be recovered before another sign-in.',
+          );
+      } finally {
+        cached.close();
+        this.candidate = undefined;
+      }
+    }
     const db = await this.cloud('manual');
     // No credentials can be created until we hand the ready API to login.
     try {
@@ -486,17 +774,74 @@ export class PersistentSession {
       throw Error('Finish the previous sign-out before signing in.');
     return db.cloud;
   }
+  private async logoutCache(db: ScratchtreeDatabase) {
+    const timeout =
+      'Previous sign-out still needs cleanup. Retry when connected.';
+    if (db.cloud.options?.databaseUrl) {
+      await this.bound(db.cloud.logout({ force: true }), timeout);
+      return;
+    }
+    // The pinned SDK clears its credentials and cache atomically, then waits
+    // for an anonymous pull. Observe the committed local logout without
+    // opening a URL that could replay writes from a paused account.
+    const tables = [
+      db.libraries,
+      db.notes,
+      db.orders,
+      db.purges,
+      db.witnesses,
+      db.drafts,
+      db.undo,
+      db.pending,
+      db.recovery,
+      db.device,
+    ];
+    let stop = () => {};
+    const cleared = new Promise<void>((resolve, reject) => {
+      let anonymous = !db.cloud.currentUser.getValue().isLoggedIn,
+        empty = false;
+      const check = () => {
+        if (anonymous && empty) resolve();
+      };
+      const user = db.cloud.currentUser.subscribe((next) => {
+        anonymous = !next.isLoggedIn;
+        check();
+      });
+      const rows = liveQuery(async () =>
+        (await Promise.all(tables.map((table) => table.count()))).every(
+          (count) => count === 0,
+        ),
+      ).subscribe({
+        next(value) {
+          empty = value;
+          check();
+        },
+        error: reject,
+      });
+      stop = () => {
+        user.unsubscribe();
+        rows.unsubscribe();
+      };
+    });
+    try {
+      const logout = db.cloud.logout({ force: true }).then(() => cleared);
+      await this.bound(Promise.race([logout, cleared]), timeout);
+    } finally {
+      stop();
+    }
+  }
   private async cleanup() {
     if (this.activation.mode === 'attached')
       throw Error('Protect the local library before signing out.');
+    if (this.accountService && this.candidate?.cloud.options?.databaseUrl) {
+      this.candidate.close();
+      this.candidate = undefined;
+    }
     const db = this.candidate?.isOpen()
       ? this.candidate
-      : await this.cloud('manual');
+      : await this.cloud(this.accountService ? 'cache' : 'manual');
     try {
-      await this.bound(
-        db.cloud.logout({ force: true }),
-        'Previous sign-out still needs cleanup. Retry when connected.',
-      );
+      await this.logoutCache(db);
       if (db.cloud.currentUser.getValue().isLoggedIn)
         throw Error('Sign-out has not finished.');
       await this.mark({ ...this.activation, cleanupNeeded: false });
@@ -519,6 +864,7 @@ export class PersistentSession {
     await this.lifecycle(async () => {
       this.check();
       if (this.activation.account !== account) throw inactive();
+      await this.restorePausedCache();
       // Drain SDK startup before logout. An attached view owns a separate
       // transport candidate; an authenticated, unadopted view needs its
       // controlled connection to finish the actual logout.
@@ -531,7 +877,7 @@ export class PersistentSession {
         this.activation.cleanupNeeded &&
         !this.candidate?.isOpen()
       ) {
-        await this.cloud('manual');
+        await this.cloud(this.accountService ? 'cache' : 'manual');
       }
       const leaving = this.repo;
       if (this.activation.mode === 'attached') {
@@ -553,6 +899,7 @@ export class PersistentSession {
         } catch {
           /* The durable marker blocks reuse until explicit cleanup succeeds. */
         }
+      this.setGrant();
       this.join = null;
     });
     // The durable detached marker is authoritative even if a later view refresh needs retry.
@@ -574,8 +921,10 @@ export class PersistentSession {
         return null;
       }
       let db = this.candidate;
-      if (!db?.isOpen()) db = await this.cloud('manual');
+      if (!db?.isOpen())
+        db = await this.cloud(this.accountService ? 'cache' : 'manual');
       const account = await this.requireUser(db, this.activation.account);
+      await this.checkAccess(db, account);
       // Reopen after the first authenticated sync. Fresh services learn public primary-key
       // metadata on a real subsequent write; a no-change sync cannot register that schema.
       db.close();
@@ -658,17 +1007,35 @@ export class PersistentSession {
       await this.enableTransport(account);
       return null;
     });
-    if (!result) await this.refreshController();
+    if (!result) {
+      await this.refreshController();
+      if (this.grant?.state === 'setup') void this.engine.retry();
+    }
     return result;
   }
   private async enableTransport(account: string) {
+    await this.restorePausedCache();
+    if (this.automatic) return;
+    await this.options.prepareTransport?.();
+    this.check();
+    if (
+      this.accountService &&
+      (!this.grant?.canSync ||
+        (this.grantDeadline !== undefined && Date.now() >= this.grantDeadline))
+    )
+      await this.checkAccess(this.repo.db, account);
+    if (this.grantDeadline !== undefined && Date.now() >= this.grantDeadline)
+      throw Error('Sync is paused. You can keep editing.');
+    await this.rebindTransport(account, true);
+  }
+  private async rebindTransport(account: string, automatic: boolean) {
     if (
       this.activation.mode !== 'attached' ||
       this.activation.account !== account
     )
       throw inactive();
     const old = this.repo;
-    const db = await this.cloud('automatic');
+    const db = await this.cloud(automatic ? 'automatic' : 'cache');
     try {
       await this.requireUser(db, account);
       await this.writes(async () => {
@@ -689,8 +1056,10 @@ export class PersistentSession {
               ? preserving.epoch
               : previousEpoch;
         }
-        this.automatic = true;
+        this.automatic = automatic;
+        this.needsCacheReopen = false;
         this.bind(repo);
+        this.scheduleGrantCheck();
         this.candidate = undefined;
         old.close();
       });
@@ -718,6 +1087,12 @@ export class PersistentSession {
       fetch: this.options.fetch,
       serialize: this.lifecycle,
       confirmServer: this.automatic,
+      beforeUpToDate: this.accountService
+        ? (epoch, signal) =>
+            this.grant?.state === 'setup'
+              ? this.confirmAccess(repo, epoch, signal)
+              : undefined
+        : undefined,
       onInvalidation: () => {
         if (this.repo === repo && !this.closed)
           void this.refreshController().catch(() => {});
@@ -743,7 +1118,8 @@ export class PersistentSession {
                 ? 'Review and confirm the note merge.'
                 : 'Retrieving your synced notes.'),
           }
-        : this.transportError && this.receiptState.state !== 'needs-sync'
+        : this.transportError &&
+            (this.needsCacheReopen || this.receiptState.state !== 'needs-sync')
           ? {
               ...this.receiptState,
               state: 'needs-sync',
@@ -799,6 +1175,8 @@ export class PersistentSession {
     if (this.closed) return;
     this.closed = true;
     this.stopAuth();
+    clearTimeout(this.grantTimer);
+    this.grantListeners.clear();
     this.engine?.close();
     this.opening?.db.close();
     this.opening = undefined;

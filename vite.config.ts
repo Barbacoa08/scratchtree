@@ -5,6 +5,7 @@ import { fileURLToPath } from 'node:url';
 import { defineConfig } from 'vite';
 import { sveltekit } from '@sveltejs/kit/vite';
 import adapter from '@sveltejs/adapter-static';
+import { stagingSyncConfig } from './scripts/staging-sync.mjs';
 
 function timingSource() {
   const git = (...args: string[]) =>
@@ -45,7 +46,13 @@ function timingSource() {
 }
 
 export default defineConfig(({ mode }) => {
-  const publicWeb = mode === 'public-web';
+  const stagingWeb = mode === 'public-web-staging';
+  const publicWeb = mode === 'public-web' || stagingWeb;
+  const nativeProbe = mode === 'native-sync-probe';
+  const staging =
+    stagingWeb || nativeProbe ? stagingSyncConfig(process.env) : null;
+  if ((stagingWeb || nativeProbe) && !staging)
+    throw new Error('The staging build requires staging service URLs.');
   const moveTiming = mode === 'move-timing';
   const sidebarTiming = mode === 'sidebar-timing';
   const timing = moveTiming || sidebarTiming;
@@ -53,12 +60,13 @@ export default defineConfig(({ mode }) => {
   // Keep their generated-file paths aligned with the initiating timing build.
   if (timing) process.env.MODE = mode;
   return {
-    ...(timing && {
-      define: {
+    define: {
+      SCRATCHTREE_STAGING_SYNC: JSON.stringify(staging),
+      ...(timing && {
         [sidebarTiming ? 'SIDEBAR_TIMING_SOURCE' : 'MOVE_TIMING_SOURCE']:
           JSON.stringify(timingSource()),
-      },
-    }),
+      }),
+    },
     ...((publicWeb || timing) && {
       resolve: {
         alias: {
@@ -72,14 +80,15 @@ export default defineConfig(({ mode }) => {
               import.meta.url,
             ),
           ),
-          ...(publicWeb && {
-            'dexie-cloud-addon': fileURLToPath(
-              new URL(
-                './src/lib/platform/browser-cloud-disabled.ts',
-                import.meta.url,
+          ...(publicWeb &&
+            !staging && {
+              'dexie-cloud-addon': fileURLToPath(
+                new URL(
+                  './src/lib/platform/browser-cloud-disabled.ts',
+                  import.meta.url,
+                ),
               ),
-            ),
-          }),
+            }),
         },
       },
     }),
@@ -88,11 +97,12 @@ export default defineConfig(({ mode }) => {
         ...(timing && { outDir: `.projects/${mode}-kit` }),
         adapter: adapter({
           fallback: 'index.html',
-          pages: timing
-            ? `.projects/${mode}-dist`
-            : publicWeb
-              ? 'public-web-dist'
-              : 'build',
+          pages:
+            timing || stagingWeb
+              ? `.projects/${mode}-dist`
+              : publicWeb
+                ? 'public-web-dist'
+                : 'build',
         }),
         prerender: { entries: [] },
         ...((publicWeb || timing) && {

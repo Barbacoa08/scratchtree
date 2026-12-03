@@ -6,6 +6,7 @@
   import { tick, onDestroy, type Snippet } from 'svelte';
   let {
     sync,
+    browserBackup = false,
     value,
     activity,
     syncingLabel = 'Syncing',
@@ -15,6 +16,7 @@
     onrestorefocus = () => {},
   }: {
     sync: SyncPort;
+    browserBackup?: boolean;
     value: SyncState;
     activity?: Snippet;
     syncingLabel?: string | null;
@@ -93,7 +95,10 @@
     recoveryMessage = '';
     recoveryError = '';
     try {
-      if (await sync.exportRecovery()) recoveryMessage = 'Recovery exported.';
+      if (await sync.exportRecovery())
+        recoveryMessage = browserBackup
+          ? 'Recovery ready to download.'
+          : 'Recovery exported.';
     } catch (cause) {
       recoveryError =
         cause instanceof Error

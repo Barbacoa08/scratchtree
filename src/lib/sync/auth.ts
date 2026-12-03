@@ -15,7 +15,8 @@ type Join = NonNullable<AuthState['join']>;
 /** The session owns durable data, account binding, transport, and lifecycle serialization. */
 export interface AuthHost {
   configured: boolean;
-  accountExists(email: string): Promise<boolean>;
+  accountExists?(email: string): Promise<boolean>;
+  loginIntent?: 'login' | 'register';
   prepareSignIn(): Promise<CloudLogin>;
   cancelSignIn(): Promise<void>;
   finishSignIn(): Promise<Join | null>;
@@ -54,6 +55,7 @@ export class CloudAuthController implements AuthPort {
       phase: authenticated ? 'signed-in' : 'signed-out',
       authenticated,
       configured: host.configured,
+      ...(host.loginIntent === 'register' && { registrationAvailable: true }),
       open: false,
       email: '',
       error: null,
@@ -180,7 +182,9 @@ export class CloudAuthController implements AuthPort {
     }
     if (generation !== this.generation || !this.state.open) return;
     try {
-      const exists = await this.host.accountExists(email);
+      const exists = this.host.accountExists
+        ? await this.host.accountExists(email)
+        : true;
       if (generation !== this.generation || !this.state.open) return;
       if (!exists) {
         this.patch({ phase: 'email', error: unknownAccount, canCancel: true });
@@ -219,7 +223,11 @@ export class CloudAuthController implements AuthPort {
         });
         attempt.unsubscribe = () => subscription.unsubscribe();
         attempt.login = api
-          .login({ email, grant_type: 'otp', intent: 'login' })
+          .login({
+            email,
+            grant_type: 'otp',
+            intent: this.host.loginIntent ?? 'login',
+          })
           .then(async () => {
             if (!this.current(attempt)) return;
             if (!api.currentUser.getValue().isLoggedIn)
@@ -266,7 +274,14 @@ export class CloudAuthController implements AuthPort {
     attempt.prompt = prompt;
     if (codes.has('USER_NOT_REGISTERED') || codes.has('USER_NOT_ACCEPTED')) {
       attempt.promptError = true;
-      this.patch({ phase: 'email', error: unknownAccount, canCancel: true });
+      this.patch({
+        phase: 'email',
+        error:
+          this.host.loginIntent === 'register'
+            ? 'This email cannot access sync. Try another email address.'
+            : unknownAccount,
+        canCancel: true,
+      });
       this.cancelPrompt(attempt);
       this.settle(attempt);
       return;

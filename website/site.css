@@ -115,3 +115,51 @@ figcaption,
   text-align: center;
   border-block-start: 1px solid var(--barba-color-border);
 }
+
+/* Public information pages share the landing page's restrained visual language. */
+main.policy-page {
+  inline-size: min(calc(100% - 2rem), 46rem);
+  margin: clamp(2rem, 6vw, 5rem) auto;
+  line-height: 1.65;
+}
+.policy-page h1 {
+  font-size: clamp(2.5rem, 6vw, 4rem);
+  line-height: 1.1;
+  letter-spacing: -0.04em;
+  margin-block: var(--barba-space-3) var(--barba-space-6);
+}
+.policy-page h2 {
+  margin-block: 2.5rem 0.75rem;
+  line-height: 1.25;
+}
+.policy-page h3 {
+  margin-block: 0 0.75rem;
+}
+.page-lead {
+  font-size: 1.2rem;
+  max-inline-size: 58ch;
+}
+.status-note,
+.offer-grid section {
+  border: 1px solid var(--barba-color-border);
+  border-radius: var(--barba-radius-md);
+  padding: 1.25rem;
+}
+.offer-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 15rem), 1fr));
+  gap: 1rem;
+  margin-block: 1.5rem;
+}
+.offer-grid p {
+  margin-block: 0.5rem;
+}
+.footer-links {
+  display: flex;
+  justify-content: center;
+  flex-wrap: wrap;
+  gap: 0.5rem 1.25rem;
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}

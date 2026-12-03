@@ -15,6 +15,9 @@ const code = ts.transpileModule(
 ).outputText;
 for (const scenario of [
   'cold',
+  'staging-access',
+  'staging-expiry-rebind',
+  'staging-setup-restart',
   'local-recovery-profile',
   'local-recovery-preference-failure',
   'transport-replacement',

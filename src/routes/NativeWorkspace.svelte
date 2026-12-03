@@ -9,9 +9,11 @@
   import type { CloseAdapter } from '../lib/platform/lifecycle';
   import type { Repository } from '../lib/platform/workspace';
   import type { AuthPort, SyncPort } from '../lib/sync/service-types';
+  import type { StagingBillingPort } from '../lib/sync/staging-account';
   import type { PersistentSession } from '../lib/sync/session';
   import type { WorkspaceController } from '../lib/workspace/controller';
   import { cloudConfiguration } from '../lib/sync/configuration';
+  import { stagingSyncConfiguration } from '../lib/sync/staging-configuration';
   import {
     desktopUpdatePort,
     macDesktopUpdates,
@@ -19,6 +21,7 @@
     type DesktopUpdateWorkspace,
   } from '../lib/platform/desktop-updates';
   let auth: AuthPort | undefined = $state();
+  let billing: StagingBillingPort | undefined = $state();
   let sync: SyncPort | undefined = $state();
   let repository: Repository | undefined = $state();
   let ready = $state<((c: WorkspaceController) => void) | undefined>();
@@ -117,6 +120,8 @@
           controller.signal.throwIfAborted();
           auth = authFixture.auth;
           sync = authFixture.sync;
+          if (parameters.get('authFixture') === 'staging')
+            billing = authFixture.stagedBilling;
           authFixture.install();
         }
       } else {
@@ -127,7 +132,7 @@
           ]);
         controller.signal.throwIfAborted();
         const candidate = await PersistentSession.open({
-          ...cloudConfiguration,
+          ...(stagingSyncConfiguration ?? cloudConfiguration),
           useLocalRecovery,
           files: nativeBackupFiles,
           signal: controller.signal,
@@ -151,6 +156,7 @@
           stopAccount = candidate.observeEnabledSyncAccount(syncAccount.set);
         repository = candidate.repository;
         auth = candidate.auth;
+        billing = candidate.billing;
         sync = candidate.sync;
         ready = (workspace) => candidate.attachController(workspace);
       }
@@ -173,7 +179,7 @@
     }
   }
   onMount(() => {
-    if (isTauri())
+    if (isTauri() && !stagingSyncConfiguration)
       desktopUpdates = isLinuxDesktop()
         ? { ...desktopUpdatePort, checkOnMount: true }
         : macDesktopUpdates(syncAccount.subscribe);
@@ -212,6 +218,7 @@
   {#if phase === 'ready' && repository}<Workspace
       {repository}
       {auth}
+      {billing}
       {sync}
       {windowAdapter}
       desktopUpdateFooter={updateFooter}

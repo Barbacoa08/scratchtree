@@ -1,0 +1,32 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Scratchtree Sync checkout</title>
+    <link rel="stylesheet" href="/payments/payment.css" />
+    <script src="/payments/payment.js" type="module"></script>
+  </head>
+  <body>
+    <main>
+      <h1>Scratchtree Sync checkout</h1>
+      <p>This is a sandbox checkout. Paddle uses test payment details here.</p>
+      <p id="status" role="status">Checking your checkout…</p>
+      <dl hidden id="purchase">
+        <dt>Scratchtree account</dt>
+        <dd id="email"></dd>
+        <dt>Subscription</dt>
+        <dd id="price"></dd>
+      </dl>
+      <button hidden id="checkout" type="button">Continue to Paddle</button>
+      <button hidden id="clear" type="button">Clear this checkout</button>
+      <nav aria-label="Scratchtree information">
+        <a href="/pricing/">Pricing</a>
+        <a href="/terms/">Terms</a>
+        <a href="/privacy/">Privacy</a>
+        <a href="/refunds/">Refunds</a>
+        <a href="/support/">Support</a>
+      </nav>
+    </main>
+  </body>
+</html>
