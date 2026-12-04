@@ -19,6 +19,7 @@ import {
   itemLocation,
 } from './hierarchy';
 import { uuid, validateSnapshot } from './validation';
+import { pruneGroupMemberships } from './groups';
 const touch = (x: Item) =>
   (x.updatedAt = Math.max(Date.now(), x.updatedAt + 1));
 function find(s: WorkspaceSnapshot, id: string): Item {
@@ -375,6 +376,7 @@ export function purgeItem(s: WorkspaceSnapshot, r: PurgeRequest): string[] {
       !(d.key.startsWith('compose:') && expected.has(d.key.slice(8))),
   );
   s.undoDeleteIds = s.undoDeleteIds.filter((id) => !expected.has(id));
+  pruneGroupMemberships(s, expected);
   normalize(old.filter((x) => !expected.has(x.id)));
   return removed;
 }

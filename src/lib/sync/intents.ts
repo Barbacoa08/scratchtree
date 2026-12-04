@@ -1,3 +1,4 @@
+import type { GroupCommand } from '../domain/groups';
 import type { Placement } from './types';
 import type { BackupV8 } from './backup';
 import type { ColorToken, Location, Item } from '../domain/notes';
@@ -16,6 +17,7 @@ import type {
 } from '../platform/workspace';
 /** Captured caller input, never retargeted from newer selection or navigation. */
 export type IntentCommand =
+  | { kind: 'changeGroups'; command: GroupCommand }
   | { kind: 'correctivePurge'; epoch: string; ids: string[] }
   | { kind: 'saveItemSource'; id: string; markdown: string; draft: DraftAck }
   | { kind: 'captureItem'; request: CaptureItem }
@@ -58,6 +60,17 @@ export function historyOperationId(command: IntentCommand): string | undefined {
 /** Commands with the same target own the same metadata, including group completion. */
 export function metadataTarget(command: IntentCommand): string | undefined {
   switch (command.kind) {
+    case 'changeGroups': {
+      const group = command.command;
+      if (group.type === 'setGroupMembership')
+        return canonicalJson([
+          'membership',
+          group.groupId,
+          ...[...group.itemIds].sort(),
+        ]);
+      if (group.type === 'reorderGroups') return 'group-order';
+      return canonicalJson(['group', group.group.id]);
+    }
     case 'setItemColor':
       return canonicalJson(['color', command.id]);
     case 'setItemDone':

@@ -113,6 +113,11 @@ function hosted(notes: SharedItem[] = []) {
           : epoch;
       return Response.json(owned({ id: libraryId, epoch: active }));
     }
+    if (
+      decodeURIComponent(url.pathname) ===
+      '/my/libraries/note-groups:' + epoch
+    )
+      return new Response(null, { status: 404 });
     if (request.method === 'GET') {
       expect(url.searchParams.get('epoch')).toBe(epoch);
       switch (url.pathname) {

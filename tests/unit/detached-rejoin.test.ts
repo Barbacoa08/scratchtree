@@ -288,6 +288,27 @@ describe('first sign-in merge', () => {
     };
   }
 
+  it('keeps existing synced names and both identities on an independent group name collision', () => {
+    const local = transfer('local', [item]),
+      synced = transfer('synced', [{ ...item, id: childId }]);
+    const favorites = { id: 'favorites', name: 'Favorites', itemIds: [] };
+    const a = {
+        id: '00000000-0000-4000-8000-000000000003',
+        name: 'Release',
+        itemIds: [id],
+      },
+      b = {
+        ...a,
+        id: '00000000-0000-4000-8000-000000000004',
+        itemIds: [childId],
+      };
+    local.backup.library.groups = [favorites, a];
+    synced.backup.library.groups = [favorites, b];
+    expect(
+      reconcileTransfer(local, synced, null, account).transfer.backup.library
+        .groups,
+    ).toEqual([favorites, b, { ...a, name: 'Release (2)' }]);
+  });
   it('rejects a cycle assembled from two valid trees without changing either tree', () => {
     const local = transfer('local', [
       { ...item, parentId: childId, updatedAt: 4 },
@@ -348,5 +369,183 @@ describe('first sign-in merge', () => {
       /10 MiB capacity/,
     );
     expect([local, synced]).toEqual(before);
+  });
+});
+
+it('rejoins detached Favorites alongside independent remote memberships and confirms the captured target', async () => {
+  const other = { ...item, id: crypto.randomUUID(), position: 1 };
+  const original = lib(item, other);
+  const favored = (...itemIds: string[]) => [
+    { id: 'favorites', name: 'Favorites', itemIds },
+  ];
+  const intent: PendingIntent = {
+    ...field('setItemDone', 1),
+    command: {
+      kind: 'changeGroups',
+      command: {
+        type: 'setGroupMembership',
+        groupId: 'favorites',
+        itemIds: [id],
+        present: true,
+      },
+    },
+    expected: { items: [], orders: [], purgedIds: [] },
+  };
+  const witness = {
+    id: intent.id,
+    epoch: intent.epoch,
+    digest: intent.digest,
+    recordedAt: intent.recordedAt,
+  };
+  const cloud = { ...original, groups: favored(other.id) };
+  expect(
+    await classifyOutcome(intent, witness, { ...cloud, epoch: intent.epoch }),
+  ).toBe('superseded');
+  const result = planRejoin(
+    original,
+    { ...original, groups: favored(id) },
+    cloud,
+    [intent],
+  );
+  expect(result.library.groups).toEqual(favored(other.id, id));
+  expect(result.admitted).toEqual([intent]);
+  expect(
+    await classifyOutcome(intent, witness, {
+      ...result.library,
+      epoch: intent.epoch,
+    }),
+  ).toBe('matching');
+});
+
+it('removes an initial member of a group created while detached', () => {
+  const group = { id: crypto.randomUUID(), name: 'Weekly', itemIds: [id] },
+    favorites = { id: 'favorites', name: 'Favorites', itemIds: [] };
+  const make = (
+    sequence: number,
+    command: import('../../src/lib/domain/groups').GroupCommand,
+  ): PendingIntent => ({
+    ...field('setItemDone', sequence),
+    command: { kind: 'changeGroups', command },
+    expected: { items: [], purgedIds: [], orders: [] },
+  });
+  const journal = [
+    make(1, { type: 'createGroup', group }),
+    make(2, {
+      type: 'setGroupMembership',
+      groupId: group.id,
+      itemIds: [id],
+      present: false,
+    }),
+  ];
+  const local = { ...base, groups: [favorites, { ...group, itemIds: [] }] };
+  expect(planRejoin(base, local, base, journal).library).toEqual(local);
+});
+
+it('keeps concurrent same-name group aliases attached to the same ID on reorder and confirms their raw names', async () => {
+  const { projectGroups, groupRowId } =
+    await import('../../src/lib/sync/group-metadata');
+  const a = id,
+    b = '00000000-0000-4000-8000-000000000002',
+    epoch = 'same';
+  const raw = {
+    id: groupRowId(epoch),
+    epoch,
+    ['n_' + a]: 'Release',
+    ['n_' + b]: 'Release',
+    ['r_' + a]: 0,
+    ['r_' + b]: 1,
+  };
+  const group = { id: b, name: 'Release', itemIds: [] };
+  const p: PendingIntent = {
+    ...field('setItemDone', 1),
+    command: { kind: 'changeGroups', command: { type: 'createGroup', group } },
+    expected: { items: [], purgedIds: [], orders: [] },
+  };
+  const before = projectGroups(raw, epoch, []),
+    after = projectGroups({ ...raw, ['r_' + a]: 1, ['r_' + b]: 0 }, epoch, []);
+  expect(before.groups!.find((g) => g.id === b)?.name).toBe('Release (2)');
+  expect(after.groups!.find((g) => g.id === b)?.name).toBe('Release (2)');
+  expect(
+    await classifyOutcome(
+      p,
+      { id: p.id, epoch, digest: p.digest, recordedAt: p.recordedAt },
+      {
+        ...base,
+        ...before,
+        epoch,
+        shared: { epoch, notes: [], purges: [], orders: [], groupRow: raw },
+      },
+    ),
+  ).toBe('matching');
+});
+
+it('replays overlapping batches together or retains all group edits when a remote change prevents their reversal', () => {
+  const b = { ...item, id: crypto.randomUUID(), position: 1 },
+    c = { ...item, id: crypto.randomUUID(), position: 2 };
+  const original = lib(item, b, c),
+    group = (...ids: string[]) => ({
+      id: 'favorites',
+      name: 'Favorites',
+      itemIds: ids,
+    });
+  const change = (
+    sequence: number,
+    itemIds: string[],
+    present: boolean,
+  ): PendingIntent => ({
+    ...field('setItemDone', sequence),
+    command: {
+      kind: 'changeGroups',
+      command: {
+        type: 'setGroupMembership',
+        groupId: 'favorites',
+        itemIds,
+        present,
+      },
+    },
+    expected: { items: [], purgedIds: [], orders: [] },
+  });
+  const journal = [
+    change(1, [id, b.id, c.id], true),
+    change(2, [id, b.id], false),
+  ];
+  const local = { ...original, groups: [group(c.id)] },
+    cloud = { ...original, groups: [group(b.id)] };
+  expect(planRejoin(original, local, original, journal)).toMatchObject({
+    library: local,
+    conflicts: [],
+  });
+  expect(planRejoin(original, local, cloud, journal)).toMatchObject({
+    library: cloud,
+    admitted: [],
+    conflicts: journal,
+  });
+});
+it('archives memberships when the local group ID collides with another group', () => {
+  const group = { id: crypto.randomUUID(), name: 'Local', itemIds: [] },
+    favorites = { id: 'favorites', name: 'Favorites', itemIds: [] };
+  const local = { ...base, groups: [favorites, { ...group, itemIds: [id] }] },
+    cloud = { ...base, groups: [favorites, { ...group, name: 'Remote' }] };
+  const change = (
+    sequence: number,
+    command: import('../../src/lib/domain/groups').GroupCommand,
+  ): PendingIntent => ({
+    ...field('setItemDone', sequence),
+    command: { kind: 'changeGroups', command },
+    expected: { items: [], purgedIds: [], orders: [] },
+  });
+  const journal = [
+    change(1, { type: 'createGroup', group }),
+    change(2, {
+      type: 'setGroupMembership',
+      groupId: group.id,
+      itemIds: [id],
+      present: true,
+    }),
+  ];
+  expect(planRejoin(base, local, cloud, journal)).toMatchObject({
+    library: cloud,
+    admitted: [],
+    conflicts: journal,
   });
 });

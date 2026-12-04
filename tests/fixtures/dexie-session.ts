@@ -197,10 +197,14 @@ export async function run(which: string) {
         if (serveConfirmation) {
           const path = new URL(String(url)).pathname.split('/');
           switch (path[2]) {
-            case 'libraries':
-              return Response.json(
-                await remote.libraries.get(decodeURIComponent(path[3])),
+            case 'libraries': {
+              const row = await remote.libraries.get(
+                decodeURIComponent(path[3]),
               );
+              return row
+                ? Response.json(row)
+                : new Response(null, { status: 404 });
+            }
             case 'notes':
               fullReads++;
               return Response.json(await remote.notes.toArray());

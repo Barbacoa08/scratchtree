@@ -32,6 +32,7 @@ for (const scenario of [
   'history-confirmation-unrelated',
   'engine-quiet-status',
   'confirmed-local-successors',
+  'overlapping-group-memberships',
   'confirmed-source-during-capture',
   'successor-admitted-during-confirmation',
   'successor-arrives-after-journal-read',

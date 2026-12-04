@@ -11,7 +11,11 @@ export function backupFixture(
     format: 'scratchtree',
     version: 8,
     exportedAt,
-    library: { items: snapshot.items, purgedIds: [] },
+    library: {
+      items: snapshot.items,
+      purgedIds: [],
+      ...(snapshot.groups ? { groups: snapshot.groups } : {}),
+    },
     device: {
       drafts: snapshot.drafts,
       undoDeleteIds: snapshot.undoDeleteIds,

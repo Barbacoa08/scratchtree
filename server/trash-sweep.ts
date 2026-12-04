@@ -295,9 +295,14 @@ export async function runTrashSweep(
           shared.orders,
           [...shared.purges, ...additions],
           epoch,
+          shared.groupRow,
         );
         encodeCloudBackup({
-          library: { items: next.items, purgedIds: next.purgedIds },
+          library: {
+            items: next.items,
+            purgedIds: next.purgedIds,
+            ...(next.groups && { groups: next.groups }),
+          },
           device: { drafts: [], undoDeleteIds: [], recovery: [] },
         });
       }
