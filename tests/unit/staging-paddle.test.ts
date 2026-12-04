@@ -70,6 +70,11 @@ function fixture(config?: { checkoutUrl?: string }) {
     updated_at: period.starts_at,
   };
   const history = { rows: [transfer] as Record<string, unknown>[] };
+  const customer = {
+    id: customerId,
+    email: 'fixture@example.test',
+    status: 'active',
+  };
   const client = createPaddleBilling({
     key: 'pdl_sdbx_apikey_fixture',
     checkoutUrl: config ? config.checkoutUrl : checkoutUrl,
@@ -89,6 +94,8 @@ function fixture(config?: { checkoutUrl?: string }) {
       }
       if (parsed.pathname === `/subscriptions/${subscriptionId}`)
         return Response.json({ data: sub });
+      if (parsed.pathname === `/customers/${customerId}`)
+        return Response.json({ data: customer });
       if (parsed.pathname === `/adjustments/${id('adj')}`)
         return Response.json({
           data: { id: id('adj'), transaction_id: transactionId },
@@ -109,6 +116,23 @@ function fixture(config?: { checkoutUrl?: string }) {
     period,
     transfer,
     history,
+    customer,
+    confirmFailure: (firstAt: number, renewalStart: number) =>
+      client.confirmRenewalFailure(key, {
+        subscriptionId,
+        customerId,
+        reservationId: reservation,
+        offer,
+        transactionId,
+        periodStart: Date.parse(period.starts_at),
+        periodEnd: Date.parse(period.ends_at),
+        email: 'fixture@example.test',
+        renewalFailure: {
+          transactionId: id('txn', '2'),
+          start: renewalStart,
+          firstAt,
+        },
+      }),
     inspect: (includeHistory = false) =>
       client.inspectSubscription(key, {
         subscriptionId,
@@ -518,6 +542,48 @@ it('confirms a recurring rollover only when the canonical resources agree on the
   f.transfer.billing_period = null;
   Object.assign(f.transfer, { billed_at: f.period.starts_at });
   expect(await f.settle()).toBeNull();
+});
+
+it('confirms the unpaid renewal only for an exactly bound customer and unambiguous live payment history', async () => {
+  const f = fixture();
+  const renewalDates = {
+    starts_at: f.period.ends_at,
+    ends_at: '2027-02-03T23:59:00.000Z',
+  };
+  const failedAt = '2027-01-04T00:00:00.000Z';
+  const renewal = {
+    ...f.transfer,
+    id: id('txn', '2'),
+    status: 'past_due',
+    origin: 'subscription_recurring',
+    billing_period: renewalDates,
+    payments: [{ status: 'error', created_at: failedAt }],
+  };
+  f.sub.status = 'past_due';
+  f.sub.updated_at = failedAt;
+  f.sub.current_billing_period = renewalDates;
+  f.history.rows = [renewal, f.transfer];
+  const confirm = () =>
+    f.confirmFailure(Date.parse(failedAt), Date.parse(renewalDates.starts_at));
+  expect(await confirm()).toBe(true);
+  f.customer.email = 'other@example.test';
+  expect(await confirm()).toBe(false);
+  f.customer.email = 'fixture@example.test';
+  renewal.payments.push({
+    status: 'pending_no_action_required',
+    created_at: failedAt,
+  });
+  expect(await confirm()).toBe(false);
+  renewal.payments.pop();
+  f.history.rows = [
+    { ...renewal, id: id('txn', '3'), status: 'completed' },
+    renewal,
+    f.transfer,
+  ];
+  expect(await confirm()).toBe(false);
+  f.history.rows = [renewal, f.transfer];
+  f.sub.status = 'active';
+  expect(await confirm()).toBe(false);
 });
 
 it('verifies canceled-subscription history from the exact paid transaction and holds unsupported charges', async () => {

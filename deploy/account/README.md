@@ -49,9 +49,31 @@ For synthetic rehearsal, verify two distinct identities, one trial across two de
 
 Run `pnpm test:unit tests/unit/staging-billing.test.ts tests/unit/staging-paddle.test.ts tests/unit/staging-payment.test.ts` from the repository root. These use synthetic fixtures and test provider boundaries through injected HTTP responses.
 
-The service records verified expiry and a recovery deadline, and holds renewal cases lacking decisive provider evidence. The hourly trigger dispatches a protected worker that replays missed Paddle events through the same canonical processor. The worker records its cursor before advancing and resumes an interrupted window. Monitor both functions, including the background completion log and the `jobs/billing-event-stream-v1` checkpoint. Seat admission, reminder delivery, and cloud erasure remain separate operational work. Ambiguous checkout remains reserved until the provider returns its exact transaction. Resolve stranded reservations with provider evidence before reopening them. Expired handoff records need scheduled cleanup before any pilot. Do not point the service at a production database or use live Paddle credentials.
+The service records verified expiry and a recovery deadline, and holds renewal cases lacking decisive provider evidence. The hourly trigger dispatches a protected worker that replays missed Paddle events through the same canonical processor. The worker records its cursor before advancing and resumes an interrupted window. Monitor both functions, including the background completion log and the `jobs/billing-event-stream-v1` checkpoint. Seat admission, customer reminder delivery, and cloud erasure remain separate operational work. Ambiguous checkout remains reserved until the provider returns its exact transaction. Resolve stranded reservations with provider evidence before reopening them. Expired handoff records need scheduled cleanup before any pilot. Do not point the service at a production database or use live Paddle credentials.
 
 For an accelerated Sandbox renewal, select the existing paid synthetic subscription, move its next billing date, and choose `do_not_bill` to waive proration. Verify the exact new recurring transaction, settled amount, paid period, and matching stored grant. A prorated charge requires separate settlement evidence.
+
+## Staging renewal reminders
+
+Scheduled email is off by default. For an authorized test, set these values in the staging site’s protected Functions environment.
+
+| Environment variable                | Value                                                                                                                                                           |
+| ----------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `SCRATCHTREE_REMINDER_TEST_SUBJECT` | One exact synthetic Dexie subject, also listed in `SCRATCHTREE_STAGING_SUBJECTS`. Sign in and open **Sync account** to bind the verified account address.       |
+| `SCRATCHTREE_REMINDER_TEST_KIND`    | `renewal-failed` for the first failure, or `renewal-final` for a final warning within the last 24 hours of grace. Select only the notice approved for the test. |
+| `SCRATCHTREE_REMINDER_RESEND_KEY`   | Sending-only Resend key restricted to the verified `mail.scratchtree.barbajoe.tech` domain.                                                                     |
+
+The worker confirms an active grace deadline, the exact Sandbox customer and account address, and that the matching renewal is still unpaid. The staging adapter labels the message and sends only to `support@barbajoe.tech` from `Scratchtree <notifications@mail.scratchtree.barbajoe.tech>`, with the support mailbox as Reply-To. The conditional `jobs/billing-reminder-staging-v1` receipt allows one accepted email across the staging site, including across changes to the selected subject or reminder kind. The receipt stores the provider message ID. Check the corresponding delivery event in Resend to confirm receipt by the destination mail server.
+
+A missing or ambiguous response keeps the dispatch record. While the same reminder is still due and verified, the worker can retry the identical request within 23 hours of its first attempt. The worker reports `reminders unresolved` while that receipt is pending, including after the account renews, the notice window closes, or the reminder-kind setting is removed.
+
+To reconcile a pending receipt, remove the reminder-kind setting from the deployed worker and wait for the captured lease to end. Strong-read `jobs/billing-reminder-staging-v1` and capture its ETag. Use `startedAt` and `attemptedAt` to find matching requests in Resend’s Logs. Match the `scratchtree_dispatch` tag to the receipt’s `correlation`. If acceptance was returned but storage failed, the worker’s `acceptance-receipt-unconfirmed` diagnostic includes the exact Resend message ID. The receipt’s `lastFailure` stores a fixed reason and, when available, the HTTP status. [Resend request logs](https://resend.com/changelog/logs-api), [sent email details and tags](https://resend.com/docs/api-reference/emails/retrieve-email)
+
+- If Resend confirms acceptance, conditionally add the verified `acceptedId` to the same receipt with the captured ETag. Check the destination mail-server delivery event separately.
+- If Resend positively confirms every matching attempt was rejected before creating a message, conditionally set `resolved` to `rejected` with the captured ETag. This closes the alert and retains the one-send guard. A further test needs its own approval.
+- If evidence is incomplete, leave the receipt untouched and the sender disabled. An empty search, an expired idempotency window, or a rejection of one retry does not settle an earlier ambiguous attempt. If the ETag comparison fails, re-read and reconcile the current receipt.
+
+Pre-deletion reminders await an approved lead time and a verified cloud erasure workflow.
 
 ## 180-day review and erasure gate
 

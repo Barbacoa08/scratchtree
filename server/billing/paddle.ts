@@ -63,6 +63,7 @@ const paddleCodes = new Set([
 type Stage =
   | 'price-check'
   | 'customer-lookup'
+  | 'customer-read'
   | 'customer-create'
   | 'transaction-create'
   | 'transaction-void'
@@ -101,7 +102,9 @@ function stageOf(url: URL, write: boolean): Stage {
       return 'price-check';
     case 'customers':
       return id
-        ? 'portal-session'
+        ? write
+          ? 'portal-session'
+          : 'customer-read'
         : write
           ? 'customer-create'
           : 'customer-lookup';
@@ -562,6 +565,12 @@ export function createPaddleBilling(options: PaddleOptions) {
       subscriptionId,
       offer,
       observed,
+      pastDuePeriod:
+        sub.status === 'past_due' &&
+        record(sub.billing_cycle)?.interval === offer.interval &&
+        record(sub.billing_cycle)?.frequency === 1
+          ? period(sub.current_billing_period)
+          : undefined,
     };
   }
   async function settleSubscription(
@@ -741,6 +750,7 @@ export function createPaddleBilling(options: PaddleOptions) {
       periodStart: number;
       periodEnd: number;
     },
+    openFailureId?: string,
   ) {
     const query = new URLSearchParams({
       subscription_id: snapshot.subscriptionId,
@@ -798,6 +808,20 @@ export function createPaddleBilling(options: PaddleOptions) {
             ? { periodStart: anchor.periodStart, periodEnd: anchor.periodEnd }
             : period(row.billing_period);
         if (!dates) return;
+        if (
+          id === openFailureId &&
+          (row.status !== 'past_due' ||
+            !Array.isArray(row.payments) ||
+            row.payments.some(
+              (payment) =>
+                !['error', 'canceled', 'dropped'].includes(
+                  String(record(payment)?.status),
+                ) || !Number.isFinite(timestamp(record(payment)?.created_at)),
+            ) ||
+            (row.adjustments != null &&
+              (!Array.isArray(row.adjustments) || row.adjustments.length)))
+        )
+          return;
         const transaction = terminalTransaction(row, dates, id, snapshot.offer);
         if (transaction === null) return;
         if (transaction) transactions.push(transaction);
@@ -974,6 +998,51 @@ export function createPaddleBilling(options: PaddleOptions) {
       return history
         ? { ...snapshot.observed, terminalHistory: history }
         : snapshot.observed;
+    },
+    async confirmRenewalFailure(
+      key: string,
+      purchase: Parameters<NonNullable<Billing['confirmRenewalFailure']>>[1],
+    ) {
+      if (!providerId(purchase.customerId, 'ctm')) return false;
+      const customer = await one(`/customers/${purchase.customerId}`);
+      if (
+        customer.id !== purchase.customerId ||
+        customer.status !== 'active' ||
+        customer.email !== purchase.email
+      )
+        return false;
+      const snapshot = await readSubscription(
+        purchase.subscriptionId,
+        async (candidate, reservation) =>
+          candidate === key && reservation === purchase.reservationId
+            ? purchase.offer
+            : undefined,
+      );
+      if (
+        snapshot?.customerId !== purchase.customerId ||
+        !snapshot.observed.collectible ||
+        snapshot.observed.observedAt < (purchase.subscriptionObservedAt ?? 0) ||
+        snapshot.pastDuePeriod?.periodStart !== purchase.renewalFailure.start
+      )
+        return false;
+      const history = await terminalHistory(
+        snapshot,
+        purchase,
+        purchase.renewalFailure.transactionId,
+      );
+      const [anchor, failure] = history ?? [];
+      return (
+        (history?.length === 2 &&
+          anchor.kind === 'paid' &&
+          anchor.revokedAt === undefined &&
+          anchor.periodStart === purchase.periodStart &&
+          anchor.periodEnd === purchase.periodEnd &&
+          failure.kind === 'failure' &&
+          failure.transactionId === purchase.renewalFailure.transactionId &&
+          failure.periodStart === purchase.renewalFailure.start &&
+          failure.periodEnd === snapshot.pastDuePeriod.periodEnd &&
+          failure.firstAt === purchase.renewalFailure.firstAt) === true
+      );
     },
     settlement,
     async manage(customerId: string, subscriptionId: string) {

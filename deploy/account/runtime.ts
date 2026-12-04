@@ -8,6 +8,12 @@ import {
 } from '../../server/billing/paddle';
 import { createPaymentHandoff } from '../../server/billing/payment';
 import {
+  createStagingReminders,
+  isResendKey,
+  stagingReminderStatus,
+} from '../../server/billing/reminders';
+import {
+  accountKey,
   createAccountService,
   offers,
   providerId,
@@ -111,6 +117,24 @@ export function createStagingRuntime(env = process.env) {
     billing && checkoutReady && checkoutUrl && clientToken
       ? createPaymentHandoff({ store, checkoutUrl, clientToken })
       : undefined;
+  const reminderSubject = env.SCRATCHTREE_REMINDER_TEST_SUBJECT;
+  const reminderKind = env.SCRATCHTREE_REMINDER_TEST_KIND;
+  const resendKey = env.SCRATCHTREE_REMINDER_RESEND_KEY;
+  const reminders =
+    billing &&
+    reminderSubject &&
+    stagingSubjects.has(reminderSubject) &&
+    isResendKey(resendKey) &&
+    (reminderKind === 'renewal-failed' || reminderKind === 'renewal-final')
+      ? createStagingReminders({
+          store,
+          accountKey: accountKey(database.origin, reminderSubject),
+          kind: reminderKind,
+          resendKey,
+          diagnostic: (entry) =>
+            console.warn('Scratchtree staging renewal reminder', entry),
+        })
+      : undefined;
   const handle = createAccountService({
     store,
     origins,
@@ -122,6 +146,7 @@ export function createStagingRuntime(env = process.env) {
     lifetimeSubject: env.SCRATCHTREE_LIFETIME_SUBJECT ?? '',
     ...createDexieVerification({ databaseUrl: database.origin }),
     billing,
+    reminders,
     checkoutDiagnostic: (entry) =>
       console.warn('Scratchtree Sandbox billing', entry),
     paymentHandoff: payment?.issue,
@@ -146,9 +171,12 @@ export function createStagingRuntime(env = process.env) {
               refresh: handle.refreshDueAccount,
             }),
           ]);
+          const reminderStatus = await stagingReminderStatus(store);
           if (events.status === 'rejected' || accounts.status === 'rejected')
-            throw Error('Staging billing reconciliation could not finish.');
-          return `events ${events.value}, accounts ${accounts.value}`;
+            throw Error(
+              `Staging billing reconciliation could not finish. Reminders ${reminderStatus}.`,
+            );
+          return `events ${events.value}, accounts ${accounts.value}, reminders ${reminderStatus}`;
         }
       : undefined,
   };

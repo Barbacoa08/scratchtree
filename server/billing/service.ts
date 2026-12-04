@@ -4,6 +4,7 @@ import {
   randomUUID,
   timingSafeEqual,
 } from 'node:crypto';
+import type { ReminderKind, RenewalReminders } from './reminders';
 
 const day = 86_400_000;
 const setupDuration = 60 * 60_000;
@@ -88,6 +89,7 @@ interface Account {
   setupRetryUntil?: number;
   trial?: { startedAt: number; libraryId: string; epoch: string };
   lifetime?: boolean;
+  reminderEmail?: string;
   reservation?: Reservation;
   purchase?: PaidPeriod;
 }
@@ -119,6 +121,14 @@ type SubscriptionBinding = Pick<
   PaidPeriod,
   'subscriptionId' | 'customerId' | 'reservationId' | 'offer'
 >;
+type RenewalFailureBinding = SubscriptionBinding &
+  Pick<
+    PaidPeriod,
+    'transactionId' | 'periodStart' | 'periodEnd' | 'subscriptionObservedAt'
+  > & {
+    email: string;
+    renewalFailure: NonNullable<PaidPeriod['renewalFailure']>;
+  };
 export interface SubscriptionObservation {
   collectible: boolean;
   terminal: boolean;
@@ -139,6 +149,10 @@ export interface Billing {
     purchase: SubscriptionBinding &
       Partial<Pick<PaidPeriod, 'transactionId' | 'periodStart' | 'periodEnd'>>,
   ): Promise<SubscriptionObservation | null>;
+  confirmRenewalFailure?(
+    key: string,
+    purchase: RenewalFailureBinding,
+  ): Promise<boolean>;
   create(key: string, reservation: Reservation): Promise<Checkout>;
   recover(key: string, reservation: Reservation): Promise<Checkout | null>;
   voidCheckout?(
@@ -169,6 +183,7 @@ interface AccountOptions {
     epoch: string,
   ): Promise<boolean>;
   billing?: Billing;
+  reminders?: RenewalReminders;
   checkoutDiagnostic?: (entry: {
     stage: 'checkout-configuration' | 'payment-handoff';
     reason: 'selling-disabled' | 'offer-unavailable' | 'handoff-failed';
@@ -275,6 +290,14 @@ const checkoutEligible = (account: Account, state: string) =>
   state === 'expired' &&
   (!account.purchase || ended(account.purchase)) &&
   !!(account.trial || account.purchase);
+
+export function reminderDue(
+  deadline: number,
+  now: number,
+): ReminderKind | null {
+  if (!Number.isFinite(deadline) || now >= deadline) return null;
+  return deadline - now <= day ? 'renewal-final' : 'renewal-failed';
+}
 
 function accessStatus(
   account: Account,
@@ -826,6 +849,70 @@ export function createAccountService(options: AccountOptions) {
     return state === 'expired' || state === 'checking-renewal';
   }
 
+  function activeRenewalReminder(account: Account) {
+    const purchase = account.purchase;
+    const failure = purchase?.renewalFailure;
+    const email = account.reminderEmail;
+    const currentTime = now();
+    const { state, deadline } = access(account, currentTime);
+    if (
+      !purchase?.collectible ||
+      purchase.subscriptionTerminal ||
+      !failure ||
+      failure.firstAt > currentTime ||
+      !email ||
+      state !== 'grace' ||
+      deadline === null
+    )
+      return;
+    const kind = reminderDue(deadline, currentTime);
+    if (!kind) return;
+    return { purchase, email, failure, deadline, kind };
+  }
+
+  async function refreshReminder(key: string, account: Account) {
+    const reminders = options.reminders;
+    if (
+      reminders?.accountKey !== key ||
+      key === accountKey(options.databaseUrl, options.lifetimeSubject)
+    )
+      return 'skipped';
+    const current = activeRenewalReminder(account);
+    if (!current || current.kind !== reminders.kind) return 'skipped';
+    const { purchase, failure, email, deadline, kind } = current;
+    const outcome = await reminders.deliver(
+      {
+        accountKey: key,
+        kind,
+        deadline,
+        email,
+        subscriptionId: purchase.subscriptionId,
+        renewalStart: failure.start,
+      },
+      async () =>
+        (await options.billing?.confirmRenewalFailure?.(key, {
+          ...purchase,
+          email,
+          renewalFailure: failure,
+        })) === true,
+      async () => {
+        const latest = (await load(key))?.account;
+        const rechecked = latest && activeRenewalReminder(latest);
+        return (
+          !!rechecked &&
+          rechecked.email === email &&
+          rechecked.deadline === deadline &&
+          rechecked.kind === kind &&
+          sameBinding(rechecked.purchase, purchase) &&
+          matchesCoverage(rechecked.purchase, purchase) &&
+          rechecked.purchase.subscriptionObservedAt ===
+            purchase.subscriptionObservedAt
+        );
+      },
+    );
+    return outcome === 'unresolved' ? 'unresolved' : 'skipped';
+  }
+
   async function refreshDueAccount(key: string) {
     if (!isAccountKey(key)) return 'skipped';
     const account = (await load(key))?.account;
@@ -833,6 +920,8 @@ export function createAccountService(options: AccountOptions) {
     if (!purchase) return 'skipped';
     if (ended(purchase)) return 'terminal';
     if (account.lifetime) return 'skipped';
+    if (access(account, now()).state === 'grace')
+      return refreshReminder(key, account);
     if (
       access(account, now()).state !== 'paid' &&
       !needsSubscriptionRefresh(account, now())
@@ -1115,17 +1204,29 @@ export function createAccountService(options: AccountOptions) {
         );
       if (route === 'status') {
         const lifetime = identity.subject === options.lifetimeSubject;
+        const reminderEmail =
+          !lifetime && options.reminders?.accountKey === key
+            ? identity.email
+            : undefined;
         const result = await update(key, (account) => {
-          if (account)
-            return lifetime && !account.lifetime
-              ? { ...account, lifetime: true }
-              : null;
+          if (account) {
+            if (lifetime && !account.lifetime)
+              return { ...account, lifetime: true, reminderEmail: undefined };
+            if (reminderEmail && reminderEmail !== account.reminderEmail)
+              return { ...account, reminderEmail };
+            return null;
+          }
           if (!lifetime && !options.signupAllowed(identity.subject))
             throw new RequestError(
               403,
               'This account is not enrolled for Scratchtree sync.',
             );
-          return { setupUntil: now() + setupDuration, lifetime, version: 0 };
+          return {
+            setupUntil: now() + setupDuration,
+            lifetime,
+            reminderEmail,
+            version: 0,
+          };
         });
         const account = result.account!;
         const purchase = account.purchase;

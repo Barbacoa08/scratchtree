@@ -7,6 +7,7 @@ import {
   type Billing,
 } from '../../server/billing/service';
 import { createDexieVerification } from '../../server/billing/dexie';
+import type { RenewalReminders } from '../../server/billing/reminders';
 
 const day = 86_400_000;
 const start = Date.parse('2026-12-02T23:59:00Z');
@@ -61,6 +62,16 @@ async function fixture({
   providerFails = false,
   initialTime = start,
   lostWithoutMatch = false,
+  reminders,
+  confirmRenewalFailure,
+}: {
+  allowed?: boolean;
+  lifetime?: string;
+  providerFails?: boolean;
+  initialTime?: number;
+  lostWithoutMatch?: boolean;
+  reminders?: RenewalReminders;
+  confirmRenewalFailure?: Billing['confirmRenewalFailure'];
 } = {}) {
   let time = initialTime;
   const backing = store();
@@ -83,6 +94,7 @@ async function fixture({
     enabled: true,
     signupAllowed: (candidate) => allowed && candidate === subject,
     lifetimeSubject: lifetime,
+    reminders,
     now: () => time,
     authenticate: async () => ({ subject, email: subject, libraryId }),
     verifyReady: async (_token, identity, library, epoch) =>
@@ -118,6 +130,7 @@ async function fixture({
       },
       manage: async () => 'https://sandbox-customer-portal.paddle.com/example',
       settlement: async () => canonical,
+      confirmRenewalFailure,
       inspectSubscription: async (_key, purchase) => {
         const captured = providerSubscription;
         inspectStarted?.();
@@ -387,6 +400,71 @@ it('settles only after a signed callback and keeps the first failed-renewal grac
     canSync: false,
     retainUntil: null,
   });
+});
+
+it('sends a reminder only from the scheduled check of the same verified unpaid coverage', async () => {
+  const key = accountKey(databaseUrl, subject);
+  const candidates: object[] = [];
+  let confirmation = false;
+  let renewBeforeDispatch: (() => Promise<void>) | undefined;
+  const f = await fixture({
+    initialTime: start - 29 * day,
+    reminders: {
+      accountKey: key,
+      kind: 'renewal-failed',
+      async deliver(candidate, verify, stillCurrent) {
+        if (!(await verify())) return 'unresolved';
+        await renewBeforeDispatch?.();
+        if (!(await stillCurrent())) return 'skipped';
+        candidates.push(candidate);
+        return 'accepted';
+      },
+    },
+    async confirmRenewalFailure(checkedKey, purchase) {
+      expect(checkedKey).toBe(key);
+      expect(purchase).toMatchObject({
+        email: subject,
+        customerId,
+        subscriptionId,
+        renewalFailure: {
+          transactionId: id('txn', '2'),
+          start: start + 32 * day,
+          firstAt: start + 32 * day,
+        },
+      });
+      return confirmation;
+    },
+  });
+  await f.request('status');
+  f.ready();
+  await f.request('ready', f.readyRequest);
+  f.shift(30 * day);
+  await status(await f.request('checkout', { offer: 'standard-monthly' }));
+  await f.settle('paid');
+  f.shift(31 * day);
+  await f.settle('failure', '3', start + 32 * day, start + 63 * day);
+  expect(candidates).toEqual([]);
+  expect(await f.handle.refreshDueAccount(key)).toBe('unresolved');
+  expect(candidates).toEqual([]);
+  confirmation = true;
+  await f.handle.refreshDueAccount(key);
+  expect(candidates).toEqual([
+    {
+      accountKey: key,
+      deadline: Date.parse('2027-01-10T23:59:00.000Z'),
+      email: subject,
+      kind: 'renewal-failed',
+      renewalStart: start + 32 * day,
+      subscriptionId,
+    },
+  ]);
+  renewBeforeDispatch = async () => {
+    await f.settle('paid', '4', start + 32 * day, start + 63 * day, {
+      transactionId: id('txn', '2'),
+    });
+  };
+  await f.handle.refreshDueAccount(key);
+  expect(candidates).toHaveLength(1);
 });
 
 it('requires provider-validated identity with exact issuer, database, scopes, and expiry', async () => {
