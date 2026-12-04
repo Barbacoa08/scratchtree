@@ -52,12 +52,13 @@ test('blank queries use the current tree without scanning global search', async 
   const cards = page
     .getByRole('region', { name: 'Note stream' })
     .locator('[data-entry-id]');
-  const count = page.locator('.stream-header');
+  const header = page.locator('.stream-header');
+  const details = page.getByRole('complementary', { name: 'Note details' });
   const queries = () =>
     page.evaluate(() => (window as any).__streamSearchQueries ?? []);
   const expectEntries = async (entries: string[], searching = false) => {
     await expect(cards).toHaveCount(entries.length);
-    await expect(count).toContainText(
+    await expect(searching ? header : details).toContainText(
       searching
         ? `${entries.length} results found · ${entries.length} shown`
         : `${entries.length} ${entries.length === 1 ? 'note' : 'notes'}`,

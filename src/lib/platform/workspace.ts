@@ -99,6 +99,9 @@ export interface RemoteRefresh {
   originEpoch: string;
 }
 export interface Repository {
+  changeGroups(
+    command: import('../domain/groups').GroupCommand,
+  ): Promise<WorkspaceSnapshot>;
   /** Logical library generation, preserved when only transport changes. */
   readonly viewEpoch?: string | null;
   refreshFromRemote?(buffers: RemoteBuffer[]): Promise<RemoteRefresh>;

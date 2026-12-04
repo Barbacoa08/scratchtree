@@ -3,6 +3,7 @@
     name,
   }: {
     name:
+      | 'list'
       | 'back'
       | 'panel'
       | 'home'
@@ -26,7 +27,8 @@
 </script>
 
 <svg class="icon" viewBox="0 0 16 16" aria-hidden="true">
-  {#if name === 'warning'}<path d="M8 2 15 14H1L8 2ZM8 6v4M8 12v.1" />
+  {#if name === 'list'}<path d="M6 4h8M6 8h8M6 12h8M2 4h.2M2 8h.2M2 12h.2" />
+  {:else if name === 'warning'}<path d="M8 2 15 14H1L8 2ZM8 6v4M8 12v.1" />
   {:else if name === 'check'}<path d="m3 8 3 3 7-7" />
   {:else if name === 'account'}<circle cx="8" cy="5" r="2.5" /><path
       d="M3 14c0-3 2-4.5 5-4.5s5 1.5 5 4.5"

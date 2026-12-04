@@ -242,5 +242,10 @@ test('Command-N and Space both focus capture without losing its draft', async ({
   ).toBeVisible();
   await page.getByRole('button', { name: 'Root', exact: true }).click();
   await expect(capture).toHaveText('unfinished **draft');
-  await expect(editor.locator('.stream-header')).toContainText('0 notes');
+  await expect(editor.locator('.stream-header')).not.toContainText('0 notes');
+  await expect(
+    page
+      .getByRole('complementary', { name: 'Note details' })
+      .getByText('0 notes', { exact: true }),
+  ).toBeVisible();
 });
