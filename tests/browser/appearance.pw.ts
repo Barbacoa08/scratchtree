@@ -103,10 +103,10 @@ test('switching appearance preserves composer source and its Undo history', asyn
   await openEditor(page);
   const editor = page.getByRole('textbox', { name: 'New note Markdown' });
   await editor.fill('Unfinished Markdown');
-  await editor.press('Meta+a');
+  await editor.press('ControlOrMeta+a');
   // Formatting is an isolated Undo event, unlike adjacent typing, which
   // CodeMirror can legitimately combine into a single history entry.
-  await editor.press('Meta+b');
+  await editor.press('ControlOrMeta+b');
   const original = await editor.elementHandle();
   const appearance = page.getByRole('group', {
     name: 'Appearance',
@@ -123,7 +123,7 @@ test('switching appearance preserves composer source and its Undo history', asyn
     ).toBe(true);
   }
   await editor.focus();
-  await page.keyboard.press('Meta+z');
+  await page.keyboard.press('ControlOrMeta+z');
   await expect(editor).toHaveText('Unfinished Markdown');
 });
 

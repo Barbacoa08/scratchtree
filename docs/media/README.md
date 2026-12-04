@@ -12,6 +12,10 @@ The workspace captures show the Scratchtree 0.2.6 browser fixture with an isolat
 - [Move search with one result](move-search-one.png), [three results](move-search-three.png), and [many results](move-search-fifty.png) show the destination list. [No matching destinations](move-search-zero.png) shows the empty state.
 - [Move confirmation](move-confirmation.png) shows the destination toast with Details closed. The [move](workspace-history-moved.png) and [Undo](workspace-history-undone.png) captures show note placement before and after reversing a move. These are feature captures, and sidebar controls can differ from the current editor.
 
+## Favorites and groups
+
+The [workspace view](favorites-groups-workspace.png) shows the Favorites and groups rail alongside Details. The [note context menu](favorites-groups-menu.png) shows the actions available on a selected note. Both screenshots use synthetic notes in the browser fixture.
+
 ## Desktop update previews
 
 The [release guide](../RELEASING.md#desktop-update-candidates) illustrates the footer prompt, Mac confirmation, and Arch package-manager handoff. These Chromium browser captures show the development-only update fixture with synthetic notes and an example 0.2.9 offer. They were captured from `1a44101f85cd48f4f53480a1ca9109b47bc22b8a`. The Mac views use dark appearance at 1220 × 770, and the Arch dialog uses light appearance at 740 × 630. Packaged installation and production update availability have separate verification.

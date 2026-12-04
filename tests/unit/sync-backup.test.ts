@@ -105,6 +105,55 @@ describe('format-neutral snapshot policy', () => {
 });
 
 describe('strict current-only portable cloud backup', () => {
+  const groups = [
+    { id: 'favorites', name: 'Favorites', itemIds: [nested] },
+    { id: recoveryId, name: 'Release week', itemIds: [live, nested] },
+    { id: gone, name: 'Reading list', itemIds: [] },
+  ];
+  it('round trips ordered groups and exact memberships, including retained Trash, through V8', () => {
+    const value = input();
+    value.library.groups = groups;
+    expect(validateCloudBackup(encodeCloudBackup(value, exportedAt))).toEqual({
+      ...envelope(),
+      library: value.library,
+    });
+    expect(validateSnapshot({ ...snapshot(), groups })).toEqual({
+      ...snapshot(),
+      groups,
+    });
+  });
+  it.each([
+    ['missing Favorites', [groups[1]]],
+    ['empty group data', []],
+    ['non-array groups', null],
+    ['Favorites out of order', [groups[1], groups[0]]],
+    ['renamed Favorites', [{ ...groups[0], name: 'New name' }]],
+    [
+      'duplicate group ID',
+      [groups[0], groups[1], { ...groups[1], id: recoveryId.toLowerCase() }],
+    ],
+    [
+      'duplicate membership',
+      [groups[0], { ...groups[1], itemIds: [nested, nested] }],
+    ],
+    [
+      'different member case',
+      [groups[0], { ...groups[1], itemIds: [nested.toLowerCase()] }],
+    ],
+    ['dangling membership', [groups[0], { ...groups[1], itemIds: [gone] }]],
+    ['unknown group field', [groups[0], { ...groups[1], collapsed: true }]],
+    ['blank group name', [groups[0], { ...groups[1], name: '   ' }]],
+    [
+      'case-equivalent group name',
+      [groups[0], { ...groups[1], name: 'fAVORITEs' }],
+    ],
+  ])('rejects %s in group data', (_change, invalidGroups) => {
+    const value = envelope();
+    rejected({
+      ...value,
+      library: { ...value.library, groups: invalidGroups },
+    });
+  });
   it('encodes only the V8 envelope and preserves exact Markdown, local Undo, drafts, and the sole purged source', () => {
     const value = input(),
       before = structuredClone(value);
@@ -350,6 +399,20 @@ describe('strict current-only portable cloud backup', () => {
     expect(validateIndexedBackup(baseline, MAX_ENVELOPE, baseline, [])).toBe(
       MAX_ENVELOPE,
     );
+    expect(() =>
+      validateIndexedBackup(
+        baseline,
+        MAX_ENVELOPE,
+        {
+          ...baseline,
+          library: {
+            ...baseline.library,
+            groups: [{ id: 'favorites', name: 'Favorites', itemIds: [] }],
+          },
+        },
+        [],
+      ),
+    ).toThrow('10 MiB');
     const before = b.library.items[0];
     const after = { ...before, position: 10 };
     const larger = {

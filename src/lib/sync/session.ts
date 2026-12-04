@@ -1,4 +1,5 @@
 import { liveQuery } from 'dexie';
+import { hasGroupData } from './group-metadata';
 import type { BackupFiles } from '../platform/backup-files';
 import type { DesktopUpdateAccess } from '../platform/desktop-update-policy';
 import type { RemoteBuffer, Repository } from '../platform/workspace';
@@ -269,6 +270,7 @@ export class PersistentSession {
       applyHistory: (...a) => call('applyHistory', ...a),
       setItemDone: (...a) => call('setItemDone', ...a),
       setItemsDone: (...a) => call('setItemsDone', ...a),
+      changeGroups: (...a) => call('changeGroups', ...a),
       setItemColor: (...a) => call('setItemColor', ...a),
       reorderItem: (...a) => call('reorderItem', ...a),
       exportBackup: () => call('exportBackup'),
@@ -985,8 +987,10 @@ export class PersistentSession {
           remote &&
           (local.backup.library.items.length ||
             local.backup.device.drafts.length ||
+            hasGroupData(local.backup.library) ||
             local.backup.library.purgedIds.length) &&
           (remote.backup.library.items.length ||
+            hasGroupData(remote.backup.library) ||
             remote.backup.library.purgedIds.length)
         ) {
           const signature = await digest([

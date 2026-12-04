@@ -4,6 +4,7 @@ import {
   type AppError,
   type Draft,
   type Item,
+  type NoteGroup,
   type WorkspaceSnapshot,
 } from '../domain/notes';
 import { uuid, validateSnapshotStructure } from '../domain/validation';
@@ -25,7 +26,7 @@ export interface BackupV8 {
   format: 'scratchtree';
   version: 8;
   exportedAt: string;
-  library: { items: Item[]; purgedIds: string[] };
+  library: { items: Item[]; purgedIds: string[]; groups?: NoteGroup[] };
   device: {
     drafts: Draft[];
     undoDeleteIds: string[];
@@ -129,7 +130,11 @@ function validateBackupValue(value: unknown): BackupV8 | AppError {
     device = value.device;
   if (
     !record(library) ||
-    !fields(library, ['items', 'purgedIds']) ||
+    !fields(library, [
+      'items',
+      'purgedIds',
+      ...(Object.hasOwn(library, 'groups') ? ['groups'] : []),
+    ]) ||
     !record(device) ||
     !fields(device, ['drafts', 'undoDeleteIds', 'recovery']) ||
     !Array.isArray(library.purgedIds) ||
@@ -140,6 +145,7 @@ function validateBackupValue(value: unknown): BackupV8 | AppError {
     items: library.items,
     drafts: device.drafts,
     undoDeleteIds: device.undoDeleteIds,
+    ...(Object.hasOwn(library, 'groups') ? { groups: library.groups } : {}),
   });
   if ('code' in snapshot) return snapshot;
   const itemIds = new Set(snapshot.items.map((x) => x.id.toLowerCase()));

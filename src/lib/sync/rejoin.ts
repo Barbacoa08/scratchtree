@@ -1,3 +1,16 @@
+import {
+  applyGroupCommand,
+  pruneGroupMemberships,
+  workspaceGroups,
+  type GroupCommand,
+} from '../domain/groups';
+import { groupNameKey, type WorkspaceSnapshot } from '../domain/notes';
+import {
+  hasGroupData,
+  groupOutcomeMatches,
+  groupTarget,
+  disambiguateGroups,
+} from './group-metadata';
 import type { Item } from '../domain/notes';
 import {
   composeOwner,
@@ -20,6 +33,12 @@ type Library = BackupV8['library'];
 const snapshot = (items: Item[]) => ({ items, drafts: [], undoDeleteIds: [] });
 const equal = (a: unknown, b: unknown) => canonicalJson(a) === canonicalJson(b);
 const structure = (lib: Library) => structuralItems(snapshot(lib.items));
+function applyLibraryGroup(library: Library, command: GroupCommand): boolean {
+  const view: WorkspaceSnapshot = { ...library, drafts: [], undoDeleteIds: [] };
+  const changed = applyGroupCommand(view, command);
+  if (changed) library.groups = view.groups;
+  return changed;
+}
 function capturedAfter(before: Library, p: PendingIntent): Library {
   const result = structuredClone(before),
     map = new Map(result.items.map((i) => [i.id, i]));
@@ -49,6 +68,9 @@ function capturedAfter(before: Library, p: PendingIntent): Library {
   result.purgedIds = [
     ...new Set([...result.purgedIds, ...p.expected.purgedIds]),
   ].sort();
+  pruneGroupMemberships(result, new Set(p.expected.purgedIds));
+  if (p.command.kind === 'changeGroups')
+    applyLibraryGroup(result, p.command.command);
   return result;
 }
 function fieldEdit(command: PendingIntent['command']): {
@@ -68,6 +90,56 @@ function fieldEdit(command: PendingIntent['command']): {
       return null;
   }
 }
+/** Three-way membership expectations for groups with a common identity.
+ * Unchanged local membership preserves the pulled value. A detached change
+ * owns only the named member. Group creation and Undo carry their own snapshot. */
+function membershipExpectations(
+  base: Library,
+  local: Library,
+  cloud: Library,
+  journal: PendingIntent[],
+) {
+  const indexes = (library: Library) =>
+    new Map(
+      workspaceGroups(library).map((group) => [
+        group.id,
+        new Set(group.itemIds),
+      ]),
+    );
+  const before = indexes(base),
+    after = indexes(local),
+    remote = indexes(cloud);
+  const groups = new Map<
+    string,
+    { members: Map<string, boolean>; changed: boolean }
+  >();
+  const replaced = new Set<string>();
+  for (const p of journal) {
+    if (!p.localApplied || p.command.kind !== 'changeGroups') continue;
+    const cmd = p.command.command;
+    if (cmd.type !== 'setGroupMembership') {
+      if (cmd.type !== 'reorderGroups') replaced.add(cmd.group.id);
+      continue;
+    }
+    const a = before.get(cmd.groupId),
+      b = after.get(cmd.groupId),
+      c = remote.get(cmd.groupId);
+    if (!a || !b || !c) continue;
+    const group = groups.get(cmd.groupId) ?? {
+      members: new Map<string, boolean>(),
+      changed: false,
+    };
+    for (const id of cmd.itemIds) {
+      const wanted = a.has(id) === b.has(id) ? c.has(id) : b.has(id);
+      group.members.set(id, wanted);
+      if (wanted !== c.has(id)) group.changed = true;
+    }
+    groups.set(cmd.groupId, group);
+  }
+  for (const id of replaced) groups.delete(id);
+  return groups;
+}
+
 /** Replay immutable outcomes in journal order. Use only the final detached edit to each field. */
 export function planRejoin(
   base: Library,
@@ -75,15 +147,59 @@ export function planRejoin(
   cloud: Library,
   journal: PendingIntent[],
 ) {
+  const ordered = orderedIntents(journal),
+    expectations = membershipExpectations(base, local, cloud, ordered);
+  const blocked = new Set<string>();
+  // If a later group action fails, no intermediate version of that group
+  // can be committed. Retry the pure plan excluding its captured actions.
+  for (;;) {
+    const previous = blocked.size;
+    const result = replayDetached(
+      base,
+      local,
+      cloud,
+      ordered,
+      expectations,
+      blocked,
+    );
+    const actual = new Map(
+      workspaceGroups(result.library).map((group) => [
+        group.id,
+        new Set(group.itemIds),
+      ]),
+    );
+    for (const [id, expected] of expectations) {
+      if (blocked.has(id) || !expected.changed) continue;
+      const members = actual.get(id);
+      for (const [item, wanted] of expected.members)
+        if ((members?.has(item) ?? false) !== wanted) {
+          blocked.add(id);
+          break;
+        }
+    }
+    if (blocked.size === previous) return result;
+  }
+}
+
+function replayDetached(
+  base: Library,
+  local: Library,
+  cloud: Library,
+  ordered: PendingIntent[],
+  expectations: ReturnType<typeof membershipExpectations>,
+  blocked: Set<string>,
+) {
   let cursor = structuredClone(base),
     library = structuredClone(cloud);
   const admitted: PendingIntent[] = [],
-    conflicts: PendingIntent[] = [],
-    ordered = orderedIntents(journal);
+    conflicts: PendingIntent[] = [];
   const latest = new Map<string, PendingIntent>(),
     origins = new Map(base.items.map((i) => [i.id, i])),
     localItems = new Map(local.items.map((i) => [i.id, i])),
     denied = new Set<string>();
+  const presentGroups = new Set(
+    [...workspaceGroups(base), ...workspaceGroups(local)].map((g) => g.id),
+  );
   for (const p of ordered) {
     const edit = fieldEdit(p.command);
     if (edit) for (const id of edit.ids) latest.set(id + edit.field, p);
@@ -99,6 +215,46 @@ export function planRejoin(
       continue;
     }
     const before = cursor;
+    if (p.command.kind === 'changeGroups') {
+      const command = p.command.command;
+      const target = groupTarget(command);
+      try {
+        cursor = capturedAfter(cursor, p);
+        const referenced =
+          command.type === 'setGroupMembership'
+            ? command.itemIds
+            : command.type === 'createGroup' || command.type === 'restoreGroup'
+              ? command.group.itemIds
+              : [];
+        if (target && !presentGroups.has(target)) continue;
+        if (
+          referenced.some((id) => denied.has(id)) ||
+          (target && blocked.has(target)) ||
+          (command.type === 'reorderGroups' &&
+            command.before.some((id) => blocked.has(id)))
+        ) {
+          if (target) blocked.add(target);
+          conflicts.push(p);
+          continue;
+        }
+        const expectation = target && expectations.get(target);
+        if (
+          command.type === 'setGroupMembership' &&
+          expectation &&
+          !expectation.changed
+        )
+          continue;
+        if (
+          !groupOutcomeMatches(library, command) &&
+          applyLibraryGroup(library, command)
+        )
+          admitted.push(p);
+      } catch {
+        if (target) blocked.add(target);
+        conflicts.push(p);
+      }
+      continue;
+    }
     cursor = capturedAfter(cursor, p);
     const command = p.command;
     const edit = fieldEdit(command);
@@ -304,7 +460,28 @@ function mergeInitialLibraries(
   // Other structural repairs would discard a placement we cannot reconcile safely.
   if (merged.notices.some((notice) => notice.kind !== 'trash-root'))
     throw Error('The note hierarchies conflict. Both libraries were retained.');
-  return { items: merged.items, purgedIds: purgedIds.sort() };
+  const result: Library = { items: merged.items, purgedIds: purgedIds.sort() };
+  if (local.library.groups || remote.library.groups) {
+    const groups = structuredClone(workspaceGroups(remote.library));
+    const byId = new Map(groups.map((group) => [group.id, group]));
+    for (const group of workspaceGroups(local.library)) {
+      const existing = byId.get(group.id);
+      if (
+        existing &&
+        groupNameKey(existing.name) === groupNameKey(group.name)
+      ) {
+        existing.itemIds = [
+          ...new Set([...existing.itemIds, ...group.itemIds]),
+        ];
+      } else if (existing) {
+        throw Error('Group names conflict. Both libraries were retained.');
+      } else {
+        groups.push(structuredClone(group));
+      }
+    }
+    result.groups = disambiguateGroups(groups, new Set(byId.keys()));
+  }
+  return result;
 }
 /** Build portable device recovery; never leave a losing editor draft as an active overlay. */
 export function reconcileTransfer(
@@ -324,8 +501,10 @@ export function reconcileTransfer(
     !baseline &&
     (!remote ||
       (!remote.backup.library.items.length &&
+        !hasGroupData(remote.backup.library) &&
         !remote.backup.library.purgedIds.length &&
         (local.backup.library.items.length > 0 ||
+          hasGroupData(local.backup.library) ||
           local.backup.library.purgedIds.length > 0)));
   const firstJoin = !baseline && !!remote && !seeded;
   const replacement = local.pending.find(
@@ -336,7 +515,15 @@ export function reconcileTransfer(
       p.command.newEpoch === local.epoch,
   );
   const replace =
-    !!replacement && same && equal(baseline?.library, remote?.backup.library);
+    !!replacement &&
+    same &&
+    equal(
+      { ...baseline!.library, groups: workspaceGroups(baseline!.library) },
+      {
+        ...remote!.backup.library,
+        groups: workspaceGroups(remote!.backup.library),
+      },
+    );
   const sameBranch = same && local.epoch === remote?.epoch;
   if (!remote && !seeded)
     throw Error(
@@ -387,7 +574,10 @@ export function reconcileTransfer(
   const snapshot = snapshotOf(local.backup);
   if (
     (losingBranch || conflicts.some((p) => !sourceOfIntent(p))) &&
-    (snapshot.items.length || snapshot.drafts.length || conflicts.length)
+    (snapshot.items.length ||
+      snapshot.drafts.length ||
+      hasGroupData(snapshot) ||
+      conflicts.length)
   )
     recovery.push({
       kind: 'library',

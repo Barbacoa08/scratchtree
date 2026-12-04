@@ -1,3 +1,4 @@
+import { groupOutcomeMatches, membershipSuccessors } from './group-metadata';
 import { uuid } from '../domain/validation';
 import {
   canonicalJson,
@@ -24,6 +25,7 @@ import {
   witnessMatches,
   readRemoteRow,
   readRemoteOutcome,
+  readRemoteEpochRows,
   readRemoteLibrary,
   readRemoteEpoch,
   sharedKey,
@@ -45,6 +47,8 @@ const structureDigest = (view: RemoteLibrary) =>
 
 function metadataMatches(command: IntentCommand, remote: RemoteLibrary) {
   switch (command.kind) {
+    case 'changeGroups':
+      return groupOutcomeMatches(remote, command.command);
     case 'setItemColor':
       return (
         remote.items.find((item) => item.id === command.id)?.color ===
@@ -380,7 +384,46 @@ export class SyncEngine implements SyncPort {
               next.sequence > p.sequence,
           );
         }
-        if (target && successors) {
+        if (successors && p.command.kind === 'changeGroups') {
+          const captured = p.command.command;
+          const needed = membershipSuccessors(remote, captured, successors);
+          if (needed?.length) {
+            // Large batches use one epoch-filtered request rather than an unbounded
+            // queue of individual reads. Unwitnessed edits retain their receipts.
+            const receipts =
+              needed.length > MAX_METADATA_RECEIPTS
+                ? await readRemoteEpochRows(options, 'witnesses', p.epoch)
+                : await Promise.all(
+                    needed.map((row) =>
+                      readRemoteRow(options, 'witnesses', row.id),
+                    ),
+                  );
+            const proven = new Map(
+              receipts.flatMap((row) =>
+                row && typeof row === 'object' && 'id' in row
+                  ? [[row.id, row] as const]
+                  : [],
+              ),
+            );
+            remote = await readRemoteLibrary({
+              ...options,
+              libraryId: repository.libraryId,
+            });
+            const final =
+              remote.epoch === p.epoch
+                ? membershipSuccessors(remote, captured, successors)
+                : null;
+            result =
+              (await classifyOutcome(p, witness, remote)) === 'matching' ||
+              (final &&
+                final.every((row) => witnessMatches(row, proven.get(row.id))))
+                ? 'matching'
+                : final
+                  ? 'unknown'
+                  : 'superseded';
+          }
+        }
+        if (target && successors && result === 'superseded') {
           const matchesObservation = (next: PendingIntent) =>
             metadataTarget(next.command) === target &&
             metadataMatches(next.command, remote);

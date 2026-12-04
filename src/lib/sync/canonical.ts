@@ -1,3 +1,5 @@
+import { projectGroups } from './group-metadata';
+import type { NoteGroup } from '../domain/notes';
 import { LibraryCapacityError } from './backup';
 import { COLORS, MAX_SOURCE, type Item } from '../domain/notes';
 import type { SharedItem, OrderRow, PurgeRow, ProjectionNotice } from './types';
@@ -35,7 +37,13 @@ export function projectLibrary(
   orders: readonly OrderRow[],
   purges: readonly PurgeRow[],
   epoch: string,
-): { items: Item[]; purgedIds: string[]; notices: ProjectionNotice[] } {
+  groupRow?: unknown,
+): {
+  items: Item[];
+  purgedIds: string[];
+  groups?: NoteGroup[];
+  notices: ProjectionNotice[];
+} {
   if (
     !metadataId(epoch) ||
     !Array.isArray(rows) ||
@@ -219,5 +227,11 @@ export function projectLibrary(
   notices.sort(
     (a, b) => compare(a.itemId, b.itemId) || compare(a.kind, b.kind),
   );
-  return { items, purgedIds: [...purgeTimes.keys()].sort(compare), notices };
+  const purgedIds = [...purgeTimes.keys()].sort(compare);
+  return {
+    items,
+    purgedIds,
+    ...projectGroups(groupRow, epoch, purgedIds),
+    notices,
+  };
 }

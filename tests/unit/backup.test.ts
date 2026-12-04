@@ -184,6 +184,30 @@ it('previews every saved note exactly once with trees as an included subtotal', 
   expect(repo.snapshot.items).toHaveLength(0);
 });
 
+it('stages group data without changing the old workspace and round trips it through restore and export', async () => {
+  const repo = new MemoryRepository();
+  const groups = [
+    { id: 'favorites', name: 'Favorites', itemIds: [id] },
+    {
+      id: 'CCCCCCCC-CCCC-4CCC-8CCC-CCCCCCCCCCCC',
+      name: 'Release week',
+      itemIds: [deleted, id],
+    },
+  ];
+  repo.restoreText = encodeBackup({ ...snapshot(), groups });
+  const preview = await repo.previewRestore();
+  expect(preview).toMatchObject({ notes: 2, trees: 1 });
+  expect(repo.snapshot.groups).toBeUndefined();
+  expect(await repo.confirmRestore(preview!.token, true)).toMatchObject({
+    groups,
+  });
+  await repo.exportBackup();
+  expect(validateBackup(repo.exported!)).toHaveProperty(
+    'library.groups',
+    groups,
+  );
+});
+
 describe('current raw JSON input policy', () => {
   const text = readFileSync(
     new URL('../fixtures/valid-v8.json', import.meta.url),

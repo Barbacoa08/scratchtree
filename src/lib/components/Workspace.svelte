@@ -20,6 +20,18 @@
   import { createReorderMotion } from '../workspace/reorder-motion';
   import type { MoveItems } from '../platform/workspace';
   import Icon from './Icon.svelte';
+  import NoteGroupsRail from './NoteGroupsRail.svelte';
+  import NoteGroupsPicker from './NoteGroupsPicker.svelte';
+  import NoteGroupsMenu from './NoteGroupsMenu.svelte';
+  import {
+    workspaceGroups,
+    FAVORITES_GROUP_ID,
+    type GroupCommand,
+  } from '../domain/groups';
+  import {
+    readPanelPreferences,
+    writePanelPreferences,
+  } from '../platform/panel-preferences';
   import TreeSidebar from './TreeSidebar.svelte';
   import ThemeSelector from './ThemeSelector.svelte';
   import SignInDialog from './SignInDialog.svelte';
@@ -274,6 +286,146 @@
   let closeFailed = $state(false);
   let closeReturnFocus: HTMLElement | null = null;
   let detailsOpen = $state(false);
+  let groupsOpen = $state(false);
+  let collapsedGroups = $state.raw(new Set<string>());
+  let groupMenu = $state.raw<{ x: number; y: number; ids: string[] } | null>(
+    null,
+  );
+  let groupPicker = $state.raw<{
+    ids: string[];
+    createOnly: boolean;
+    returnTo: HTMLElement | null;
+  } | null>(null);
+  let noteGroups = $derived(workspaceGroups(savedSnapshot));
+  let groupItems = $derived(
+    new Map(savedSnapshot.items.map((item) => [item.id, item])),
+  );
+  let favoriteIds = $derived(new Set(noteGroups[0].itemIds));
+  let groupTargets = $derived(
+    commandSelection().filter((id) => scopes.get(id) === 'live'),
+  );
+  function toggleGroups() {
+    groupsOpen = !groupsOpen;
+    writePanelPreferences({ groupsOpen });
+  }
+  function toggleSection(id: string) {
+    const next = new Set(collapsedGroups);
+    if (next.has(id)) next.delete(id);
+    else next.add(id);
+    collapsedGroups = next;
+    writePanelPreferences({ collapsed: [...next] });
+  }
+  function toggleFavorite(ids: string[]) {
+    if (!ids.length) return;
+    void controller.changeGroups({
+      type: 'setGroupMembership',
+      groupId: FAVORITES_GROUP_ID,
+      itemIds: [...ids],
+      present: !ids.every((id) => favoriteIds.has(id)),
+    });
+  }
+  function showGroupMenu(id: string, x: number, y: number) {
+    if (blocked || palette || scopes.get(id) !== 'live') return false;
+    if (!selectedIds.has(id)) setSelected(id);
+    const ids = viewState.query.trim() ? [id] : selectedGroup(id);
+    groupMenu = { x, y, ids };
+    return true;
+  }
+  function groupContextMenu(event: MouseEvent) {
+    if (
+      !(event.target instanceof Element) ||
+      event.target.closest(
+        'input,textarea,[contenteditable="true"],a,button',
+      ) ||
+      window.getSelection()?.toString()
+    )
+      return;
+    const id =
+      event.target.closest<HTMLElement>('[data-entry-id]')?.dataset.entryId;
+    if (id && showGroupMenu(id, event.clientX, event.clientY))
+      event.preventDefault();
+  }
+  function closeGroupMenu(restore: boolean) {
+    groupMenu = null;
+    if (restore) stream?.focus({ preventScroll: true });
+  }
+  function pickGroup(
+    ids: string[],
+    createOnly = false,
+    returnTo: HTMLElement | null = null,
+  ) {
+    groupMenu = null;
+    groupPicker = {
+      ids: [...ids],
+      createOnly,
+      returnTo:
+        returnTo ??
+        (document.activeElement instanceof HTMLElement
+          ? document.activeElement
+          : null),
+    };
+  }
+  function closeGroupPicker() {
+    const target = groupPicker?.returnTo;
+    groupPicker = null;
+    void tick().then(() => {
+      if (
+        document.activeElement !== document.body &&
+        document.activeElement !== null
+      )
+        return;
+      if (target?.isConnected && target.getClientRects().length)
+        target.focus({ preventScroll: true });
+      else stream?.focus({ preventScroll: true });
+    });
+  }
+  function submitGroupChoice(choice: { groupId: string } | { name: string }) {
+    const picker = groupPicker;
+    if (!picker) return;
+    const command: GroupCommand =
+      'groupId' in choice
+        ? {
+            type: 'setGroupMembership',
+            groupId: choice.groupId,
+            itemIds: picker.ids,
+            present: true,
+          }
+        : {
+            type: 'createGroup',
+            group: {
+              id: crypto.randomUUID(),
+              name: choice.name,
+              itemIds: picker.ids,
+            },
+          };
+    closeGroupPicker();
+    void controller.changeGroups(command);
+  }
+  function shiftGroup(id: string, direction: -1 | 1) {
+    const before = noteGroups.map((g) => g.id),
+      index = before.indexOf(id),
+      next = index + direction;
+    if (index <= 0 || next < 1 || next >= before.length)
+      return Promise.resolve(false);
+    const after = [...before];
+    [after[index], after[next]] = [after[next], after[index]];
+    return controller.changeGroups({ type: 'reorderGroups', before, after });
+  }
+  function deleteNoteGroup(id: string) {
+    const group = noteGroups.find((g) => g.id === id);
+    if (!group || id === FAVORITES_GROUP_ID) return Promise.resolve(false);
+    return controller.changeGroups({
+      type: 'deleteGroup',
+      group,
+      before: noteGroups.map((g) => g.id),
+    });
+  }
+  function visitGroupItem(id: string) {
+    if (scopes.get(id) !== 'live') return;
+    if (groupItems.get(id)?.kind === 'tree')
+      void openTree(id, undefined, 'live', true);
+    else void revealSelectedResult(id, true);
+  }
   let detailsChoice: boolean | null = null;
   let nativeChrome = $state(false);
   let linuxDesktop = $state(false);
@@ -485,6 +637,7 @@
   const stagedSetup = $derived(!!billing && authState.phase === 'syncing');
   let workspaceModal = $derived(
     !!viewState.preview ||
+      !!groupPicker ||
       closeFailed ||
       !!moveSession ||
       authState.open ||
@@ -677,11 +830,12 @@
       openingMove = false;
     }
   }
-  async function revealSelectedResult(id: string) {
+  async function revealSelectedResult(id: string, fromGroup = false) {
     if (
       navigationBlocked ||
-      !viewState.query.trim() ||
-      !visibleNotes.some((item) => item.id === id)
+      (!fromGroup &&
+        (!viewState.query.trim() ||
+          !visibleNotes.some((item) => item.id === id)))
     )
       return;
     navigation.cancel();
@@ -784,6 +938,8 @@
       if (next.moveConfirmation !== previous.moveConfirmation)
         moveToast = next.moveConfirmation;
       if (replaced) {
+        groupPicker = null;
+        groupMenu = null;
         editorStates = new Map();
         editHeights = {};
         expandedNotes = {};
@@ -918,7 +1074,11 @@
     // Remember only the current focus, and let any newer real target take precedence.
     const detailsMedia = window.matchMedia('(max-width: 1050px)');
     let narrow = detailsMedia.matches;
-    detailsOpen = !narrow;
+    const panelPrefs = readPanelPreferences();
+    detailsChoice = panelPrefs.detailsOpen ?? null;
+    detailsOpen = detailsChoice ?? !narrow;
+    groupsOpen = panelPrefs.groupsOpen ?? false;
+    collapsedGroups = new Set(panelPrefs.collapsed ?? []);
     let focused: HTMLElement | null = null;
     function rememberFocus(event: FocusEvent) {
       if (
@@ -2043,6 +2203,7 @@
     if (event.key === 'Enter') searchEnterHeld = false;
   }
   function globalCommands(event: KeyboardEvent) {
+    if (groupMenu || groupPicker) return;
     if (event.key === commandKey && !event.isComposing) commandHeld = true;
     if (
       event.defaultPrevented ||
@@ -2073,6 +2234,36 @@
     }
   }
   function commands(event: KeyboardEvent) {
+    if (groupMenu || groupPicker) return;
+    if (
+      !blocked &&
+      !palette &&
+      event.target === stream &&
+      !event.isComposing &&
+      !event.defaultPrevented &&
+      !event.repeat &&
+      !event.altKey &&
+      !event.metaKey &&
+      !event.ctrlKey &&
+      !window.getSelection()?.toString() &&
+      groupTargets.length
+    ) {
+      const key = event.key.toLowerCase();
+      if (key === 'contextmenu' || (key === 'f10' && event.shiftKey)) {
+        const rect = stream
+          ?.querySelector('[data-entry-id="' + selected + '"]')
+          ?.getBoundingClientRect();
+        if (rect && showGroupMenu(selected, rect.left + 12, rect.top + 12))
+          event.preventDefault();
+        return;
+      }
+      if (!event.shiftKey && (key === 'f' || key === 'g')) {
+        event.preventDefault();
+        if (key === 'f') toggleFavorite(groupTargets);
+        else pickGroup(groupTargets, false, stream ?? null);
+        return;
+      }
+    }
     if (
       event.isComposing ||
       palette ||
@@ -2277,6 +2468,7 @@
       detailsToggle?.focus();
     detailsChoice = !detailsOpen;
     detailsOpen = detailsChoice;
+    writePanelPreferences({ detailsOpen });
   }
   function traverseHistory(direction: -1 | 1) {
     if (navigationBlocked) return;
@@ -2368,7 +2560,8 @@
     role="status"
     aria-live={!viewState.pendingCapture &&
     !orderUnsaved &&
-    viewState.status === viewState.moveConfirmation?.message
+    (viewState.status === viewState.moveConfirmation?.message ||
+      viewState.status === viewState.groupFeedback?.message)
       ? 'off'
       : 'polite'}
   >
@@ -2510,6 +2703,13 @@
     </nav>
     <div class="titlebar-drag" data-tauri-drag-region aria-hidden="true"></div>
     {#if viewState.loaded}<button
+        class="toolbar-button"
+        title={groupsOpen ? 'Hide open tabs' : 'Show open tabs'}
+        aria-label={groupsOpen ? 'Hide open tabs' : 'Show open tabs'}
+        aria-expanded={groupsOpen}
+        aria-controls="workspace-groups"
+        onclick={toggleGroups}><Icon name="list" /></button
+      ><button
         class="details-toggle toolbar-button"
         bind:this={detailsToggle}
         aria-label={detailsOpen ? 'Hide Details' : 'Show Details'}
@@ -2549,7 +2749,11 @@
       {/if}
     </section>
   {:else}
-    <div class="workspace" class:details-open={detailsOpen}>
+    <div
+      class="workspace"
+      class:details-open={detailsOpen}
+      class:groups-open={groupsOpen}
+    >
       <aside class="sidebar" aria-label="Editor navigation">
         <div class="sidebar-search">
           <label class="sr-only" for="search">Search saved notes</label>
@@ -2719,11 +2923,6 @@
               {searchResults.total === 1 ? 'result' : 'results'} found · {visibleNotes.length}
               shown</span
             >
-          {:else}
-            <span
-              >{visibleNotes.length}
-              {visibleNotes.length === 1 ? 'note' : 'notes'}</span
-            >
           {/if}
           {#if moveToast}
             {@const move = moveToast}
@@ -2752,6 +2951,14 @@
               ?.message}{/key}
         </p>
         <p
+          class="sr-only"
+          id="group-status"
+          aria-live="polite"
+          aria-atomic="true"
+        >
+          {#key viewState.groupFeedback}{viewState.groupFeedback?.message}{/key}
+        </p>
+        <p
           id="note-selection"
           class="sr-only"
           aria-live="polite"
@@ -2778,6 +2985,7 @@
         <!-- The focusable region is the keyboard navigation surface; card selection has named controls. -->
         <!-- svelte-ignore a11y_no_noninteractive_tabindex, a11y_click_events_have_key_events, a11y_no_noninteractive_element_interactions -->
         <section
+          oncontextmenu={groupContextMenu}
           class="note-stream"
           aria-label="Note stream"
           aria-describedby={viewState.query.trim() && visibleNotes.length
@@ -2924,6 +3132,29 @@
           </p>
         </section>
       </section>
+      {#if groupsOpen}<NoteGroupsRail
+          groups={noteGroups}
+          items={groupItems}
+          {scopes}
+          collapsed={collapsedGroups}
+          currentItemId={viewState.location.itemId}
+          selectedId={selected}
+          {blocked}
+          undoGroupId={viewState.deletedGroupUndo?.group.id}
+          ontogglesection={toggleSection}
+          onopenitem={visitGroupItem}
+          onremoveitem={(groupId, itemId) =>
+            controller.changeGroups({
+              type: 'setGroupMembership',
+              groupId,
+              itemIds: [itemId],
+              present: false,
+            })}
+          oncreategroup={() => pickGroup([], true)}
+          onmovegroup={shiftGroup}
+          ondeletegroup={deleteNoteGroup}
+          onundodelete={() => controller.undoGroupDelete()}
+        />{/if}
       <div
         class="details-pane"
         class:open={detailsOpen}
@@ -3039,6 +3270,21 @@
               {/if}
             </section>
           {/if}
+          <div class="group-shortcuts">
+            <button
+              disabled={blocked || !groupTargets.length}
+              onclick={() => toggleFavorite(groupTargets)}
+              >{groupTargets.length &&
+              groupTargets.every((id) => favoriteIds.has(id))
+                ? 'Remove from Favorites'
+                : 'Add to Favorites'} <kbd>F</kbd></button
+            >
+            <button
+              disabled={blocked || !groupTargets.length}
+              onclick={() => pickGroup(groupTargets)}
+              >Add to group… <kbd>G</kbd></button
+            >
+          </div>
           <div class="shortcut-list" aria-label="Keyboard shortcuts">
             {#if !browserBackup}<div>
                 <span>Write a note in selection</span><span
@@ -3229,6 +3475,32 @@
       </section>{/if}
   {/if}
 </main>
+{#if groupMenu}
+  {#key groupMenu}<NoteGroupsMenu
+      x={groupMenu.x}
+      y={groupMenu.y}
+      count={groupMenu.ids.length}
+      allFavorites={groupMenu.ids.every((id) => favoriteIds.has(id))}
+      onclose={closeGroupMenu}
+      onfavorite={() => {
+        const ids = groupMenu!.ids;
+        closeGroupMenu(true);
+        toggleFavorite(ids);
+      }}
+      onaddtogroup={() => pickGroup(groupMenu!.ids, false, stream ?? null)}
+    />{/key}
+{/if}
+{#if groupPicker}
+  <NoteGroupsPicker
+    groups={noteGroups}
+    itemIds={groupPicker.ids}
+    createOnly={groupPicker.createOnly}
+    blocked={viewState.operation !== null}
+    onclose={closeGroupPicker}
+    onadd={(id) => submitGroupChoice({ groupId: id })}
+    oncreate={(name) => submitGroupChoice({ name })}
+  />
+{/if}
 
 {#if moveSession}
   <MoveDialog

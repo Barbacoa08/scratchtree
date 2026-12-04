@@ -1,10 +1,10 @@
 {
-  "version": "0.4.3",
-  "notes": "Selected notes without an assigned color use a thin slate outline in Light and Dark. Keyboard focus and inline editing keep the blue cue.",
+  "version": "0.4.4",
+  "notes": "Save notes and trees in Favorites and named groups. Open the new rail beside Details, or use F and G from the note stream.",
   "platforms": {
     "darwin-aarch64": {
-      "url": "https://github.com/Barbacoa08/scratchtree/releases/download/v0.4.3/Scratchtree-0.4.3-aarch64.app.tar.gz",
-      "signature": "dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIHRhdXJpIHNlY3JldCBrZXkKUlVUaW83ZFZDaDRveExHZnpuV2N3ZlFnb0FjQVBZY2MrdWx3OHZIcDhpNWYzTnpGWE1mWThsSGZVTGl0SDZqSjNEOGdwMG1aT25kMmQ4TmFHQ3hpa3NTd0tGNGM2VXJPV1EwPQp0cnVzdGVkIGNvbW1lbnQ6IHRpbWVzdGFtcDoxNzk2MTAwNTgyCWZpbGU6U2NyYXRjaHRyZWUtMC40LjMtYWFyY2g2NC5hcHAudGFyLmd6CXZlcnNpb246MC40LjMKaFQ2U0dNZDJjVjNoeUJ1R0s4NzJHUHBZSWdibU9qaDdkZkNXT0pveHVMcHI1b2Z1ancyM2ZvSjNBSVdTNzZGZEJCbFpTT015ZERnNCtMUVN0azdxREE9PQo="
+      "url": "https://github.com/Barbacoa08/scratchtree/releases/download/v0.4.4/Scratchtree-0.4.4-aarch64.app.tar.gz",
+      "signature": "dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIHRhdXJpIHNlY3JldCBrZXkKUlVUaW83ZFZDaDRveEQzcXNMakpUWDVuZmUxTkdNbnZabitnQytIVlpiTDhQSHRxbGVyYjJOSUpsNkZUcVJBa0dBVWtyUGRpT0dkMC9vVW54dHNjanJrU3A1elc3MGJlK3dRPQp0cnVzdGVkIGNvbW1lbnQ6IHRpbWVzdGFtcDoxNzk2Mzg5ODc2CWZpbGU6U2NyYXRjaHRyZWUtMC40LjQtYWFyY2g2NC5hcHAudGFyLmd6CXZlcnNpb246MC40LjQKcitRazgrUmZUenBia3QrekVEU3JpVGd5U2dNemcxdTk5TUxidTJBN1UrMWN5TW04MXkwRjNGb1lWRi9QZ0xvWVdGWW5nSXlZbXlxNTF3NVhWT1NXQ0E9PQo="
     }
   }
 }

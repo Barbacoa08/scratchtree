@@ -26,13 +26,9 @@ Current [selection and batch commands](README.md#capture-and-edit) draw on [Appl
 
 Resolved. Use immediate results and a match-in-context preview for long notes. Mac and Arch experiments favored this over a fixed typing delay. The [editor guide](README.md#capture-and-edit) records matching, result limits, navigation, and in-place editing.
 
-## Tabs
+## Tabs and pinning
 
-Root, Search, and the first eight visible direct-child trees have keyboard navigation hints. Command-1 opens Root, and Command-2–9 opens those trees in sidebar order. Tabs remain deferred; decide whether they improve navigation and what their state should be.
-
-## Pinning
-
-The sidebar shows live trees except completed trees and their descendants, and no pin control is offered. Decide whether pinning has a useful purpose and, if so, its behavior and presentation.
+Resolved for quick access. The [Favorites and groups rail](README.md#favorites-and-groups) holds links to notes and trees alongside Details. Separate view history for each entry, group renaming, and drag reordering remain possible future topics.
 
 ## Dedicated to-dos
 
