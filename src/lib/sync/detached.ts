@@ -1,3 +1,4 @@
+import { persistGroups } from './group-metadata';
 import { structuralItems } from '../domain/items';
 import { uuid } from '../domain/validation';
 import { MAX_ENVELOPE } from '../domain/notes';
@@ -78,6 +79,7 @@ export const setActivation = (db: ScratchtreeDatabase, state: Activation) =>
   db.device.put({ key: activationKey, value: state });
 export const snapshotOf = (b: BackupV8) => ({
   items: b.library.items,
+  ...(b.library.groups && { groups: b.library.groups }),
   drafts: b.device.drafts,
   undoDeleteIds: b.device.undoDeleteIds,
 });
@@ -205,6 +207,7 @@ export async function detach(
     await db.device.where('key').startsWith('draft-recovery:').delete();
     await db.device.where('key').startsWith('raw-buffer:').delete();
     await db.libraries.add({ id: 'local', epoch });
+    await persistGroups(db, epoch, {}, s);
     await db.notes.bulkAdd(s.items.map((i) => toSharedItem(i, epoch)));
     await db.orders.bulkAdd(orderRows(s, epoch));
     await db.purges.bulkAdd(t.purges);

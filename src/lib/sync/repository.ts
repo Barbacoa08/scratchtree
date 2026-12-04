@@ -1,4 +1,16 @@
 import {
+  applyGroupCommand,
+  workspaceGroups,
+  GroupChangedError,
+  type GroupCommand,
+} from '../domain/groups';
+import {
+  hasGroupData,
+  groupRowId,
+  persistGroups,
+  groupOutcomeMatches,
+} from './group-metadata';
+import {
   readArchive,
   readActivation,
   installDevice,
@@ -341,16 +353,18 @@ export class DexieRepository implements Repository {
     });
   }
   private async sharedRows(epoch: string) {
-    const [notes, orders, purges] = await Promise.all([
+    const [notes, orders, purges, groupRow] = await Promise.all([
       this.db.notes.where('epoch').equals(epoch).toArray(),
       this.db.orders.where('epoch').equals(epoch).toArray(),
       this.db.purges.where('epoch').equals(epoch).toArray(),
+      this.db.libraries.get(groupRowId(epoch)),
     ]);
     return {
       epoch,
       notes: notes.map(providerFields),
       orders: orders.map(providerFields),
       purges: purges.map(providerFields),
+      ...(groupRow && { groupRow: providerFields(groupRow) }),
     };
   }
   private async read(
@@ -378,11 +392,13 @@ export class DexieRepository implements Repository {
         shared.orders,
         shared.purges,
         epoch,
+        shared.groupRow,
       );
     }
     const projected = projection;
     const snapshot: WorkspaceSnapshot = {
       items: projected.items,
+      ...(projected.groups && { groups: projected.groups }),
       drafts: drafts.map(({ epoch: _epoch, ...draft }) => draft),
       undoDeleteIds: undo?.ids ?? [],
     };
@@ -447,7 +463,11 @@ export class DexieRepository implements Repository {
   }
   private backupOf(state: State) {
     return {
-      library: { items: state.snapshot.items, purgedIds: state.purgedIds },
+      library: {
+        items: state.snapshot.items,
+        ...(state.snapshot.groups && { groups: state.snapshot.groups }),
+        purgedIds: state.purgedIds,
+      },
       device: {
         drafts: state.snapshot.drafts,
         undoDeleteIds: state.snapshot.undoDeleteIds,
@@ -525,6 +545,7 @@ export class DexieRepository implements Repository {
       if (
         retired.items.length ||
         retired.drafts.length ||
+        hasGroupData(retired) ||
         (await this.db.pending.where('epoch').equals(marker.epoch).count())
       )
         current.recovery.push({
@@ -583,9 +604,14 @@ export class DexieRepository implements Repository {
           shared.orders,
           shared.purges,
           shared.epoch,
+          shared.groupRow,
         );
         encodeCloudBackup({
-          library: { items: view.items, purgedIds: view.purgedIds },
+          library: {
+            items: view.items,
+            ...(view.groups && { groups: view.groups }),
+            purgedIds: view.purgedIds,
+          },
           device: { drafts: [], undoDeleteIds: [], recovery: [] },
         });
       } catch (error) {
@@ -679,6 +705,7 @@ export class DexieRepository implements Repository {
         shared.orders,
         shared.purges,
         epoch,
+        shared.groupRow,
       );
       if (
         beforeView.notices.some(
@@ -699,6 +726,7 @@ export class DexieRepository implements Repository {
         shared.orders,
         [...shared.purges, ...ids.map((id) => ({ id, epoch, purgedAt: now }))],
         epoch,
+        shared.groupRow,
       );
       const after = await this.read(epoch, false, afterView);
       await this.persist(before, after, now);
@@ -794,13 +822,19 @@ export class DexieRepository implements Repository {
         if (
           expected &&
           (!equal(before.snapshot.items, expected.library.items) ||
+            !equal(
+              workspaceGroups(before.snapshot),
+              workspaceGroups(expected.library),
+            ) ||
             !equal(before.purgedIds, expected.library.purgedIds))
         )
           throw stale();
         const replacing = before.epoch !== t.epoch;
         if (
           replacing &&
-          (before.snapshot.items.length || before.purgedIds.length) &&
+          (before.snapshot.items.length ||
+            before.purgedIds.length ||
+            hasGroupData(before.snapshot)) &&
           !admitted.some(
             (p) =>
               p.command.kind === 'replaceLibrary' &&
@@ -885,6 +919,7 @@ export class DexieRepository implements Repository {
         this.db.notes.where('epoch').equals(pointer.epoch).toArray(),
         this.db.orders.where('epoch').equals(pointer.epoch).toArray(),
         this.db.purges.where('epoch').equals(pointer.epoch).toArray(),
+        this.db.libraries.get(groupRowId(pointer.epoch)),
         pointer,
       ]);
     }).subscribe({ next: () => listener() });
@@ -1148,6 +1183,9 @@ export class DexieRepository implements Repository {
     replay = false,
   ): string[] {
     switch (c.kind) {
+      case 'changeGroups':
+        applyGroupCommand(s, c.command);
+        break;
       case 'replaceLibrary':
         throw new Error('Library replacement requires a staged restore.');
       case 'saveItemSource':
@@ -1203,6 +1241,7 @@ export class DexieRepository implements Repository {
   ) {
     const rejected =
       error instanceof ChangedHistory ||
+      error instanceof GroupChangedError ||
       (error instanceof Error &&
         'code' in error &&
         error.code === 'structure_changed');
@@ -1213,7 +1252,9 @@ export class DexieRepository implements Repository {
     if (
       !intent ||
       intent.localApplied ||
-      (!exactTransition && !historyOperationId(intent.command)) ||
+      (!exactTransition &&
+        intent.command.kind !== 'changeGroups' &&
+        !historyOperationId(intent.command)) ||
       !rejected
     )
       return;
@@ -1323,6 +1364,8 @@ export class DexieRepository implements Repository {
     expected: ExpectedOutcome,
     command: IntentCommand,
   ): boolean {
+    if (command.kind === 'changeGroups')
+      return groupOutcomeMatches(state.snapshot, command.command);
     const items = new Map(state.snapshot.items.map((item) => [item.id, item]));
     return (
       expected.purgedIds.every((id) => state.purgedIds.includes(id)) &&
@@ -1359,6 +1402,7 @@ export class DexieRepository implements Repository {
     purgeTimes?: Map<string, number>,
     indexed?: IndexedChanges,
   ) {
+    await persistGroups(this.db, after.epoch, before.snapshot, after.snapshot);
     const oldItems = indexed
       ? indexed.items.flatMap(({ before: item }) => (item ? [item] : []))
       : before.snapshot.items;
@@ -1483,7 +1527,8 @@ export class DexieRepository implements Repository {
       if (
         candidates.length &&
         !pending &&
-        equal(before.snapshot.items, after.snapshot.items)
+        equal(before.snapshot.items, after.snapshot.items) &&
+        equal(before.snapshot.groups, after.snapshot.groups)
       )
         pending = candidates.find((x) =>
           this.outcomeMatches(before, x.expected, x.command),
@@ -1653,6 +1698,11 @@ export class DexieRepository implements Repository {
       return result;
     });
   }
+  changeGroups(command: GroupCommand) {
+    return this.mutate({ kind: 'changeGroups', command }).then(
+      (x) => x.workspace,
+    );
+  }
   saveItemSource(id: string, markdown: string, draft: DraftAck) {
     return this.mutate({ kind: 'saveItemSource', id, markdown, draft }).then(
       (x) => x.workspace,
@@ -1726,9 +1776,10 @@ export class DexieRepository implements Repository {
   exportBackup() {
     return this.serial(async () => {
       await this.initialize();
-      const text = await this.db.transaction('r', this.tables(), async () =>
-        this.encode(await this.read()),
-      );
+      const text = await this.db.transaction('r', this.tables(), async () => {
+        const state = await this.read();
+        return this.encode(state);
+      });
       return this.files.chooseWrite(text);
     });
   }
@@ -1850,6 +1901,7 @@ export class DexieRepository implements Repository {
           if (
             fresh.snapshot.items.length ||
             fresh.snapshot.drafts.length ||
+            hasGroupData(fresh.snapshot) ||
             (await this.db.pending.where('epoch').equals(fresh.epoch).count())
           )
             recovery.push({
@@ -1862,11 +1914,7 @@ export class DexieRepository implements Repository {
             });
           const state: State = {
             epoch: newEpoch,
-            snapshot: {
-              items: staged.library.items,
-              drafts: staged.device.drafts,
-              undoDeleteIds: staged.device.undoDeleteIds,
-            },
+            snapshot: snapshotOf(staged),
             purgedIds: staged.library.purgedIds,
             recovery,
           };

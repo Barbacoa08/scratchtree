@@ -1,3 +1,4 @@
+import { groupRowId } from '../../src/lib/sync/group-metadata';
 import {
   preservePendingIntent,
   digest,
@@ -34,6 +35,7 @@ function assert(v: unknown, m: string): asserts v {
 }
 async function remoteHarness(db: ScratchtreeDatabase, repo: DexieRepository) {
   const server = {
+    groupRow: await db.libraries.get(groupRowId(await repo.getEpoch())),
     pointer: (await db.libraries.get(repo.libraryId))!,
     notes: await db.notes.toArray(),
     orders: await db.orders.toArray(),
@@ -75,7 +77,13 @@ async function remoteHarness(db: ScratchtreeDatabase, repo: DexieRepository) {
     }
     if (['notes', 'orders', 'purges'].includes(table) && !key) collections++;
     let value: unknown;
-    if (table === 'libraries') value = server.pointer;
+    if (table === 'libraries')
+      value =
+        key === server.pointer.id
+          ? server.pointer
+          : key === server.groupRow?.id
+            ? server.groupRow
+            : undefined;
     else if (table === 'witnesses') value = server.witnesses.get(key!);
     else {
       const rows =
@@ -138,6 +146,42 @@ export async function run(scenario: string) {
       draft: { key: 'compose', revision: 0 },
     });
     const epoch = await repo.getEpoch();
+    if (scenario === 'overlapping-group-memberships') {
+      const other = crypto.randomUUID();
+      await repo.captureItem({
+        id: other,
+        location: { scope: 'live', itemId: null },
+        markdown: 'Second',
+        draft: { key: 'compose', revision: 0 },
+      });
+      await repo.changeGroups({
+        type: 'setGroupMembership',
+        groupId: 'favorites',
+        itemIds: [id, other],
+        present: true,
+      });
+      await repo.changeGroups({
+        type: 'setGroupMembership',
+        groupId: 'favorites',
+        itemIds: [id],
+        present: false,
+      });
+      const harness = await remoteHarness(db, repo);
+      try {
+        await harness.engine.retry();
+        assert(
+          (await db.pending.count()) === 0,
+          'both membership receipts settled',
+        );
+        assert(
+          (await db.recovery.count()) === 0,
+          'intentional later removal leaves no rejected group snapshot',
+        );
+      } finally {
+        harness.engine.close();
+      }
+      return 'ok';
+    }
     if (scenario.startsWith('history-confirmation')) {
       const root = { scope: 'live', itemId: null } as const;
       const template = (await db.notes.get([epoch, id]))!;
@@ -1169,7 +1213,11 @@ export async function run(scenario: string) {
           parts = url.pathname.split('/'),
           table = parts[2];
         let value: unknown;
-        if (table === 'libraries') value = pointer;
+        if (table === 'libraries')
+          value =
+            pointer && decodeURIComponent(parts[3]) === pointer.id
+              ? pointer
+              : undefined;
         else if (table === 'notes' && parts[3])
           value = notes.find(
             (row) => row.id === JSON.parse(decodeURIComponent(parts[3]))[1],

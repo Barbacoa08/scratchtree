@@ -1,3 +1,5 @@
+import { groupRowId, groupTarget } from './group-metadata';
+import { snapshotOf } from './detached';
 import { readArchive, type ArchivedIntent } from './detached';
 import type { ScratchtreeDatabase } from './database';
 import type { PendingIntent } from './intents';
@@ -52,7 +54,12 @@ export async function resolveIntent(
               earlier.localApplied &&
               earlier.epoch === p.epoch &&
               earlier.sequence < p.sequence &&
-              metadataTarget(earlier.command) === target,
+              (metadataTarget(earlier.command) === target ||
+                (p.command.kind === 'changeGroups' &&
+                  earlier.command.kind === 'changeGroups' &&
+                  groupTarget(p.command.command) !== null &&
+                  groupTarget(p.command.command) ===
+                    groupTarget(earlier.command.command))),
           )
         )
           return false;
@@ -123,11 +130,7 @@ export async function resolveIntent(
         if (result === 'superseded' && !capturedSource) {
           const snapshot =
             p.command.kind === 'replaceLibrary'
-              ? {
-                  items: p.command.backup.library.items,
-                  drafts: p.command.backup.device.drafts,
-                  undoDeleteIds: p.command.backup.device.undoDeleteIds,
-                }
+              ? snapshotOf(p.command.backup)
               : ((
                   (
                     await db.device
@@ -210,7 +213,11 @@ export async function resolveIntent(
           undoDeleteIds: [],
         };
         encodeCloudBackup({
-          library: { items: snapshot.items, purgedIds: [] },
+          library: {
+            items: snapshot.items,
+            ...(snapshot.groups && { groups: snapshot.groups }),
+            purgedIds: [],
+          },
           device: {
             drafts: snapshot.drafts,
             undoDeleteIds: snapshot.undoDeleteIds,
@@ -308,17 +315,21 @@ export async function rawRecovery(
             snapshot: import('../domain/notes').WorkspaceSnapshot;
           }
         | undefined;
-      const rows = async (forEpoch: string) => ({
-        notes: (await db.notes.where('epoch').equals(forEpoch).toArray()).map(
-          applicationFields,
-        ),
-        orders: (await db.orders.where('epoch').equals(forEpoch).toArray()).map(
-          applicationFields,
-        ),
-        purges: (await db.purges.where('epoch').equals(forEpoch).toArray()).map(
-          applicationFields,
-        ),
-      });
+      const rows = async (forEpoch: string) => {
+        const groups = await db.libraries.get(groupRowId(forEpoch));
+        return {
+          ...(groups && { groupRow: applicationFields(groups) }),
+          notes: (await db.notes.where('epoch').equals(forEpoch).toArray()).map(
+            applicationFields,
+          ),
+          orders: (
+            await db.orders.where('epoch').equals(forEpoch).toArray()
+          ).map(applicationFields),
+          purges: (
+            await db.purges.where('epoch').equals(forEpoch).toArray()
+          ).map(applicationFields),
+        };
+      };
       // A rejected replacement never commits its retired recovery record. Both
       // the old rows and the last valid snapshot can still hold distinct input.
       const retired =

@@ -1,5 +1,7 @@
+import { groupRowId, groupOutcomeMatches } from './group-metadata';
+import { workspaceGroups } from '../domain/groups';
 import type { SharedItem, OrderRow, PurgeRow, ProjectionNotice } from './types';
-import type { Item } from '../domain/notes';
+import type { Item, NoteGroup } from '../domain/notes';
 import { validateSnapshot } from '../domain/validation';
 import { directEntries, scopeIndex } from '../domain/hierarchy';
 import {
@@ -10,6 +12,7 @@ import { canonicalJson, digest, type PendingIntent } from './intents';
 import { projectLibrary } from './canonical';
 import { encodeCloudBackup } from './backup';
 export interface SharedEnvelope {
+  groupRow?: unknown;
   epoch: string;
   notes: SharedItem[];
   orders: OrderRow[];
@@ -29,6 +32,7 @@ export const sharedKey = (shared: SharedEnvelope) =>
     ),
   });
 export interface RemoteLibrary {
+  groups?: NoteGroup[];
   shared?: SharedEnvelope;
   observed?: { id: string; note: unknown | null; purge: unknown | null };
   epoch: string;
@@ -64,6 +68,7 @@ export async function classifyOutcome(
   if (!witnessMatches(p, witness)) return 'unknown';
   const validated = validateSnapshot({
     items: remote.items,
+    ...(remote.groups && { groups: remote.groups }),
     drafts: [],
     undoDeleteIds: [],
   });
@@ -123,6 +128,9 @@ export async function classifyOutcome(
   const purged = (ids: string[]) =>
     ids.every((id) => !items.has(id) && tombstones.has(id));
   switch (command.kind) {
+    case 'changeGroups':
+      if (!groupOutcomeMatches(remote, command.command)) return 'superseded';
+      break;
     case 'saveItemSource':
       if (items.get(command.id)?.markdown !== command.markdown)
         return 'superseded';
@@ -236,6 +244,10 @@ export async function classifyOutcome(
     case 'replaceLibrary':
       if (
         remote.epoch !== command.newEpoch ||
+        !equal(
+          workspaceGroups(remote),
+          workspaceGroups(command.backup.library),
+        ) ||
         command.backup.library.items.some(
           (item) => items.get(item.id)?.markdown !== item.markdown,
         ) ||
@@ -342,7 +354,7 @@ export async function readRemoteRow(
 }
 export async function readRemoteEpochRows(
   options: RemoteReadOptions,
-  table: 'notes' | 'orders' | 'purges',
+  table: 'notes' | 'orders' | 'purges' | 'witnesses',
   epoch: string,
 ): Promise<unknown[]> {
   const values: unknown = await withRemoteAbort(options, async (send) => {
@@ -389,15 +401,22 @@ export async function readRemoteLibrary(
   const rows: unknown[][] = [];
   for (const table of ['notes', 'orders', 'purges'] as const)
     rows.push(await readRemoteEpochRows(options, table, epoch));
+  const groupRow = await readRemoteRow(options, 'libraries', groupRowId(epoch));
+  const metadata = groupRow && applicationFields(groupRow);
   // projectLibrary checks every raw field before any checked cast below can escape.
   const projected = projectLibrary(
     rows[0] as Parameters<typeof projectLibrary>[0],
     rows[1] as Parameters<typeof projectLibrary>[1],
     rows[2] as Parameters<typeof projectLibrary>[2],
     epoch,
+    metadata,
   );
   encodeCloudBackup({
-    library: { items: projected.items, purgedIds: projected.purgedIds },
+    library: {
+      items: projected.items,
+      purgedIds: projected.purgedIds,
+      ...(projected.groups && { groups: projected.groups }),
+    },
     device: { drafts: [], undoDeleteIds: [], recovery: [] },
   });
   const after = applicationFields(
@@ -410,6 +429,7 @@ export async function readRemoteLibrary(
     ...projected,
     shared: {
       epoch,
+      ...(metadata ? { groupRow: metadata } : {}),
       notes: rows[0] as SharedItem[],
       orders: rows[1] as OrderRow[],
       purges: rows[2] as PurgeRow[],
