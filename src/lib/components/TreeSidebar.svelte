@@ -76,8 +76,7 @@
             else next.add(row.tree.id);
             expanded = next;
           }}
-          ><span class:expanded={expanded.has(row.tree.id)}
-            ><Icon name="chevron" /></span
+          ><span class="disclosure-chevron"><Icon name="chevron" /></span
           ></button
         >{:else}<span class="tree-expand-spacer" aria-hidden="true"></span>{/if}
       <button

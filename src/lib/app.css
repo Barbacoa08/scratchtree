@@ -1172,7 +1172,7 @@ kbd {
 .tree-row {
   min-height: 2rem;
 }
-.tree-row .tree-expand .icon {
+.disclosure-chevron .icon {
   width: 1.125rem;
   height: 1.125rem;
 }
@@ -1182,10 +1182,11 @@ kbd {
   display: grid;
   place-items: center;
 }
-.tree-expand span {
-  display: flex;
+.disclosure-chevron {
+  display: inline-flex;
+  flex: none;
 }
-.tree-expand span.expanded {
+[aria-expanded='true'] > .disclosure-chevron {
   transform: rotate(90deg);
 }
 .backup-actions button {

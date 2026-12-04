@@ -123,8 +123,8 @@
           class="group-heading"
           aria-expanded={!collapsed.has(group.id)}
           onclick={() => ontogglesection(group.id)}
-          ><span aria-hidden="true">{collapsed.has(group.id) ? '›' : '⌄'}</span
-          >{group.name}</button
+          ><span class="disclosure-chevron"><Icon name="chevron" /></span>
+          <span class="group-name">{group.name}</span></button
         >
         {#if group.id !== FAVORITES_GROUP_ID}
           <button
@@ -258,19 +258,19 @@
     outline-offset: -2px;
   }
   .group-heading {
+    display: flex;
+    align-items: center;
+    gap: 0.35rem;
     flex: 1;
     min-width: 0;
     padding: 0.35rem;
     text-align: left;
+    font-weight: 650;
+  }
+  .group-name {
     overflow: hidden;
     white-space: nowrap;
     text-overflow: ellipsis;
-    font-weight: 650;
-  }
-  .group-heading span {
-    display: inline-block;
-    width: 1.2rem;
-    color: var(--muted);
   }
   .small {
     width: 1.45rem;

@@ -1,4 +1,4 @@
-import { expect, test } from '@playwright/test';
+import { expect, test, type Locator } from '@playwright/test';
 
 test('Favorites stays available and named groups can be created', async ({
   page,
@@ -345,4 +345,48 @@ test('rail navigation retries the captured leaf and follows its tree through Tra
     await controller.start();
   });
   await expect(nested).toBeVisible();
+});
+
+test('group headers use the tree sidebar chevron in both disclosure states', async ({
+  page,
+}) => {
+  await page.goto('/?fixture');
+  await page.getByRole('textbox', { name: 'New note Markdown' }).waitFor();
+  await page.evaluate(async () => {
+    const { seed, controller } = (window as any).__test;
+    const tree = crypto.randomUUID();
+    seed({
+      items: [
+        { id: tree, kind: 'tree', markdown: 'Project' },
+        {
+          id: crypto.randomUUID(),
+          kind: 'tree',
+          parentId: tree,
+          markdown: 'Drafts',
+        },
+      ],
+      drafts: [],
+      undoDeleteIds: [],
+    });
+    await controller.start();
+  });
+  await page.getByRole('button', { name: 'Show open tabs' }).click();
+  const group = page.getByRole('button', { name: 'Favorites', exact: true });
+  const tree = page.locator('.tree-expand').first();
+  const icon = async (button: Locator) =>
+    button.locator('svg').evaluate((node) => ({
+      path: node.querySelector('path')?.getAttribute('d'),
+      width: getComputedStyle(node).width,
+      height: getComputedStyle(node).height,
+      stroke: getComputedStyle(node).strokeWidth,
+      rotation: getComputedStyle(node.parentElement!).transform,
+    }));
+  await expect(group.locator('svg')).toHaveCount(1);
+  await group.click();
+  await expect(group).toHaveAttribute('aria-expanded', 'false');
+  expect(await icon(group)).toEqual(await icon(tree));
+  await tree.click();
+  await group.click();
+  await expect(group).toHaveAttribute('aria-expanded', 'true');
+  expect(await icon(group)).toEqual(await icon(tree));
 });
