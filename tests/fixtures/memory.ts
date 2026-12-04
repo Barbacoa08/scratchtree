@@ -8,6 +8,10 @@ import {
 } from '../../src/lib/domain/notes';
 import * as items from '../../src/lib/domain/items';
 import {
+  applyGroupCommand,
+  type GroupCommand,
+} from '../../src/lib/domain/groups';
+import {
   applyCapturedHistory,
   type HistoryRequest,
 } from '../../src/lib/domain/workspace-history';
@@ -176,6 +180,10 @@ export class MemoryRepository implements Repository {
       applyCapturedHistory(s, request, replay),
     );
   }
+  async changeGroups(command: GroupCommand): Promise<WorkspaceSnapshot> {
+    this.check('groups');
+    return this.mutate((snapshot) => applyGroupCommand(snapshot, command));
+  }
   private track(
     id: string | undefined,
     apply: (s: WorkspaceSnapshot, replay: boolean) => void,
@@ -201,6 +209,7 @@ export class MemoryRepository implements Repository {
       items: b.library.items,
       drafts: b.device.drafts,
       undoDeleteIds: b.device.undoDeleteIds,
+      ...(b.library.groups ? { groups: b.library.groups } : {}),
     };
     this.stagedExtras = {
       purgedIds: b.library.purgedIds,

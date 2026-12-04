@@ -1,10 +1,15 @@
 import {
   MAX_SOURCE,
   MAX_ENVELOPE,
+  MAX_GROUP_NAME_LENGTH,
+  FAVORITES_GROUP_ID,
+  FAVORITES_GROUP_NAME,
+  groupNameKey,
   COLORS,
   type WorkspaceSnapshot,
   type AppError,
   type Item,
+  type NoteGroup,
 } from './notes';
 import { hierarchyIndex, composeOwner, scopeIndex } from './hierarchy';
 const bytes = (s: string) => new TextEncoder().encode(s).length;
@@ -21,6 +26,48 @@ export const uuid = (v: unknown): v is string =>
 const invalid = (
   message = 'Invalid library fields or references.',
 ): AppError => ({ code: 'invalid_backup', message });
+
+export function validNoteGroup(
+  value: unknown,
+  items?: Pick<ReadonlySet<string>, 'has'>,
+): value is NoteGroup {
+  if (
+    !record(value) ||
+    !fields(value, ['id', 'name', 'itemIds']) ||
+    (value.id !== FAVORITES_GROUP_ID && !uuid(value.id)) ||
+    typeof value.name !== 'string' ||
+    !value.name ||
+    value.name !== value.name.trim() ||
+    value.name.length > MAX_GROUP_NAME_LENGTH ||
+    (value.id === FAVORITES_GROUP_ID && value.name !== FAVORITES_GROUP_NAME) ||
+    !Array.isArray(value.itemIds)
+  )
+    return false;
+  const members = new Set<string>();
+  for (const id of value.itemIds) {
+    if (!uuid(id) || (items && !items.has(id)) || members.has(id.toLowerCase()))
+      return false;
+    members.add(id.toLowerCase());
+  }
+  return true;
+}
+
+function validNoteGroups(value: unknown, items: ReadonlyMap<string, Item>) {
+  if (!Array.isArray(value) || value[0]?.id !== FAVORITES_GROUP_ID)
+    return false;
+  const ids = new Set<string>(),
+    names = new Set<string>();
+  for (const group of value) {
+    if (!validNoteGroup(group, items)) return false;
+    const id = group.id.toLowerCase(),
+      name = groupNameKey(group.name);
+    if (ids.has(id) || names.has(name)) return false;
+    ids.add(id);
+    names.add(name);
+  }
+  return true;
+}
+
 /** Validate an in-memory snapshot independently of any backup file format. */
 export function validateSnapshot(value: unknown): WorkspaceSnapshot | AppError {
   const snapshot = validateSnapshotStructure(value);
@@ -39,7 +86,12 @@ export function validateSnapshotStructure(
   const s = value;
   if (
     !record(s) ||
-    !fields(s, ['items', 'drafts', 'undoDeleteIds']) ||
+    !fields(s, [
+      'items',
+      'drafts',
+      'undoDeleteIds',
+      ...(Object.hasOwn(s, 'groups') ? ['groups'] : []),
+    ]) ||
     !Array.isArray(s.items) ||
     !Array.isArray(s.drafts) ||
     s.items.length > 20000 ||
@@ -91,6 +143,8 @@ export function validateSnapshotStructure(
   } catch {
     return invalid();
   }
+  if (Object.hasOwn(s, 'groups') && !validNoteGroups(s.groups, index))
+    return invalid();
   const scopes = scopeIndex(items);
   const ranks = new Set<string>();
   for (const x of items) {

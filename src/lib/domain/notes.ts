@@ -38,10 +38,20 @@ export interface Location {
   scope: 'live' | 'trash';
   itemId: string | null;
 }
+export const FAVORITES_GROUP_ID = 'favorites';
+export const FAVORITES_GROUP_NAME = 'Favorites';
+export const MAX_GROUP_NAME_LENGTH = 120;
+export const groupNameKey = (name: string) => name.trim().toLowerCase();
+export interface NoteGroup {
+  id: string;
+  name: string;
+  itemIds: string[];
+}
 export interface WorkspaceSnapshot {
   items: Item[];
   drafts: Draft[];
   undoDeleteIds: string[];
+  groups?: NoteGroup[];
 }
 export const emptyWorkspace = (): WorkspaceSnapshot => ({
   items: [],
