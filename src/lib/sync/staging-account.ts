@@ -65,7 +65,13 @@ export interface StagingGrant {
   setupEndsAt?: string | null;
 }
 
-type Identity = { subject: string; token: string };
+type Identity = {
+  subject: string;
+  token: string;
+  expiresAt?: number;
+  checkBinding?: () => void;
+  renew?: (signal: AbortSignal) => Promise<string>;
+};
 type Library = { libraryId: string; epoch: string };
 
 function instant(value: unknown): value is string {
@@ -116,18 +122,33 @@ export function createStagingAccount(endpoint: string, request = fetch) {
   ): Promise<unknown> {
     const budget = AbortSignal.timeout(8000);
     const signal = pending ? AbortSignal.any([pending, budget]) : budget;
-    const response = await request(endpoint + '/api/account/' + action, {
-      method: 'POST',
-      headers: {
-        Authorization: 'Bearer ' + identity.token,
-        'Content-Type': 'application/json',
-      },
-      credentials: 'omit',
-      cache: 'no-store',
-      redirect: 'error',
-      body: JSON.stringify(body),
-      signal,
-    });
+    const send = (token: string) => {
+      signal.throwIfAborted();
+      identity.checkBinding?.();
+      return request(endpoint + '/api/account/' + action, {
+        method: 'POST',
+        headers: {
+          Authorization: 'Bearer ' + token,
+          'Content-Type': 'application/json',
+        },
+        credentials: 'omit',
+        cache: 'no-store',
+        redirect: 'error',
+        body: JSON.stringify(body),
+        signal,
+      });
+    };
+    const needsRenewal =
+      !!identity.renew &&
+      identity.expiresAt !== undefined &&
+      !(identity.expiresAt > Date.now());
+    let response = await send(
+      needsRenewal ? await identity.renew!(signal) : identity.token,
+    );
+    // Authentication precedes every account action on the server. Retry only
+    // its explicit rejection, never an uncertain checkout or network failure.
+    if (response.status === 401 && !needsRenewal && identity.renew)
+      response = await send(await identity.renew(signal));
     if (!response.ok)
       throw new Error(
         response.status === 401

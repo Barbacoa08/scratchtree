@@ -75,9 +75,10 @@ export async function inspectDexieRetention(options: {
             );
           if (
             table === 'libraries' &&
-            (items.length !== 1 ||
-              record(items[0])?.id !== pointer.id ||
-              record(items[0])?.epoch !== pointer.epoch)
+            !items.some((value) => {
+              const row = record(value);
+              return row?.id === pointer.id && row.epoch === pointer.epoch;
+            })
           )
             throw Error(
               'Dexie inventory disagrees with the exact library pointer.',

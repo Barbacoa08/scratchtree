@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto';
+import { groupRowId } from '../../src/lib/sync/group-metadata';
 import { libraryIdForUser } from '../../src/lib/sync/intents';
 import {
   accountKey,
@@ -134,7 +135,9 @@ async function completeInventory(options: Inspection) {
       !tables.includes(row.table) ||
       !safeKey(row.id, 512) ||
       !safeKey(row.epoch, 128) ||
-      (row.table === 'libraries' && row.id !== target.libraryId)
+      (row.table === 'libraries' &&
+        row.id !== target.libraryId &&
+        row.id !== groupRowId(row.epoch))
     )
       throw Error('A row falls outside the exact private library.');
     const id = primary(row);
@@ -153,6 +156,7 @@ async function completeInventory(options: Inspection) {
     .sort(
       (a, b) =>
         tables.indexOf(a.table) - tables.indexOf(b.table) ||
+        Number(a.id === target.libraryId) - Number(b.id === target.libraryId) ||
         (a.epoch < b.epoch ? -1 : a.epoch > b.epoch ? 1 : 0) ||
         (a.id < b.id ? -1 : a.id > b.id ? 1 : 0),
     );
@@ -245,7 +249,12 @@ export async function retireCloudCopy(options: Retirement) {
     const actual = await completeInventory(options);
     // An absent pointer without a captured manifest has multiple meanings. Only
     // an interrupted job can continue with its retained original generation proof.
-    if (!job.manifest && !actual.some((row) => row.table === 'libraries'))
+    if (
+      !job.manifest &&
+      !actual.some(
+        (row) => row.table === 'libraries' && row.id === target.libraryId,
+      )
+    )
       return 'held';
     const manifest = job.manifest ?? actual;
     if (!job.manifest) await persist({ ...job, manifest });

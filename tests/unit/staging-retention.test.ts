@@ -1,4 +1,5 @@
 import { expect, it } from 'vitest';
+import { groupRowId } from '../../src/lib/sync/group-metadata';
 import { libraryIdForUser } from '../../src/lib/sync/intents';
 import {
   inspectRetainedLibrary,
@@ -31,6 +32,7 @@ async function fixture() {
     { ...own, table: 'libraries', epoch: 'new-epoch', id: target.libraryId },
   ];
   const removed: string[] = [];
+  const removedIds: string[] = [];
   const writes = new Map<string, { value: unknown; etag: string }>();
   let etag = 0;
   const store = {
@@ -59,6 +61,7 @@ async function fixture() {
   return {
     target,
     removed,
+    removedIds,
     receipt: () => receipt,
     advance: (millis: number) => {
       now += millis;
@@ -113,6 +116,7 @@ async function fixture() {
               candidate.id !== row.id,
           );
           removed.push(row.table);
+          removedIds.push(row.id);
           if (interrupt) {
             interrupt = false;
             throw Error('interrupted after remote acknowledgement');
@@ -157,6 +161,15 @@ it('leaves all rows intact before day 180, after renewal, or without a provider 
 
 it('resumes after interruption, removes the pointer last, and writes a content-free receipt', async () => {
   const f = await fixture();
+  for (const epoch of ['new-epoch', 'old-epoch']) {
+    f.addRow({
+      table: 'libraries',
+      epoch,
+      id: groupRowId(epoch),
+      owner: subject,
+      realmId: subject,
+    });
+  }
   f.interrupt();
   await expect(retireCloudCopy(f.options)).rejects.toThrow(
     'interrupted after remote acknowledgement',
@@ -168,6 +181,13 @@ it('resumes after interruption, removes the pointer last, and writes a content-f
     'purges',
     'witnesses',
     'libraries',
+    'libraries',
+    'libraries',
+  ]);
+  expect(f.removedIds.slice(-3)).toEqual([
+    groupRowId('new-epoch'),
+    groupRowId('old-epoch'),
+    f.target.libraryId,
   ]);
   expect(f.receipt()).toEqual({
     accountKey: f.target.accountKey,
@@ -207,6 +227,7 @@ it('inspects only the verified disposable realm and returns counts without note 
   let paginated = false;
   let exactReads = 0;
   let filteredEpoch = 'e1';
+  let groupKey = groupRowId('older');
   const fetchStub: typeof fetch = async (input, init) => {
     const url = new URL(String(input));
     expect(url.origin).toBe(database);
@@ -246,6 +267,9 @@ it('inspects only the verified disposable realm and returns counts without note 
           realmId: subject,
           markdown: 'private test source',
         },
+        ...(url.pathname === '/my/libraries'
+          ? [{ id: groupKey, epoch: 'older', owner: subject, realmId: subject }]
+          : []),
       ],
       { headers: paginated ? { Link: '</next>; rel=next' } : undefined },
     );
@@ -258,10 +282,15 @@ it('inspects only the verified disposable realm and returns counts without note 
     fetch: fetchStub,
   };
   expect(await inspectDexieRetention(params)).toEqual({
-    generations: 1,
-    rows: { notes: 1, orders: 1, purges: 1, witnesses: 1, libraries: 1 },
+    generations: 2,
+    rows: { notes: 1, orders: 1, purges: 1, witnesses: 1, libraries: 2 },
   });
   expect(exactReads).toBe(2);
+  groupKey = groupRowId('wrong-generation');
+  await expect(inspectDexieRetention(params)).rejects.toThrow(
+    'outside the exact private library',
+  );
+  groupKey = groupRowId('older');
   filteredEpoch = 'old';
   await expect(inspectDexieRetention(params)).rejects.toThrow(
     'exact library pointer',
@@ -286,12 +315,19 @@ it('lets a renewal win just before claiming the day-180 erasure', async () => {
 
 it('holds a new erasure when the deterministic library pointer is missing', async () => {
   const f = await fixture();
+  f.addRow({
+    table: 'libraries',
+    epoch: 'old',
+    id: groupRowId('old'),
+    owner: subject,
+    realmId: subject,
+  });
   const original = f.options.cloud.inventory;
   f.options.cloud.inventory = async () => {
     const snapshot = await original();
     return {
       ...snapshot,
-      rows: snapshot.rows.filter((row) => row.table !== 'libraries'),
+      rows: snapshot.rows.filter((row) => row.id !== f.target.libraryId),
     };
   };
   expect(await retireCloudCopy(f.options)).toBe('held');

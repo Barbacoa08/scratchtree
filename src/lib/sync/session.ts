@@ -6,6 +6,7 @@ import type { RemoteBuffer, Repository } from '../platform/workspace';
 import type { WorkspaceController } from '../workspace/controller';
 import { CloudAuthController, type AuthHost } from './auth';
 import { createAccountPreflight } from './account-preflight';
+import { renewAccountToken } from './account-token';
 import { ScratchtreeDatabase, type DatabaseOptions } from './database-core';
 import { DexieRepository } from './repository';
 import { SyncEngine } from './engine';
@@ -573,11 +574,42 @@ export class PersistentSession {
       );
     return account;
   }
-  private identity(db: ScratchtreeDatabase) {
+  private identity(db: ScratchtreeDatabase, checkAction?: () => void) {
     const user = db.cloud.currentUser.getValue();
     if (!user.isLoggedIn || !user.userId || !user.accessToken)
       throw new Error('Your saved sign-in could not be verified.');
-    return { subject: user.userId, token: user.accessToken };
+    const activation = this.activation;
+    const subject = user.userId;
+    const refreshToken = user.refreshToken;
+    const checkBinding = () => {
+      this.check();
+      const current = db.cloud.currentUser.getValue();
+      if (
+        !db.isOpen() ||
+        this.activation !== activation ||
+        !current.isLoggedIn ||
+        current.userId !== subject ||
+        current.refreshToken !== refreshToken
+      )
+        throw inactive();
+      checkAction?.();
+    };
+    return {
+      subject,
+      checkBinding,
+      token: user.accessToken,
+      expiresAt: user.accessTokenExpiration?.getTime(),
+      renew: (signal: AbortSignal) => {
+        checkBinding();
+        return renewAccountToken(
+          this.options.databaseUrl,
+          user,
+          checkBinding,
+          signal,
+          this.options.fetch ?? fetch,
+        );
+      },
+    };
   }
   private billingDatabase() {
     this.check();
@@ -730,15 +762,18 @@ export class PersistentSession {
     signal: AbortSignal,
   ) {
     if (this.grant?.state !== 'setup') return;
-    if (
-      this.repo !== repo ||
-      this.closed ||
-      this.priorEpoch !== null ||
-      !this.controller?.state.loaded ||
-      repo.viewEpoch !== epoch
-    )
-      throw new Error('Open your notes before starting the trial.');
-    const identity = this.identity(repo.db);
+    const checkReady = () => {
+      if (
+        this.repo !== repo ||
+        this.closed ||
+        this.priorEpoch !== null ||
+        !this.controller?.state.loaded ||
+        repo.viewEpoch !== epoch
+      )
+        throw new Error('Open your notes before starting the trial.');
+    };
+    checkReady();
+    const identity = this.identity(repo.db, checkReady);
     const requestedAt = Date.now();
     const grant = await this.accountService!.ready(
       identity,

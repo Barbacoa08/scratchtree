@@ -124,3 +124,81 @@ it('restarts setup only via its dedicated authenticated write', async () => {
     }),
   );
 });
+
+it('replays checkout once with the renewed token after an explicit 401', async () => {
+  const url = endpoint + '/payments/#approved';
+  const request = vi
+    .fn<typeof fetch>()
+    .mockResolvedValueOnce(new Response(null, { status: 401 }))
+    .mockResolvedValueOnce(Response.json({ url }));
+  const renew = vi.fn(async () => 'renewed');
+  await expect(
+    createStagingAccount(endpoint, request).checkout(
+      { ...identity, renew },
+      'standard-monthly',
+    ),
+  ).resolves.toBe(url);
+  expect(renew).toHaveBeenCalledTimes(1);
+  expect(
+    request.mock.calls.map(([target, init]) => [
+      target,
+      init?.body,
+      new Headers(init?.headers).get('Authorization'),
+    ]),
+  ).toEqual([
+    [
+      endpoint + '/api/account/checkout',
+      '{"offer":"standard-monthly"}',
+      'Bearer opaque-provider-token',
+    ],
+    [
+      endpoint + '/api/account/checkout',
+      '{"offer":"standard-monthly"}',
+      'Bearer renewed',
+    ],
+  ]);
+});
+
+it.each(['denied again', 'unavailable', 'network failure'])(
+  'bounds retries when checkout is %s',
+  async (failure) => {
+    const request = vi.fn<typeof fetch>(async () => {
+      if (failure === 'network failure') throw new Error('offline');
+      return new Response(null, {
+        status: failure === 'denied again' ? 401 : 503,
+      });
+    });
+    const renew = vi.fn(async () => 'renewed');
+    await expect(
+      createStagingAccount(endpoint, request).checkout(
+        { ...identity, renew },
+        'generous-monthly',
+      ),
+    ).rejects.toThrow();
+    expect(request).toHaveBeenCalledTimes(failure === 'denied again' ? 2 : 1);
+    expect(renew).toHaveBeenCalledTimes(failure === 'denied again' ? 1 : 0);
+  },
+);
+
+it('does not send trial readiness if renewal outlives its captured library', async () => {
+  const request = vi.fn<typeof fetch>(async () => Response.json(grant));
+  let epoch = 'original';
+  const captured = {
+    ...identity,
+    expiresAt: 0,
+    checkBinding: () => {
+      if (epoch !== 'original') throw new Error('library changed');
+    },
+    renew: async () => {
+      epoch = 'replacement';
+      return 'renewed';
+    },
+  };
+  await expect(
+    createStagingAccount(endpoint, request).ready(captured, {
+      libraryId: 'id',
+      epoch,
+    }),
+  ).rejects.toThrow('library changed');
+  expect(request).not.toHaveBeenCalled();
+});
