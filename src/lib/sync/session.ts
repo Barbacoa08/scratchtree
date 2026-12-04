@@ -1,5 +1,6 @@
 import { liveQuery } from 'dexie';
 import type { BackupFiles } from '../platform/backup-files';
+import type { DesktopUpdateAccess } from '../platform/desktop-update-policy';
 import type { RemoteBuffer, Repository } from '../platform/workspace';
 import type { WorkspaceController } from '../workspace/controller';
 import { CloudAuthController, type AuthHost } from './auth';
@@ -418,23 +419,51 @@ export class PersistentSession {
     if (this.automatic && this.grant?.state === 'setup')
       void this.engine.retry();
   }
-  observeEnabledSyncAccount(listener: (account: string | null) => void) {
-    let previous: string | null | undefined;
-    const stop = this.sync.subscribe(() => {
-      const account =
-        !this.closed &&
-        this.automatic &&
-        this.activation.mode === 'attached' &&
-        this.auth.state.phase === 'signed-in' &&
-        this.auth.state.authenticated &&
-        (!this.accountService || this.grant?.automaticUpdates)
-          ? this.activation.account
-          : null;
-      if (account === previous) return;
-      previous = account;
-      listener(account);
+  observeDesktopUpdateAccess(listener: (access: DesktopUpdateAccess) => void) {
+    let previousAccount: string | null | undefined;
+    let previousGrant: StagingGrant | undefined;
+    let previousAutomatic: boolean | undefined;
+    return this.sync.subscribe(() => {
+      const account = this.desktopUpdateAccount();
+      const grant = account ? this.grant : undefined;
+      if (
+        account === previousAccount &&
+        grant === previousGrant &&
+        this.automatic === previousAutomatic
+      )
+        return;
+      previousAccount = account;
+      previousGrant = grant;
+      previousAutomatic = this.automatic;
+      if (!account || !this.accountService) {
+        listener(account ? { account } : null);
+        return;
+      }
+      let paidUntil: number | null = null;
+      if (this.automatic && grant?.canSync && grant.automaticUpdates) {
+        if (grant.state === 'lifetime') paidUntil = Infinity;
+        else if (grant.state === 'paid') paidUntil = this.grantDeadline ?? null;
+      }
+      listener({ account, paidUntil });
     });
-    return stop;
+  }
+  refreshDesktopUpdateAccess(account: string) {
+    return this.lifecycle(async () => {
+      if (!this.accountService || account !== this.desktopUpdateAccount())
+        return;
+      await this.refreshGrant();
+    });
+  }
+  private desktopUpdateAccount() {
+    // Keep watching the attached billing account if its coverage pauses transport.
+    return !this.closed &&
+      !this.expiredRecovery &&
+      (this.automatic || !!this.accountService) &&
+      this.activation.mode === 'attached' &&
+      this.auth.state.phase === 'signed-in' &&
+      this.auth.state.authenticated
+      ? this.activation.account
+      : null;
   }
   private check() {
     if (this.closed) throw Error('Session closed.');

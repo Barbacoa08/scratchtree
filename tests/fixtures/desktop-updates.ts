@@ -1,3 +1,7 @@
+import {
+  observeMacAutomaticUpdates,
+  type DesktopUpdateAccess,
+} from '../../src/lib/platform/desktop-update-policy';
 import type { DesktopUpdatePort } from '../../src/lib/platform/desktop-updates';
 import type { MemoryRepository } from './memory';
 
@@ -14,7 +18,7 @@ export function fixtureDesktopUpdates(
     publications: 0,
   };
   let requestCheck: (() => void) | undefined;
-  let setEligible: ((eligible: boolean) => void) | undefined;
+  let observeAccess: ((access: DesktopUpdateAccess) => void) | undefined;
   let settleCheck: (() => void) | undefined;
   let settleLoad: (() => void) | undefined;
   let settlePublication: (() => void) | undefined;
@@ -22,10 +26,12 @@ export function fixtureDesktopUpdates(
   const test = Object.assign(evidence, {
     holdCheck: platform === 'mac-held' || platform === 'mac-loading',
     grant: true,
+    paidUntil: null as number | null,
     holdPublication: false,
     failCheck: false,
     manualCheck: () => requestCheck?.(),
-    setEligible: (eligible: boolean) => setEligible?.(eligible),
+    setEligible: (eligible: boolean) =>
+      observeAccess?.(eligible ? { account: 'alpha-account' } : null),
     finishCheck: () => settleCheck?.(),
     finishLoad: () => settleLoad?.(),
     finishPublication: () => settlePublication?.(),
@@ -55,19 +61,28 @@ export function fixtureDesktopUpdates(
   Object.assign(window, { __desktopUpdateTest: test });
   return {
     checkOnMount: platform === 'arch',
-    canCheckAutomatically: async () => test.grant,
     onManualCheck(listener: () => void) {
       requestCheck = listener;
       return Promise.resolve(() => {
         requestCheck = undefined;
       });
     },
-    subscribeAutomatic(listener: (eligible: boolean) => void) {
-      setEligible = listener;
-      listener(platform === 'mac' || platform === 'mac-held');
-      return () => {
-        setEligible = undefined;
-      };
+    observeAutomatic(listener) {
+      return observeMacAutomaticUpdates(
+        (notify) => {
+          observeAccess = notify;
+          if (platform === 'mac-billing')
+            notify({ account: 'buyer', paidUntil: test.paidUntil });
+          else test.setEligible(platform === 'mac' || platform === 'mac-held');
+          return () => {
+            observeAccess = undefined;
+          };
+        },
+        async () => test.grant,
+        async (account) =>
+          observeAccess?.({ account, paidUntil: test.paidUntil }),
+        listener,
+      );
     },
     async check() {
       evidence.checks++;

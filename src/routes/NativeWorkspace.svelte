@@ -6,6 +6,7 @@
   import { getAppearance } from '../lib/platform/appearance-context';
   import Workspace from '#lib/components/Workspace.svelte';
   import DesktopUpdate from '../lib/components/DesktopUpdate.svelte';
+  import type { DesktopUpdateAccess } from '../lib/platform/desktop-update-policy';
   import type { CloseAdapter } from '../lib/platform/lifecycle';
   import type { Repository } from '../lib/platform/workspace';
   import type { AuthPort, SyncPort } from '../lib/sync/service-types';
@@ -29,8 +30,8 @@
   let desktopUpdates: DesktopUpdatePort | undefined = $state();
   let updateWorkspace: DesktopUpdateWorkspace | undefined = $state();
   let updateModalOpen = $state(false);
-  const syncAccount = writable<string | null>(null);
-  let stopAccount: (() => void) | undefined;
+  const updateAccess = writable<DesktopUpdateAccess>(null);
+  let stopUpdateAccess: (() => void) | undefined;
   const appearance = getAppearance();
   let phase = $state<'idle' | 'opening' | 'failed' | 'ready'>('idle');
   let retryButton = $state<HTMLButtonElement>();
@@ -152,8 +153,10 @@
           return;
         }
         session = candidate;
-        if (isTauri() && !isLinuxDesktop())
-          stopAccount = candidate.observeEnabledSyncAccount(syncAccount.set);
+        if (mac)
+          stopUpdateAccess = candidate.observeDesktopUpdateAccess(
+            updateAccess.set,
+          );
         repository = candidate.repository;
         auth = candidate.auth;
         billing = candidate.billing;
@@ -179,15 +182,20 @@
     }
   }
   onMount(() => {
-    if (isTauri() && !stagingSyncConfiguration)
-      desktopUpdates = isLinuxDesktop()
-        ? { ...desktopUpdatePort, checkOnMount: true }
-        : macDesktopUpdates(syncAccount.subscribe);
+    if (mac)
+      desktopUpdates = macDesktopUpdates(
+        updateAccess.subscribe,
+        async (account) => {
+          await session?.refreshDesktopUpdateAccess(account);
+        },
+      );
+    else if (isTauri() && !stagingSyncConfiguration)
+      desktopUpdates = { ...desktopUpdatePort, checkOnMount: true };
     void open();
     return () => {
       clearTimeout(noticeTimer);
       openingController?.abort();
-      stopAccount?.();
+      stopUpdateAccess?.();
       session?.close();
     };
   });

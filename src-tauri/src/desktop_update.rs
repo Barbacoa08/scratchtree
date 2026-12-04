@@ -299,6 +299,18 @@ pub(crate) fn desktop_update_menu_ready(app: AppHandle) -> Result<()> {
 }
 
 #[tauri::command]
+pub(crate) fn desktop_update_channel_available(app: AppHandle) -> bool {
+    #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+    return mac::channel_available(&app);
+
+    #[cfg(not(all(target_os = "macos", target_arch = "aarch64")))]
+    {
+        let _ = app;
+        false
+    }
+}
+
+#[tauri::command]
 pub(crate) async fn desktop_update_alpha_eligible(app: AppHandle, account: String) -> bool {
     #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
     return tauri::async_runtime::spawn_blocking(move || mac::alpha_eligible(&app, &account))
@@ -532,7 +544,7 @@ pub(crate) mod mac {
     }
 
     pub(crate) fn setup_menu(app: &AppHandle) -> tauri::Result<()> {
-        if !matches!(channel(app), Ok(Some(_))) {
+        if !channel_available(app) {
             return Ok(());
         }
         let Some(menu) = app.menu() else {
@@ -561,8 +573,12 @@ pub(crate) mod mac {
         Ok(())
     }
 
+    pub(super) fn channel_available(app: &AppHandle) -> bool {
+        matches!(channel(app), Ok(Some(_)))
+    }
+
     pub(super) fn alpha_eligible(app: &AppHandle, account: &str) -> bool {
-        if !matches!(channel(app), Ok(Some(_))) {
+        if !channel_available(app) {
             return false;
         }
         let Ok(config) = app.path().app_config_dir() else {

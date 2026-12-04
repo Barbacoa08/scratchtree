@@ -1,3 +1,4 @@
+import { observeMacAutomaticUpdates } from '../../src/lib/platform/desktop-update-policy';
 import { WorkspaceController } from '../../src/lib/workspace/controller';
 import { PersistentSession } from '../../src/lib/sync/session';
 import { ScratchtreeDatabase } from '../../src/lib/sync/database';
@@ -51,10 +52,17 @@ export async function run(which: string) {
   };
   const staleRetry = which.startsWith('queued-retry-');
   const stagingRestart = which === 'staging-setup-restart';
+  const stagingOffline = which === 'staging-offline-startup';
   const stagingExpiryFault = which === 'staging-expiry-rebind';
   const staging =
-    which === 'staging-access' || stagingRestart || stagingExpiryFault;
+    which === 'staging-access' ||
+    stagingRestart ||
+    stagingExpiryFault ||
+    stagingOffline;
   let entitled = !stagingRestart;
+  let offline = false;
+  const firstOfflineStatus = latch();
+  let billingState: 'trial' | 'paid' | 'grace' | 'lifetime' = 'trial';
   let failPausedOpen = false;
   const pausedOpenAttempt = latch();
   let automaticCache: ScratchtreeDatabase | undefined;
@@ -246,6 +254,10 @@ export async function run(which: string) {
               'Bearer synthetic-token',
             'billing remains bound to the verified account',
           );
+          if (offline && path === '/api/account/status') {
+            firstOfflineStatus.release();
+            return new Response(null, { status: 503 });
+          }
           if (path === '/api/account/checkout')
             return Response.json({
               url: 'https://account.example.invalid/payments/#synthetic',
@@ -267,18 +279,24 @@ export async function run(which: string) {
           return Response.json({
             subject: who,
             email: 'dev@example.invalid',
-            state: entitled ? (verified ? 'trial' : 'setup') : 'expired',
+            state: entitled ? (verified ? billingState : 'setup') : 'expired',
             canSync: entitled,
-            accessUntil: new Date(
-              now +
-                (entitled
-                  ? stagingExpiryFault && verified
-                    ? 1500
-                    : 60000
-                  : -60000),
-            ).toISOString(),
+            accessUntil:
+              entitled && verified && billingState === 'lifetime'
+                ? null
+                : new Date(
+                    now +
+                      (entitled
+                        ? stagingExpiryFault && verified
+                          ? 1500
+                          : 60000
+                        : -60000),
+                  ).toISOString(),
             retainUntil: null,
-            automaticUpdates: entitled,
+            automaticUpdates:
+              entitled &&
+              verified &&
+              ['paid', 'lifetime'].includes(billingState),
             canCheckout: verified && !entitled,
             canResumeSetup: stagingRestart && restarts === 0,
             setupEndsAt: new Date(
@@ -431,6 +449,64 @@ export async function run(which: string) {
         transportModes.at(-1) === true,
         'sync is active after a verified grant',
       );
+      if (stagingOffline) {
+        s.close();
+        offline = true;
+        billingState = 'paid';
+        s = await open();
+        assert(
+          (await load()).items[0].markdown === 'local',
+          'offline startup opens the attached cache',
+        );
+        await firstOfflineStatus.wait;
+        let discoveries = 0;
+        const firstDiscovery = latch();
+        const firstUpdaterRefresh = latch();
+        const schedule = observeMacAutomaticUpdates(
+          (listener) => s.observeDesktopUpdateAccess(listener),
+          async () => false,
+          (account) =>
+            s
+              .refreshDesktopUpdateAccess(account)
+              .finally(() => setTimeout(firstUpdaterRefresh.release, 0)),
+          async ({ verify }) => {
+            if (await verify()) {
+              discoveries++;
+              firstDiscovery.release();
+            }
+          },
+        );
+        try {
+          await firstUpdaterRefresh.wait;
+          assert(
+            discoveries === 0,
+            'no updater discovery precedes a fresh paid receipt',
+          );
+          offline = false;
+          schedule.resume();
+          await Promise.race([
+            firstDiscovery.wait,
+            new Promise((_, reject) =>
+              setTimeout(
+                () =>
+                  reject(
+                    Error(
+                      'The same offline-started session did not discover after refocus.',
+                    ),
+                  ),
+                2000,
+              ),
+            ),
+          ]);
+          assert(
+            discoveries === 1,
+            'the same session discovers after a fresh paid receipt',
+          );
+        } finally {
+          schedule.stop();
+        }
+        return 'ok';
+      }
       const billing = s.billing!;
       const pullsBeforePause = pulls;
       entitled = false;
@@ -481,6 +557,16 @@ export async function run(which: string) {
         );
         return 'ok';
       }
+      const updateReceipts: Parameters<
+        Parameters<typeof s.observeDesktopUpdateAccess>[0]
+      >[0][] = [];
+      const stopUpdates = s.observeDesktopUpdateAccess((receipt) =>
+        updateReceipts.push(receipt),
+      );
+      assert(
+        updateReceipts.at(-1)?.paidUntil === null,
+        'trial does not enable automatic updates',
+      );
       await billing.refresh();
       assert(
         transportModes.at(-1) === false,
@@ -502,8 +588,38 @@ export async function run(which: string) {
           'https://account.example.invalid/payments/#synthetic',
         'expired account can access checkout',
       );
+      const buyer = updateReceipts.at(-1)?.account;
+      assert(
+        buyer,
+        'the signed-in account stays observable while billing pauses sync',
+      );
+      assert(
+        updateReceipts.at(-1)?.paidUntil === null,
+        'expired access disallows automatic updates',
+      );
       entitled = true;
-      await billing.refresh();
+      billingState = 'paid';
+      await s.refreshDesktopUpdateAccess(buyer!);
+      const paidThrough = updateReceipts.at(-1);
+      assert(
+        paidThrough?.account === buyer &&
+          (paidThrough?.paidUntil ?? 0) > Date.now(),
+        'the next paid receipt enables automatic updates for the same account',
+      );
+      billingState = 'grace';
+      await s.refreshDesktopUpdateAccess(buyer!);
+      assert(
+        updateReceipts.at(-1)?.paidUntil === null &&
+          transportModes.at(-1) === true,
+        'grace keeps sync enabled and clears automatic updates',
+      );
+      billingState = 'lifetime';
+      await s.refreshDesktopUpdateAccess(buyer!);
+      assert(
+        updateReceipts.at(-1)?.paidUntil === Infinity,
+        'lifetime enables automatic updates',
+      );
+      stopUpdates();
       assert(
         transportModes.at(-1) === true &&
           s.repository.viewEpoch === epoch &&
@@ -887,8 +1003,8 @@ export async function run(which: string) {
     }
     if (which === 'transport-retry') {
       const accounts: (string | null)[] = [];
-      const stop = s.observeEnabledSyncAccount((account) =>
-        accounts.push(account),
+      const stop = s.observeDesktopUpdateAccess((access) =>
+        accounts.push(access?.account ?? null),
       );
       assert(
         accounts.length === 1 && accounts[0] === null,
@@ -1349,7 +1465,7 @@ export async function run(which: string) {
       s = await open();
       const states: { value: SyncState; enabled: boolean }[] = [];
       let enabled = false;
-      s.observeEnabledSyncAccount((account) => (enabled = account !== null));
+      s.observeDesktopUpdateAccess((access) => (enabled = access !== null));
       s.sync.subscribe((value) => {
         states.push({ value, enabled });
         if (value.state === 'needs-sync') needsSync.release();
