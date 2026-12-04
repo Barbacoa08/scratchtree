@@ -1,5 +1,9 @@
 import { test, expect, type Locator, type Page } from '@playwright/test';
 
+// CodeMirror uses Ctrl+Y for Windows redo and Shift+Mod+Z on Mac/Linux.
+const redoKey =
+  process.platform === 'win32' ? 'Control+y' : 'ControlOrMeta+Shift+Z';
+
 const capture = (page: Page) =>
   page.getByRole('textbox', { name: 'New note Markdown' });
 const source = (page: Page, inline = false) =>
@@ -68,19 +72,20 @@ for (const inline of [false, true]) {
     await page.keyboard.type('`');
     await expect.poll(() => source(page, inline)).toBe('```\n```');
     expect((await caret(editor)).position).toBe(3);
-    await editor.press('Meta+z');
+    await editor.press('ControlOrMeta+z');
     await expect.poll(() => source(page, inline)).toBe('``');
-    await editor.press('Meta+Shift+z');
+    await editor.press(redoKey);
     await expect.poll(() => source(page, inline)).toBe('```\n```');
     // CM's normal Redo caret is after its full insertion. Return to the opener
     // explicitly, then verify info typing and the existing code Enter policy.
-    await editor.press('Meta+Home');
+    await editor.press('ControlOrMeta+Home');
     await editor.press('End');
     await page.keyboard.type('js');
     await editor.press('Enter');
     await expect.poll(() => source(page, inline)).toBe('```js\n\n```');
     expect((await caret(editor)).position).toBe(6);
-    for (const key of ['Shift+Enter', 'Meta+Enter']) await editor.press(key);
+    for (const key of ['Shift+Enter', 'ControlOrMeta+Enter'])
+      await editor.press(key);
     await expect.poll(() => source(page, inline)).toBe('```js\n\n\n\n```');
   });
 }
@@ -134,15 +139,15 @@ for (const inline of [false, true]) {
         editor = page.getByRole('textbox', { name: 'Edit Markdown' });
       }
       await editor.focus();
-      await editor.press('Meta+Home');
+      await editor.press('ControlOrMeta+Home');
       await editor.press('ArrowDown');
       await editor.press('End');
       await page.keyboard.type('`');
       await expect.poll(() => source(page, inline)).toBe(expected);
       expect((await caret(editor)).position).toBe(9);
-      await editor.press('Meta+z');
+      await editor.press('ControlOrMeta+z');
       await expect.poll(() => source(page, inline)).toBe(original);
-      await editor.press('Meta+Shift+z');
+      await editor.press(redoKey);
       await expect.poll(() => source(page, inline)).toBe(expected);
     });
 
@@ -169,15 +174,15 @@ for (const inline of [false, true]) {
         editor = page.getByRole('textbox', { name: 'Edit Markdown' });
       }
       await editor.focus();
-      await editor.press('Meta+Home');
+      await editor.press('ControlOrMeta+Home');
       await editor.press('ArrowDown');
       await editor.press('End');
       await page.keyboard.type('`');
       await expect.poll(() => source(page, inline)).toBe(expected);
       expect((await caret(editor)).position).toBe(10);
-      await editor.press('Meta+z');
+      await editor.press('ControlOrMeta+z');
       await expect.poll(() => source(page, inline)).toBe(original);
-      await editor.press('Meta+Shift+z');
+      await editor.press(redoKey);
       await expect.poll(() => source(page, inline)).toBe(expected);
     });
 
@@ -206,7 +211,7 @@ for (const inline of [false, true]) {
         .toBe(spaces + '`````\n' + spaces + '`````');
     }
     await editor.fill('``\nexisting\n```');
-    await editor.press('Meta+Home');
+    await editor.press('ControlOrMeta+Home');
     await editor.press('End');
     await page.keyboard.type('``');
     await expect.poll(() => source(page, inline)).toBe('````\nexisting\n```');
@@ -227,7 +232,7 @@ test('inline/list/quote/fenced/selection contexts, IME, and read-only do not pai
     ['```\n``\n```', true, '```\n```\n```'],
   ] as const) {
     await editor.fill(original);
-    await editor.press('Meta+Home');
+    await editor.press('ControlOrMeta+Home');
     if (down) await editor.press('ArrowDown');
     await editor.press('End');
     await page.keyboard.type('`');
@@ -287,7 +292,7 @@ for (const inline of [false, true])
       editor = page.getByRole('textbox', { name: 'Edit Markdown' });
     }
     await editor.focus();
-    await editor.press('Meta+End');
+    await editor.press('ControlOrMeta+End');
     await editor.press('ArrowUp');
     await editor.press('Home');
     await editor.press('ArrowUp');
@@ -308,7 +313,7 @@ for (const inline of [false, true])
     ).toBe(true);
     expect(await source(page, inline)).toBe(original);
     await page.keyboard.type('x');
-    await editor.press('Meta+z');
+    await editor.press('ControlOrMeta+z');
     await expect.poll(() => source(page, inline)).toBe(original);
   });
 
@@ -330,17 +335,19 @@ for (const inline of [false, true])
         editor = page.getByRole('textbox', { name: 'Edit Markdown' });
       }
       await editor.focus();
-      await editor.press('Meta+Home');
+      await editor.press('ControlOrMeta+Home');
       if (fenced) await editor.press('ArrowDown');
       await editor.press('End');
       const expectedLines = fenced ? [3, 4, 4, 3, 2, 2] : [2, 3, 3, 2, 1, 1];
+      // Mod+Arrow moves by word on Linux/Windows, not to the line boundary.
+      const mac = process.platform === 'darwin';
       const keys = [
         'ArrowDown',
         'ArrowDown',
-        'Meta+ArrowLeft',
+        mac ? 'Meta+ArrowLeft' : 'Home',
         'ArrowUp',
         'ArrowUp',
-        'Meta+ArrowRight',
+        mac ? 'Meta+ArrowRight' : 'End',
       ];
       for (let i = 0; i < keys.length; i++) {
         await editor.press(keys[i]);
@@ -357,6 +364,6 @@ for (const inline of [false, true])
       }
       // Movement must neither alter source nor create a spurious Undo event.
       await page.keyboard.type('x');
-      await editor.press('Meta+z');
+      await editor.press('ControlOrMeta+z');
       await expect.poll(() => source(page, inline)).toBe(original);
     });
