@@ -1948,25 +1948,22 @@ html[data-theme='light'] .note-card.done .markdown-view {
   grid-template-columns: var(--workspace-sidebar-width) minmax(0, 1fr) 240px;
 }
 .workspace.groups-open.details-open {
-  grid-template-columns: var(--workspace-sidebar-width) minmax(
-      0,
-      1fr
-    ) 240px 240px;
+  grid-template-columns:
+    var(--workspace-sidebar-width) minmax(0, 1fr)
+    240px 240px;
 }
 @media (max-width: 650px) {
   .workspace.groups-open,
   .workspace.details-open {
     overflow-x: auto;
-    grid-template-columns: var(--workspace-sidebar-width) minmax(
-        8rem,
-        1fr
-      ) 240px;
+    grid-template-columns:
+      var(--workspace-sidebar-width) minmax(8rem, 1fr)
+      240px;
   }
   .workspace.groups-open.details-open {
-    grid-template-columns: var(--workspace-sidebar-width) minmax(
-        8rem,
-        1fr
-      ) 240px 240px;
+    grid-template-columns:
+      var(--workspace-sidebar-width) minmax(8rem, 1fr)
+      240px 240px;
   }
 }
 .group-shortcuts {

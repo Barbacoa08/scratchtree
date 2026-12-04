@@ -275,3 +275,74 @@ for (const key of ['Tab', 'Shift+Tab']) {
     }
   });
 }
+
+test('rail navigation retries the captured leaf and follows its tree through Trash', async ({
+  page,
+}) => {
+  await page.goto('/?fixture');
+  const capture = page.getByRole('textbox', { name: 'New note Markdown' });
+  await capture.waitFor();
+  await page.evaluate(async () => {
+    const { seed, controller } = (window as any).__test;
+    const tree = '10000000-0000-4000-8000-000000000001',
+      leaf = '10000000-0000-4000-8000-000000000002',
+      root = '10000000-0000-4000-8000-000000000003';
+    seed({
+      items: [
+        { id: tree, kind: 'tree', markdown: 'Project' },
+        { id: leaf, parentId: tree, markdown: 'Nested synthetic note' },
+        { id: root, markdown: 'Root synthetic note' },
+      ],
+      drafts: [],
+      undoDeleteIds: [],
+      groups: [{ id: 'favorites', name: 'Favorites', itemIds: [leaf, tree] }],
+    });
+    await controller.start();
+  });
+  await page.getByRole('button', { name: 'Show open tabs' }).click();
+  const rail = page.getByRole('complementary', {
+    name: 'Favorites and groups',
+  });
+  const nested = rail.getByRole('button', {
+    name: 'Nested synthetic note',
+    exact: true,
+  });
+  const stream = page.getByRole('region', { name: 'Note stream' });
+  await rail.getByRole('button', { name: 'Project', exact: true }).click();
+  await expect(page.getByRole('heading', { level: 1 })).toHaveText(
+    'Root / Project',
+  );
+  await page.getByRole('button', { name: 'Root', exact: true }).first().click();
+  await nested.click();
+  await expect(stream.locator('.note-card.selected')).toHaveText(
+    /Nested synthetic note/,
+  );
+  await expect(stream).toBeFocused();
+  await page.getByRole('button', { name: 'Root', exact: true }).first().click();
+  await capture.fill('keep outgoing draft');
+  await page.evaluate(() => {
+    (window as any).__test.repo.fail = 'checkpoint';
+  });
+  await nested.click();
+  await expect(page.getByRole('alert')).toContainText(/checkpoint failure/i);
+  await expect(capture).toHaveText('keep outgoing draft');
+  await page.evaluate(() => {
+    (window as any).__test.repo.fail = null;
+  });
+  await page.getByRole('button', { name: 'Retry action', exact: true }).click();
+  await expect(stream.locator('.note-card.selected')).toHaveText(
+    /Nested synthetic note/,
+  );
+  await page.evaluate(async () => {
+    const { repo, controller } = (window as any).__test;
+    await repo.deleteItem('10000000-0000-4000-8000-000000000001');
+    await controller.start();
+  });
+  await expect(nested).toHaveCount(0);
+  await page.evaluate(async () => {
+    const { repo, controller } = (window as any).__test;
+    await repo.restoreItem('10000000-0000-4000-8000-000000000001');
+    await controller.start();
+  });
+  await expect(nested).toBeVisible();
+});
