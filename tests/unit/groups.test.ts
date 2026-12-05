@@ -202,3 +202,41 @@ describe('group commands', () => {
     ]);
   });
 });
+
+it('moves a visible membership atomically, preserves hidden members, and rejects a stale retry', () => {
+  const s = {
+    ...workspace(),
+    groups: [
+      { ...favorites, itemIds: [leafId, otherId] },
+      { ...first, itemIds: [] },
+    ],
+  };
+  deleteItem(s, treeId);
+  const before = structuredClone(s);
+  const move = {
+    type: 'editGroupMemberships',
+    edits: [
+      { groupId: favorites.id, before: [leafId, otherId], after: [leafId] },
+      { groupId: firstId, before: [], after: [otherId] },
+    ],
+    liveIds: [otherId],
+  } as const;
+  const edit = groupRules.captureGroupHistory(s, move)!;
+  const attempt = { id: crypto.randomUUID(), inverse: edit.undo };
+  const stale = structuredClone(s);
+  stale.groups[1].itemIds = [leafId];
+  const unchanged = structuredClone(stale);
+  expect(() => groupRules.applyGroupWrite(stale, move, attempt, false)).toThrow(
+    groupRules.GroupChangedError,
+  );
+  expect(stale).toEqual(unchanged);
+  expect(groupRules.applyGroupWrite(s, move, attempt, false)).toBe(true);
+  expect(groupRules.applyGroupWrite(s, move, attempt, true)).toBe(false);
+  expect(s.groups.map(({ itemIds }) => itemIds)).toEqual([[leafId], [otherId]]);
+  expect(groupRules.applyGroupCommand(s, edit.undo)).toBe(true);
+  expect(s).toEqual(before);
+  expect(() => groupRules.applyGroupWrite(s, move, attempt, true)).toThrow(
+    groupRules.GroupChangedError,
+  );
+  expect(s).toEqual(before);
+});

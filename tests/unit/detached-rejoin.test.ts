@@ -1,4 +1,8 @@
 import { describe, expect, it } from 'vitest';
+import {
+  reverseMembershipEdit,
+  type GroupCommand,
+} from '../../src/lib/domain/groups';
 import { planRejoin, reconcileTransfer } from '../../src/lib/sync/rejoin';
 import { MAX_SOURCE, type Item } from '../../src/lib/domain/notes';
 import { encodeCloudBackup } from '../../src/lib/sync/backup';
@@ -548,4 +552,60 @@ it('archives memberships when the local group ID collides with another group', (
     admitted: [],
     conflicts: journal,
   });
+});
+
+it('rejoins an atomic group move and its inverse, retaining both when either captured group changed', async () => {
+  const { groupHistorySuccessors, groupOutcomeMatches } =
+    await import('../../src/lib/sync/group-metadata');
+  const other = { ...item, id: crypto.randomUUID(), position: 1 };
+  const source = { id: 'favorites', name: 'Favorites', itemIds: [id] };
+  const target = {
+    id: crypto.randomUUID(),
+    name: 'Weekly',
+    itemIds: [] as string[],
+  };
+  const original = { ...lib(item, other), groups: [source, target] };
+  const cross = {
+    type: 'editGroupMemberships' as const,
+    edits: [
+      { groupId: source.id, before: [id], after: [] },
+      { groupId: target.id, before: [], after: [id] },
+    ],
+  };
+  const invert = reverseMembershipEdit(cross.edits);
+  const make = (sequence: number, command: GroupCommand): PendingIntent => ({
+    ...field('setItemDone', sequence),
+    command: {
+      kind: 'changeGroups',
+      command,
+      attempt: { id: crypto.randomUUID() },
+    },
+    expected: { items: [], orders: [], purgedIds: [] },
+  });
+  const move = make(1, cross);
+  const undo = make(2, invert);
+  const result = planRejoin(original, original, original, [move, undo]);
+  expect(result.library).toEqual(original);
+  expect(result.admitted).toEqual([move, undo]);
+  expect(groupHistorySuccessors(original, cross, [undo])).toEqual([undo]);
+  expect(
+    groupOutcomeMatches(
+      {
+        groups: [
+          { ...source, itemIds: [] },
+          { ...target, itemIds: [other.id, id] },
+        ],
+      },
+      cross,
+    ),
+  ).toBe(true);
+  const changed = {
+    ...original,
+    groups: [source, { ...target, itemIds: [other.id] }],
+  };
+  const conflict = planRejoin(original, original, changed, [move, undo]);
+  expect(groupHistorySuccessors(changed, cross, [undo])).toEqual([undo]);
+  expect(conflict.library).toEqual(changed);
+  expect(conflict.admitted).toEqual([]);
+  expect(conflict.conflicts).toEqual([move, undo]);
 });

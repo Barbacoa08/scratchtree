@@ -96,14 +96,8 @@ test('copy retains card selection without a stream ring or text range', async ({
     'none',
   );
   await expect(card).toHaveCSS('outline-style', 'solid');
-  const copyOutline = await card.evaluate((el) => {
-    const { outlineColor, outlineWidth } = getComputedStyle(el);
-    return { color: outlineColor, width: outlineWidth };
-  });
-  expect([
-    { color: 'rgb(105, 122, 139)', width: '1px' },
-    { color: 'rgb(146, 202, 255)', width: '2px' },
-  ]).toContainEqual(copyOutline);
+  await expect(card).toHaveCSS('outline-color', 'rgb(146, 202, 255)');
+  await expect(card).toHaveCSS('outline-width', '2px');
   await page.keyboard.press('ArrowDown');
   await page.keyboard.press('e');
   await expect(

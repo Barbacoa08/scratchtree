@@ -14,7 +14,7 @@ async function expectSurface(surface: Locator, theme: string) {
 }
 
 for (const theme of ['light', 'dark']) {
-  test(`${theme} selected notes use a slate hairline until the editor takes focus`, async ({
+  test(`${theme} pointer selection uses blue with stream focus and slate with Search focus`, async ({
     page,
   }) => {
     await page.goto('/?fixture');
@@ -34,6 +34,9 @@ for (const theme of ['light', 'dark']) {
       theme === 'light' ? 'rgb(107, 123, 138)' : 'rgb(105, 122, 139)';
 
     await note.click();
+    await expect(stream).toBeFocused();
+    await expect(note).toHaveCSS('outline-width', '2px');
+    await expect(note).toHaveCSS('outline-color', focus);
     await page.getByRole('searchbox').focus();
     await expect(note).toHaveClass(/selected/);
     await expect(note).toHaveCSS('outline-width', '1px');
@@ -55,6 +58,10 @@ for (const theme of ['light', 'dark']) {
     await page.getByRole('button', { name: 'Pink', exact: true }).click();
     await page.getByRole('searchbox').focus();
     await expect(note).toHaveCSS('outline-style', 'none');
+    await expect(note).toHaveCSS('border-color', 'rgb(216, 148, 189)');
+    await note.click();
+    await expect(note).toHaveCSS('outline-width', '2px');
+    await expect(note).toHaveCSS('outline-color', focus);
     await expect(note).toHaveCSS('border-color', 'rgb(216, 148, 189)');
   });
 

@@ -1,8 +1,9 @@
 import {
-  applyGroupCommand,
+  applyGroupWrite,
   workspaceGroups,
   GroupChangedError,
   type GroupCommand,
+  type GroupWriteAttempt,
 } from '../domain/groups';
 import {
   hasGroupData,
@@ -1184,7 +1185,7 @@ export class DexieRepository implements Repository {
   ): string[] {
     switch (c.kind) {
       case 'changeGroups':
-        applyGroupCommand(s, c.command);
+        applyGroupWrite(s, c.command, c.attempt, replay);
         break;
       case 'replaceLibrary':
         throw new Error('Library replacement requires a staged restore.');
@@ -1477,7 +1478,10 @@ export class DexieRepository implements Repository {
         this.read(commandEpoch),
       );
       const fingerprint = await digest({ epoch: before.epoch, command });
-      const tracked = !!historyOperationId(command);
+      const structureTracked = !!historyOperationId(command);
+      const tracked =
+        structureTracked ||
+        (command.kind === 'changeGroups' && !!command.attempt);
       if (tracked && fingerprint === this.lastHistoryWrite) {
         this.apply(before.snapshot, command, true);
         return { workspace: before.snapshot, removedIds: [] };
@@ -1553,7 +1557,7 @@ export class DexieRepository implements Repository {
           removedIds,
           indexed,
         );
-        if (tracked || command.kind === 'reorderItem') {
+        if (structureTracked || command.kind === 'reorderItem') {
           const [start, finish] = await Promise.all([
             digest(rules.structuralItems(before.snapshot)),
             digest(rules.structuralItems(after.snapshot)),
@@ -1698,10 +1702,12 @@ export class DexieRepository implements Repository {
       return result;
     });
   }
-  changeGroups(command: GroupCommand) {
-    return this.mutate({ kind: 'changeGroups', command }).then(
-      (x) => x.workspace,
-    );
+  changeGroups(command: GroupCommand, attempt?: GroupWriteAttempt) {
+    return this.mutate({
+      kind: 'changeGroups',
+      command,
+      ...(attempt && { attempt }),
+    }).then((x) => x.workspace);
   }
   saveItemSource(id: string, markdown: string, draft: DraftAck) {
     return this.mutate({ kind: 'saveItemSource', id, markdown, draft }).then(

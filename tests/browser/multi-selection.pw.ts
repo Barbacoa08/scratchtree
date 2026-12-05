@@ -63,6 +63,12 @@ test('Command toggles membership while only the primary exposes single-item acti
     .getByRole('button', { name: 'Reorder note', exact: true })
     .click({ modifiers: ['Meta'] });
   await expect.poll(() => selected(page)).toEqual([ids[0], ids[2]]);
+  await expect(card(page, ids[0])).toHaveCSS('outline-width', '1px');
+  await expect(card(page, ids[2])).toHaveCSS('outline-width', '2px');
+  await expect(card(page, ids[2])).toHaveCSS(
+    'outline-color',
+    'rgb(146, 202, 255)',
+  );
   await expect(
     card(page, ids[0]).getByRole('button', {
       name: 'Delete note',
