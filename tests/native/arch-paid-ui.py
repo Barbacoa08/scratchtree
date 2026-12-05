@@ -2,7 +2,7 @@
 """Exercise the installed Arch Preview against a synthetic paid staging account.
 
 Run as a disposable, unprivileged user inside a private X11 and D-Bus session.
-The operator supplies account, remote-note, and code as private files in /probe.
+The operator supplies account, remote-note, and code as private files in /dev/shm/probe.
 """
 
 import os
@@ -15,7 +15,7 @@ from contextlib import contextmanager
 from pathlib import Path
 
 
-PROBE = Path("/probe")
+PROBE = Path("/dev/shm/probe")
 DESKTOP = "/usr/share/applications/Scratchtree Preview.desktop"
 BINARY = "/usr/bin/scratchtree-preview"
 NULL = subprocess.DEVNULL

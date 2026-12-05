@@ -48,22 +48,23 @@ DOCKER
 # Only public, fixed phase markers go to Actions. App output stays in the guest.
 launch() {
   sudo podman run -d --name "$container" --cap-drop=all \
-    --tmpfs /probe:rw,nosuid,nodev,noexec,uid=1000,gid=1000,mode=0700 \
     -e "ARCH_PROBE_MARKER=$marker" "$container" sleep infinity >/dev/null
   sudo podman exec "$container" bash -ec '
     test "$(uname -m)" = x86_64
+    test "$(stat -f -c %T /dev/shm)" = tmpfs
+    mkdir -m 700 /dev/shm/probe
     test "$(pacman -Qoq /usr/bin/scratchtree-preview)" = scratchtree-preview
     grep -aFq tech.barbajoe.scratchtree.syncstagingarch /usr/bin/scratchtree-preview
     pacman -Q scratchtree-preview webkit2gtk-4.1
   '
   for name in account remote-note; do
-    sudo podman exec -i "$container" sh -c 'umask 077; cat > "/probe/$1"' sh "$name" < "$inputs/$name"
+    sudo podman exec -i "$container" sh -c 'umask 077; cat > "/dev/shm/probe/$1"' sh "$name" < "$inputs/$name"
   done
   sudo podman exec -d "$container" sh -c '
     umask 077
-    dbus-run-session -- xvfb-run -a -s "-screen 0 1440x960x24" python /usr/local/bin/arch-paid-ui.py > /probe/ui.log 2>&1
-    echo "$?" > /probe/exit-code.tmp
-    mv /probe/exit-code.tmp /probe/exit-code
+    dbus-run-session -- xvfb-run -a -s "-screen 0 1440x960x24" python /usr/local/bin/arch-paid-ui.py > /dev/shm/probe/ui.log 2>&1
+    echo "$?" > /dev/shm/probe/exit-code.tmp
+    mv /dev/shm/probe/exit-code.tmp /dev/shm/probe/exit-code
   '
   wait_for need-code 270
 }
@@ -71,21 +72,21 @@ launch() {
 wait_for() {
   local flag=$1 deadline=$((SECONDS + $2))
   while ((SECONDS < deadline)); do
-    if sudo podman exec "$container" test -f "/probe/$flag"; then return 0; fi
-    if sudo podman exec "$container" test -f /probe/exit-code; then break; fi
+    if sudo podman exec "$container" test -f "/dev/shm/probe/$flag"; then return 0; fi
+    if sudo podman exec "$container" test -f /dev/shm/probe/exit-code; then break; fi
     sleep 2
   done
   echo "The installed app did not reach $flag."
   # Print only known-safe status labels, never the account UI or program log.
-  sudo podman exec "$container" sh -c 'grep -E "^PHASE: [a-z-]{1,48}$" /probe/ui.log | tail -8' || true
+  sudo podman exec "$container" sh -c 'grep -E "^PHASE: [a-z-]{1,48}$" /dev/shm/probe/ui.log | tail -8' || true
   return 1
 }
 
 verify() {
-  sudo podman exec -i "$container" sh -c 'umask 077; cat > /probe/code.tmp && mv /probe/code.tmp /probe/code' < "$inputs/code"
+  sudo podman exec -i "$container" sh -c 'umask 077; cat > /dev/shm/probe/code.tmp && mv /dev/shm/probe/code.tmp /dev/shm/probe/code' < "$inputs/code"
   wait_for done 690
   wait_for exit-code 20
-  sudo podman exec "$container" sh -c 'test "$(cat /probe/exit-code)" = 0'
+  sudo podman exec "$container" sh -c 'test "$(cat /dev/shm/probe/exit-code)" = 0'
   echo "Paid status, remote note, saved upload, and relaunch verified on packaged Arch: $marker"
 }
 
