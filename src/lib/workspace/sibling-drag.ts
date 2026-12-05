@@ -1,6 +1,11 @@
 import type { Item, Location, WorkspaceSnapshot } from '../domain/notes';
 import { directEntries, itemLocation } from '../domain/hierarchy';
 export type DropPlacement = 'before' | 'after' | 'inside';
+
+export function dropEdge(element: Element, clientY: number) {
+  const rect = element.getBoundingClientRect();
+  return clientY < rect.top + rect.height / 2 ? 'before' : 'after';
+}
 export interface SiblingDrop {
   ids: readonly string[];
   group: Location;

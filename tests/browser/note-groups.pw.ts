@@ -14,7 +14,7 @@ test('Favorites stays available and named groups can be created', async ({
   await dialog
     .getByRole('textbox', { name: 'Group name' })
     .fill('Release week');
-  await dialog.getByRole('button', { name: 'Create “Release week”' }).click();
+  await dialog.getByRole('textbox', { name: 'Group name' }).press('Enter');
   await expect(
     rail.getByRole('button', { name: 'Release week', exact: true }),
   ).toBeVisible();
@@ -47,14 +47,13 @@ test('groups retain notes, expose membership actions, and undo deletion at 800px
     await rail.getByRole('button', { name: /New group/ }).click();
     const dialog = page.getByRole('dialog', { name: 'New group' });
     await dialog.getByRole('textbox', { name: 'Group name' }).fill(name);
-    await dialog.getByRole('button', { name: `Create “${name}”` }).click();
+    await dialog.getByRole('textbox', { name: 'Group name' }).press('Enter');
   }
   await note.click({ button: 'right' });
   await page.getByRole('menuitem', { name: /Add to group/ }).click();
-  await page
-    .getByRole('dialog', { name: 'Add to group' })
-    .getByRole('button', { name: 'Release', exact: true })
-    .click();
+  const add = page.getByRole('dialog', { name: 'Add to group' });
+  await add.getByRole('option', { name: 'Release', exact: true }).click();
+  await add.getByRole('button', { name: 'Add to group' }).click();
   await expect(
     rail.getByRole('button', {
       name: 'Remove Synthetic release note from Release',
@@ -68,10 +67,12 @@ test('groups retain notes, expose membership actions, and undo deletion at 800px
   await expect(
     rail.getByRole('button', { name: 'Release', exact: true }),
   ).toHaveCount(0);
-  await rail.getByRole('button', { name: 'Undo' }).press('Enter');
+  await expect(rail.getByRole('button', { name: 'Undo' })).toHaveCount(0);
+  await expect(rail).not.toContainText('Group deleted');
+  await page.getByRole('button', { name: 'Undo', exact: true }).click();
   await expect(
     rail.getByRole('button', { name: 'Release', exact: true }),
-  ).toBeFocused();
+  ).toBeVisible();
   await expect(
     rail.getByRole('button', {
       name: 'Remove Synthetic release note from Release',
@@ -232,7 +233,7 @@ test('removing a membership and deleting its group restore keyboard focus', asyn
   await rail.getByRole('button', { name: /New group/ }).click();
   const dialog = page.getByRole('dialog', { name: 'New group' });
   await dialog.getByRole('textbox', { name: 'Group name' }).fill('To delete');
-  await dialog.getByRole('button', { name: 'Create “To delete”' }).click();
+  await dialog.getByRole('textbox', { name: 'Group name' }).press('Enter');
   const deleteGroup = rail.getByRole('button', {
     name: 'Delete group To delete',
   });
@@ -389,4 +390,217 @@ test('group headers use the tree sidebar chevron in both disclosure states', asy
   await group.click();
   await expect(group).toHaveAttribute('aria-expanded', 'true');
   expect(await icon(group)).toEqual(await icon(tree));
+});
+
+async function seedGroupNotes(page: import('@playwright/test').Page) {
+  await page.goto('/?fixture');
+  await page.getByRole('textbox', { name: 'New note Markdown' }).waitFor();
+  await page.evaluate(async () => {
+    const { seed, controller } = (window as any).__test;
+    const ids = Array.from({ length: 4 }, () => crypto.randomUUID());
+    seed({
+      items: [
+        { id: ids[0], markdown: 'Plan' },
+        { id: ids[1], markdown: 'Review' },
+      ],
+      groups: [
+        { id: 'favorites', name: 'Favorites', itemIds: ids.slice(0, 2) },
+        { id: ids[2], name: 'Launch', itemIds: [] },
+        { id: ids[3], name: 'Reference', itemIds: [ids[0]] },
+      ],
+      drafts: [],
+      undoDeleteIds: [],
+    });
+    await controller.start();
+  });
+  await page.getByRole('button', { name: 'Show open tabs' }).click();
+  return page.getByRole('complementary', { name: 'Favorites and groups' });
+}
+
+test('group membership drag reorders and moves entries without moving the notes', async ({
+  page,
+}) => {
+  const rail = await seedGroupNotes(page);
+  const planGrip = rail.getByRole('button', { name: 'Move Plan in Favorites' });
+  const favorites = rail.getByRole('region', { name: 'Favorites' });
+  const review = favorites.getByRole('button', { name: 'Review', exact: true });
+  const order = (section: Locator) => section.locator('button.entry');
+  await expect(order(favorites)).toHaveText(['Plan', 'Review']);
+  await favorites.getByRole('button', { name: 'Plan', exact: true }).hover();
+  await planGrip.dragTo(review, {
+    steps: 12,
+    targetPosition: { x: 12, y: 22 },
+  });
+  await expect(order(favorites)).toHaveText(['Review', 'Plan']);
+
+  const launch = rail.getByRole('region', { name: 'Launch' });
+  await launch.getByRole('button', { name: 'Launch', exact: true }).click();
+  await favorites.getByRole('button', { name: 'Plan', exact: true }).hover();
+  await planGrip.dragTo(
+    launch.getByRole('button', { name: 'Launch', exact: true }),
+    { steps: 12 },
+  );
+  await expect(order(favorites)).toHaveText(['Review']);
+  await launch.getByRole('button', { name: 'Launch', exact: true }).click();
+  await expect(order(launch)).toHaveText(['Plan']);
+
+  const launchPlan = launch.getByRole('button', { name: 'Plan', exact: true });
+  const movedGrip = launch.getByRole('button', { name: 'Move Plan in Launch' });
+  const stream = page.getByRole('region', { name: 'Note stream' });
+  await launchPlan.hover();
+  await movedGrip.dragTo(
+    stream.getByRole('article', { name: 'Saved note' }).first(),
+    { steps: 12 },
+  );
+  await expect(order(launch)).toHaveText(['Plan']);
+  await launchPlan.hover();
+  await movedGrip.dragTo(
+    rail.getByRole('button', { name: 'Reference', exact: true }),
+    { steps: 12 },
+  );
+  await expect(order(launch)).toHaveText(['Plan']);
+  await expect(stream.getByRole('article', { name: 'Saved note' })).toHaveText([
+    /Plan/,
+    /Review/,
+  ]);
+
+  await page.getByRole('button', { name: 'Undo', exact: true }).click();
+  await expect(order(favorites)).toHaveText(['Review', 'Plan']);
+  await page.getByRole('button', { name: 'Undo', exact: true }).click();
+  await expect(order(favorites)).toHaveText(['Plan', 'Review']);
+  await page.getByRole('button', { name: 'Redo', exact: true }).click();
+  await expect(order(favorites)).toHaveText(['Review', 'Plan']);
+});
+
+test('Add to group stages enabled choices with Move dialog keys and fixed geometry', async ({
+  page,
+}) => {
+  const rail = await seedGroupNotes(page);
+  const note = page
+    .getByRole('article', { name: 'Saved note' })
+    .filter({ hasText: 'Plan' });
+  await note.click();
+  await page.keyboard.press('g');
+  const dialog = page.getByRole('dialog', { name: 'Add to group' });
+  const search = dialog.getByRole('searchbox', {
+    name: 'Find or create a group',
+  });
+  const list = dialog.getByRole('listbox', { name: 'Groups' });
+  const submit = dialog.getByRole('button', { name: 'Add to group' });
+  await expect(search).toBeFocused();
+  const bounds = () =>
+    Promise.all([
+      dialog.boundingBox(),
+      search.boundingBox(),
+      list.boundingBox(),
+      submit.boundingBox(),
+    ]);
+  const geometry = await bounds();
+  await expect(list.getByRole('option', { name: /Favorites/ })).toHaveAttribute(
+    'aria-disabled',
+    'true',
+  );
+  await search.press('ArrowDown');
+  await expect(list).toBeFocused();
+  await expect(list.getByRole('option', { name: 'Launch' })).toHaveAttribute(
+    'aria-selected',
+    'true',
+  );
+  await list.press('ArrowUp');
+  await expect(search).toBeFocused();
+  await search.fill('Favorites');
+  await expect(submit).toBeDisabled();
+  expect(await bounds()).toEqual(geometry);
+  await search.fill('Next sprint');
+  await search.press('Tab');
+  await expect(list).toBeFocused();
+  await list.press('Enter');
+  await expect(
+    rail.getByRole('button', { name: 'Remove Plan from Next sprint' }),
+  ).toBeVisible();
+  await expect(page.getByRole('region', { name: 'Note stream' })).toBeFocused();
+});
+
+test('the grip activates keyboard movement and restores focus to the moved member', async ({
+  page,
+}) => {
+  const rail = await seedGroupNotes(page);
+  const grip = rail.getByRole('button', { name: 'Move Plan in Favorites' });
+  await grip.press('Enter');
+  await expect(grip).toHaveAttribute('aria-pressed', 'true');
+  await grip.press('ArrowRight');
+  const moved = rail.getByRole('button', { name: 'Move Plan in Launch' });
+  await expect(moved).toBeFocused();
+  await expect(moved).toHaveAttribute('aria-pressed', 'false');
+});
+
+test('Add to group keeps its target through a failed write and Retry', async ({
+  page,
+}) => {
+  const rail = await seedGroupNotes(page);
+  await page
+    .getByRole('article', { name: 'Saved note' })
+    .filter({ hasText: 'Plan' })
+    .click();
+  await page.keyboard.press('g');
+  const dialog = page.getByRole('dialog', { name: 'Add to group' });
+  const search = dialog.getByRole('searchbox');
+  await page.evaluate(() => {
+    (window as any).__test.repo.fail = 'groups';
+  });
+  await search.press('Enter');
+  await expect(dialog.getByRole('alert')).toContainText(
+    'Synthetic local groups failure',
+  );
+  await expect(search).toBeDisabled();
+  await expect(
+    rail.getByRole('button', {
+      name: 'Remove Plan from Launch',
+      includeHidden: true,
+    }),
+  ).toHaveCount(0);
+  await page.evaluate(() => {
+    (window as any).__test.repo.fail = null;
+  });
+  await dialog.getByRole('button', { name: 'Retry add' }).click();
+  await expect(dialog).toHaveCount(0);
+  await expect(
+    rail.getByRole('button', { name: 'Remove Plan from Launch' }),
+  ).toBeVisible();
+});
+
+test('Add to group does not submit a different row when the staged group disappears', async ({
+  page,
+}) => {
+  const rail = await seedGroupNotes(page);
+  await page
+    .getByRole('article', { name: 'Saved note' })
+    .filter({ hasText: 'Review' })
+    .click();
+  await page.keyboard.press('g');
+  const dialog = page.getByRole('dialog', { name: 'Add to group' });
+  const search = dialog.getByRole('searchbox');
+  await expect(dialog.getByRole('option', { name: 'Launch' })).toHaveAttribute(
+    'aria-selected',
+    'true',
+  );
+  await page.evaluate(async () => {
+    const { controller } = (window as any).__test;
+    const groups = controller.state.snapshot.groups;
+    await controller.changeGroups({
+      type: 'deleteGroup',
+      group: groups[1],
+      before: groups.map(({ id }: { id: string }) => id),
+    });
+  });
+  await expect(dialog.getByRole('option', { name: 'Launch' })).toHaveCount(0);
+  await expect(
+    dialog.getByRole('button', { name: 'Add to group' }),
+  ).toBeDisabled();
+  await search.press('Enter');
+  await expect(dialog).toBeVisible();
+  await search.press('Escape');
+  await expect(
+    rail.getByRole('button', { name: 'Remove Review from Reference' }),
+  ).toHaveCount(0);
 });

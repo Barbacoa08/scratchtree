@@ -1,7 +1,11 @@
 import {
+  captureGroupHistory,
   GroupChangedError,
+  groupStateMatches,
   workspaceGroups,
   type GroupCommand,
+  type GroupHistoryEdit,
+  type GroupWriteAttempt,
 } from '../domain/groups';
 import {
   captureMoveProof,
@@ -70,14 +74,18 @@ export type WorkspaceOperation =
   | 'restore';
 class ChangedGroupDeletion extends Error {}
 
-type HistoryAction = 'Move' | 'Reorder' | 'Delete';
-type HistoryEntry = {
-  id: string;
-  action: HistoryAction;
-  edit: HistoryEdit;
-  // Redo may need to promote this destination again after the user exits it.
-  promotionCandidate?: string;
-};
+type NoteHistoryAction = 'Move' | 'Reorder' | 'Delete';
+type GroupHistoryAction = 'Change groups';
+type HistoryAction = NoteHistoryAction | GroupHistoryAction;
+type HistoryEntry =
+  | {
+      id: string;
+      action: NoteHistoryAction;
+      edit: HistoryEdit;
+      // Redo may need to promote this destination again after the user exits it.
+      promotionCandidate?: string;
+    }
+  | { id: string; action: GroupHistoryAction; groupEdit: GroupHistoryEdit };
 const WORKSPACE_HISTORY_LIMIT = 10;
 
 type CompletionIntent =
@@ -125,11 +133,8 @@ export interface MoveConfirmation {
   message: string;
 }
 
-type GroupRestore = Extract<GroupCommand, { type: 'restoreGroup' }>;
-
 export interface ViewState {
   groupFeedback: { message: string } | null;
-  deletedGroupUndo: GroupRestore | null;
   snapshot: WorkspaceSnapshot;
   moveConfirmation: MoveConfirmation | null;
   undoAction: HistoryAction | null;
@@ -162,7 +167,6 @@ export interface ViewState {
 export class WorkspaceController {
   state: ViewState = {
     groupFeedback: null,
-    deletedGroupUndo: null,
     snapshot: emptyWorkspace(),
     moveConfirmation: null,
     undoAction: null,
@@ -256,7 +260,6 @@ export class WorkspaceController {
     const replaced = next.cacheGeneration !== previous.cacheGeneration;
     if (replaced) {
       this.sidebarSearch = new ScopedNoteSearch();
-      next.deletedGroupUndo = null;
       next.groupFeedback = null;
     }
     if (
@@ -1933,67 +1936,69 @@ export class WorkspaceController {
   }
   changeGroups(command: GroupCommand) {
     const captured = structuredClone(command);
+    const epoch = this.snapshotEpoch;
+    const id = crypto.randomUUID();
+    let edit: GroupHistoryEdit | null | undefined;
+    const attempt: GroupWriteAttempt = { id };
     return this.itemMetadata(
       'groups',
-      () => this.repo.changeGroups(captured),
-      () => {
-        let message: string;
-        let undo = this.state.deletedGroupUndo;
-        switch (captured.type) {
-          case 'deleteGroup':
-            message = `Deleted ${captured.group.name}. Undo is available in Favorites and groups.`;
-            undo = {
-              type: 'restoreGroup',
-              group: captured.group,
-              before: captured.before.filter((id) => id !== captured.group.id),
-              index: captured.before.indexOf(captured.group.id),
-            };
-            break;
-          case 'restoreGroup':
-            message = `Restored ${captured.group.name}.`;
-            undo = null;
-            break;
-          case 'createGroup':
-            message = `Created ${captured.group.name}.`;
-            break;
-          case 'reorderGroups':
-            message = 'Updated group order.';
-            break;
-          case 'setGroupMembership': {
-            const name =
-              workspaceGroups(this.state.snapshot).find(
-                (group) => group.id === captured.groupId,
-              )?.name ?? 'group';
-            const count = captured.itemIds.length;
-            const notes = `${count} ${count === 1 ? 'note' : 'notes'}`;
-            message = captured.present
-              ? `Added ${notes} to ${name}.`
-              : `Removed ${notes} from ${name}.`;
-            break;
-          }
+      async () => {
+        if (this.snapshotEpoch !== epoch || this.repo.viewEpoch !== epoch)
+          throw new GroupChangedError();
+        if (edit === undefined) {
+          edit = captureGroupHistory(this.state.snapshot, captured);
+          if (
+            captured.type !== 'editGroupMemberships' &&
+            captured.type !== 'setGroupMembership'
+          )
+            attempt.inverse = edit?.undo;
+          if (
+            captured.type === 'setGroupMembership' &&
+            edit?.redo.type === 'editGroupMemberships'
+          )
+            attempt.membership = edit.redo.edits[0];
         }
-        return {
-          status: message,
-          groupFeedback: { message },
-          deletedGroupUndo: undo,
-        };
+        if (!edit) return this.state.snapshot;
+        const saved = await this.repo.changeGroups(captured, attempt);
+        if (this.snapshotEpoch === epoch && this.repo.viewEpoch === epoch) {
+          if (groupStateMatches(saved, edit.redo))
+            this.pushHistory({ id, action: 'Change groups', groupEdit: edit });
+          else this.resetHistory();
+        }
+        return saved;
+      },
+      () => {
+        const message = this.groupStatus(captured);
+        return { status: message, groupFeedback: { message } };
       },
     );
   }
-  undoGroupDelete() {
-    const undo = this.state.deletedGroupUndo;
-    if (!undo) return Promise.resolve(false);
-    const before = workspaceGroups(this.state.snapshot).map(({ id }) => id);
-    const existing = new Set(this.state.snapshot.items.map(({ id }) => id));
-    return this.changeGroups({
-      ...undo,
-      group: {
-        ...undo.group,
-        itemIds: undo.group.itemIds.filter((id) => existing.has(id)),
-      },
-      before,
-      index: Math.min(undo.index, before.length),
-    });
+  private groupStatus(command: GroupCommand) {
+    switch (command.type) {
+      case 'deleteGroup':
+        return `Deleted ${command.group.name}.`;
+      case 'restoreGroup':
+        return `Restored ${command.group.name}.`;
+      case 'createGroup':
+        return `Created ${command.group.name}.`;
+      case 'reorderGroups':
+        return 'Updated group order.';
+      case 'editGroupMemberships':
+        return command.edits.length === 1
+          ? 'Reordered notes in group.'
+          : 'Moved note between groups.';
+      case 'setGroupMembership': {
+        const name =
+          workspaceGroups(this.state.snapshot).find(
+            (group) => group.id === command.groupId,
+          )?.name ?? 'group';
+        const count = command.itemIds.length;
+        const notes = `${count} ${count === 1 ? 'note' : 'notes'}`;
+        return command.present
+          ? `Added ${notes} to ${name}.`
+          : `Removed ${notes} from ${name}.`;
+      }
+    }
   }
   setItemColor(id: string, color: ColorToken | null) {
     return this.itemMetadata(
@@ -2036,12 +2041,7 @@ export class WorkspaceController {
     status:
       | string
       | (() => Pick<ViewState, 'status'> &
-          Partial<
-            Pick<
-              ViewState,
-              'moveConfirmation' | 'groupFeedback' | 'deletedGroupUndo'
-            >
-          >),
+          Partial<Pick<ViewState, 'moveConfirmation' | 'groupFeedback'>>),
     retry?: () => Promise<boolean>,
   ) {
     if (operation !== 'color' && this.historyBlocksStructure())
@@ -2142,20 +2142,29 @@ export class WorkspaceController {
 
   private recordHistory(
     id: string,
-    action: HistoryAction,
+    action: NoteHistoryAction,
     edit: HistoryEdit | null,
     saved: WorkspaceSnapshot,
   ) {
-    if (!edit || this.history.some((entry) => entry.id === id)) return;
-    this.clearHistoryRetry();
+    if (!edit) return;
     if (!historyMatches(saved, edit, 'after')) {
       this.resetHistory();
       return;
     }
-    this.history = [
-      ...this.history.slice(0, this.historyCursor),
-      { id, action, edit, promotionCandidate: edit.promotedDestination },
-    ].slice(-WORKSPACE_HISTORY_LIMIT);
+    this.pushHistory({
+      id,
+      action,
+      edit,
+      promotionCandidate: edit.promotedDestination,
+    });
+  }
+
+  private pushHistory(entry: HistoryEntry) {
+    if (this.history.some(({ id }) => id === entry.id)) return;
+    this.clearHistoryRetry();
+    this.history = [...this.history.slice(0, this.historyCursor), entry].slice(
+      -WORKSPACE_HISTORY_LIMIT,
+    );
     this.historyCursor = this.history.length;
     this.patch(this.historyAvailability());
   }
@@ -2182,7 +2191,7 @@ export class WorkspaceController {
 
   private recordStructuralAction(
     actionId: string,
-    action: HistoryAction,
+    action: NoteHistoryAction,
     ids: string[],
     before: WorkspaceSnapshot,
     saved: WorkspaceSnapshot,
@@ -2230,6 +2239,7 @@ export class WorkspaceController {
         ? undefined
         : this.history[this.historyCursor + offset];
     let captured: HistoryRequest | undefined;
+    let groupAttempt: GroupWriteAttempt | undefined;
     const repeat = () => {
       if (this.historyPending) return Promise.resolve(false);
       if (!entry && !this.keyboardReorder) return Promise.resolve(false);
@@ -2237,9 +2247,11 @@ export class WorkspaceController {
       return this.run(async () => {
         this.patch({
           operation:
-            direction === 'undo' && entry?.action === 'Delete'
-              ? 'restore-item'
-              : 'move',
+            entry?.action === 'Change groups'
+              ? 'groups'
+              : direction === 'undo' && entry?.action === 'Delete'
+                ? 'restore-item'
+                : 'move',
         });
         try {
           if (this.repo.viewEpoch !== epoch) throw new ChangedHistory();
@@ -2252,7 +2264,7 @@ export class WorkspaceController {
             this.historyRetry = {
               direction,
               run: repeat,
-              submitted: !!captured,
+              submitted: !!(captured || groupAttempt),
             };
             this.patch({ mutationRetry: true });
             return false;
@@ -2264,6 +2276,31 @@ export class WorkspaceController {
             return false;
           }
           entry = next;
+          if (entry.action === 'Change groups') {
+            const command = entry.groupEdit[direction];
+            groupAttempt ??= {
+              id: crypto.randomUUID(),
+              ...(command.type !== 'editGroupMemberships' && {
+                inverse:
+                  entry.groupEdit[direction === 'undo' ? 'redo' : 'undo'],
+              }),
+            };
+            const saved = await this.repo.changeGroups(command, groupAttempt);
+            this.historyCursor += direction === 'undo' ? -1 : 1;
+            this.retryIntent = null;
+            this.clearHistoryRetry();
+            this.snapshot(saved, {
+              ...this.historyAvailability(),
+              historyResult: null,
+              error: '',
+              mutationRetry: this.uncertainPurgeRetries.size > 0,
+              status:
+                direction === 'undo'
+                  ? 'Group change undone.'
+                  : 'Group change redone.',
+            });
+            return true;
+          }
           if (!captured) {
             let promotedDestination = entry.edit.promotedDestination;
             if (
@@ -2273,8 +2310,9 @@ export class WorkspaceController {
               // Empty trees stay open until the user exits them.
               promotedDestination = undefined;
             } else if (direction === 'redo' && entry.promotionCandidate) {
+              const candidate = entry.promotionCandidate;
               const destination = this.state.snapshot.items.find(
-                (item) => item.id === entry!.promotionCandidate,
+                (item) => item.id === candidate,
               );
               promotedDestination =
                 destination?.kind === 'note' ? destination.id : undefined;
@@ -2318,6 +2356,7 @@ export class WorkspaceController {
         } catch (e) {
           const changed =
             isReplacedLibrary(e) ||
+            e instanceof GroupChangedError ||
             (typeof e === 'object' &&
               e !== null &&
               'code' in e &&
@@ -2330,7 +2369,7 @@ export class WorkspaceController {
             this.historyRetry = {
               direction,
               run: repeat,
-              submitted: !!captured,
+              submitted: !!(captured || groupAttempt),
             };
           }
           if (changed)
@@ -2338,7 +2377,8 @@ export class WorkspaceController {
           else this.error(e);
           this.patch({
             mutationRetry: this.pendingMutationRetry !== null,
-            historyRetryDirection: captured && !changed ? direction : null,
+            historyRetryDirection:
+              (captured || groupAttempt) && !changed ? direction : null,
           });
           return false;
         } finally {
@@ -2423,7 +2463,6 @@ export class WorkspaceController {
           this.patch({
             query: '',
             status: 'Library restored',
-            deletedGroupUndo: null,
             moveConfirmation: null,
             error: '',
             completionRetry: null,

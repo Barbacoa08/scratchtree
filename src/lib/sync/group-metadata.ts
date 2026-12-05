@@ -4,7 +4,16 @@ import {
   groupNameKey,
   type NoteGroup,
 } from '../domain/notes';
-import { workspaceGroups, type GroupCommand } from '../domain/groups';
+import {
+  applyGroupCommand,
+  groupStateMatches,
+  sameOrder,
+  reverseMembershipEdit,
+  workspaceGroups,
+  type GroupCommand,
+} from '../domain/groups';
+import type { WorkspaceSnapshot } from '../domain/notes';
+import type { PendingIntent } from './intents';
 import { uuid, validNoteGroup } from '../domain/validation';
 import type { ScratchtreeDatabase } from './database';
 
@@ -201,6 +210,22 @@ export function groupOutcomeMatches(
 ): boolean {
   const groups = workspaceGroups(snapshot);
   switch (command.type) {
+    case 'editGroupMemberships': {
+      const byId = new Map(groups.map((group) => [group.id, group.itemIds]));
+      return command.edits.every(({ groupId, before, after }) => {
+        const order = byId.get(groupId);
+        if (!order) return false;
+        const captured = new Set(after);
+        const actual = new Set(order);
+        return (
+          before.every((id) => captured.has(id) || !actual.has(id)) &&
+          sameOrder(
+            order.filter((id) => captured.has(id)),
+            after,
+          )
+        );
+      });
+    }
     case 'setGroupMembership': {
       const group = groups.find((group) => group.id === command.groupId);
       if (!group) return false;
@@ -237,11 +262,120 @@ export function groupOutcomeMatches(
   }
 }
 
-export function groupTarget(command: GroupCommand) {
-  if (command.type === 'reorderGroups') return null;
-  return command.type === 'setGroupMembership'
-    ? command.groupId
-    : command.group.id;
+export function groupTargets(command: GroupCommand): readonly string[] {
+  switch (command.type) {
+    case 'reorderGroups':
+      return command.before;
+    case 'editGroupMemberships':
+      return command.edits.map(({ groupId }) => groupId);
+    case 'setGroupMembership':
+      return [command.groupId];
+    default:
+      return [command.group.id];
+  }
+}
+
+export function groupWritesOverlap(a: GroupCommand, b: GroupCommand) {
+  const changesOrder = (command: GroupCommand) =>
+    command.type !== 'editGroupMemberships' &&
+    command.type !== 'setGroupMembership';
+  return (
+    (changesOrder(a) && changesOrder(b)) ||
+    groupTargets(a).some((id) => groupTargets(b).includes(id))
+  );
+}
+
+function capturedMemberships(
+  command: GroupCommand,
+  groupId: string,
+): readonly string[] {
+  switch (command.type) {
+    case 'editGroupMemberships':
+      return command.edits
+        .filter((edit) => edit.groupId === groupId)
+        .flatMap(({ before, after }) => [...before, ...after]);
+    case 'setGroupMembership':
+      return command.groupId === groupId ? command.itemIds : [];
+    case 'reorderGroups':
+      return [];
+    default:
+      return command.group.id === groupId ? command.group.itemIds : [];
+  }
+}
+
+function rewindMemberships(
+  view: WorkspaceSnapshot,
+  forward: Extract<GroupCommand, { type: 'editGroupMemberships' }>,
+  history: readonly GroupCommand[],
+) {
+  if (!groupOutcomeMatches(view, forward)) return false;
+  const orders = new Map(
+    workspaceGroups(view).map(({ id, itemIds }) => [id, itemIds]),
+  );
+  const edits = [];
+  for (const { groupId, before, after } of forward.edits) {
+    const order = orders.get(groupId)!;
+    const captured = new Set(after);
+    const others = order.filter((id) => !captured.has(id));
+    if (others.length) {
+      const mentioned = new Set(
+        history.flatMap((entry) => capturedMemberships(entry, groupId)),
+      );
+      // Their historical position is unknown. Use the projection only if no
+      // captured edit needs the relative order of these independent members.
+      if (others.some((id) => mentioned.has(id))) return false;
+    }
+    edits.push({ groupId, before: order, after: [...before, ...others] });
+  }
+  return applyGroupCommand(view, { type: 'editGroupMemberships', edits });
+}
+
+/** Reconstruct a superseded group outcome only through captured, witnessed inverses. */
+export function groupHistorySuccessors(
+  snapshot: Groups & Pick<WorkspaceSnapshot, 'items'>,
+  command: GroupCommand,
+  later: PendingIntent[],
+): PendingIntent[] | null {
+  const view: WorkspaceSnapshot = {
+    ...snapshot,
+    drafts: [],
+    undoDeleteIds: [],
+  };
+  const needed: PendingIntent[] = [];
+  const connected = [command];
+  const candidates = later.flatMap((intent) => {
+    const next = intent.command;
+    if (next.kind !== 'changeGroups' || !next.attempt) return [];
+    if (!connected.some((earlier) => groupWritesOverlap(earlier, next.command)))
+      return [];
+    const forward: GroupCommand = next.attempt.membership
+      ? { type: 'editGroupMemberships', edits: [next.attempt.membership] }
+      : next.command;
+    const inverse =
+      forward.type === 'editGroupMemberships'
+        ? reverseMembershipEdit(forward.edits)
+        : next.attempt.inverse;
+    if (!inverse) return [];
+    connected.push(next.command);
+    return [{ intent, forward, inverse }];
+  });
+  for (const { intent, forward, inverse } of candidates.reverse()) {
+    try {
+      if (forward.type === 'editGroupMemberships') {
+        if (!rewindMemberships(view, forward, connected)) continue;
+      } else if (
+        !groupStateMatches(view, forward) ||
+        !applyGroupCommand(view, inverse)
+      ) {
+        continue;
+      }
+    } catch {
+      continue;
+    }
+    needed.push(intent);
+    if (groupOutcomeMatches({ groups: view.groups }, command)) return needed;
+  }
+  return null;
 }
 
 /** Identify the later receipts needed to prove each independently owned membership. */
@@ -250,13 +384,17 @@ export function membershipSuccessors(
   command: GroupCommand,
   later: import('./intents').PendingIntent[],
 ): import('./intents').PendingIntent[] | null {
-  if (command.type === 'deleteGroup' || command.type === 'reorderGroups')
+  if (
+    command.type === 'deleteGroup' ||
+    command.type === 'reorderGroups' ||
+    command.type === 'editGroupMemberships'
+  )
     return null;
-  const groupId = groupTarget(command);
+  const [groupId] = groupTargets(command);
   const group = workspaceGroups(snapshot).find((g) => g.id === groupId);
   const edits = later.flatMap((intent) =>
     intent.command.kind === 'changeGroups' &&
-    groupTarget(intent.command.command) === groupId
+    groupTargets(intent.command.command).includes(groupId)
       ? [{ intent, command: intent.command.command }]
       : [],
   );

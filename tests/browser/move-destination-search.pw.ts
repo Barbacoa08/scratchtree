@@ -289,10 +289,7 @@ test('the destination list meets the input and short result rows span its inner 
     return {
       seam: box.top - input.bottom,
       rightEdge: box.right - input.right,
-      rowInset:
-        box.right -
-        row.right -
-        parseFloat(getComputedStyle(list).borderRightWidth),
+      rowInset: box.left + list.clientLeft + list.clientWidth - row.right,
     };
   });
   for (const gap of Object.values(gaps))

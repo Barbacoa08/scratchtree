@@ -1,4 +1,4 @@
-import { groupRowId, groupTarget } from './group-metadata';
+import { groupRowId, groupWritesOverlap } from './group-metadata';
 import { snapshotOf } from './detached';
 import { readArchive, type ArchivedIntent } from './detached';
 import type { ScratchtreeDatabase } from './database';
@@ -57,9 +57,10 @@ export async function resolveIntent(
               (metadataTarget(earlier.command) === target ||
                 (p.command.kind === 'changeGroups' &&
                   earlier.command.kind === 'changeGroups' &&
-                  groupTarget(p.command.command) !== null &&
-                  groupTarget(p.command.command) ===
-                    groupTarget(earlier.command.command))),
+                  groupWritesOverlap(
+                    p.command.command,
+                    earlier.command.command,
+                  ))),
           )
         )
           return false;

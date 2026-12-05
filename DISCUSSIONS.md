@@ -28,7 +28,7 @@ Resolved. Use immediate results and a match-in-context preview for long notes. M
 
 ## Tabs and pinning
 
-Resolved for quick access. The [Favorites and groups rail](README.md#favorites-and-groups) holds links to notes and trees alongside Details. Separate view history for each entry, group renaming, and drag reordering remain possible future topics.
+Resolved for quick access. The [Favorites and groups rail](README.md#favorites-and-groups) holds links to notes and trees alongside Details. Dragging entries reorders or moves group memberships. Separate view history for each entry and group renaming remain open.
 
 ## Dedicated to-dos
 

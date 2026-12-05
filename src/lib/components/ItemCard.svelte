@@ -7,6 +7,8 @@
   import type { EditorState } from '@codemirror/state';
   import { itemLabel } from '../domain/hierarchy';
   import TreeIcon from './TreeIcon.svelte';
+  import GripIcon from './GripIcon.svelte';
+  import IconButton from './IconButton.svelte';
   import { markerColors } from '../workspace/colors';
   import NoteTimestamp from './NoteTimestamp.svelte';
   import NoteBody from './NoteBody.svelte';
@@ -181,19 +183,7 @@
           onkeydown={onmovekey}
         >
           <span aria-hidden="true">
-            <svg class="drag-icon">
-              <svg
-                class="grip-drawing"
-                viewBox="0 0 16 16"
-                width="100%"
-                height="100%"
-                x={saved.color ? 1 : 0}
-              >
-                <path
-                  d="M5 3h.01M11 3h.01M5 8h.01M11 8h.01M5 13h.01M11 13h.01"
-                />
-              </svg>
-            </svg>
+            <GripIcon nudge={saved.color ? 1 : 0} />
           </span>
         </button>{/if}
     </div>{/if}
@@ -202,7 +192,7 @@
     {#if saved}
       <NoteTimestamp timestamp={saved.updatedAt} />
       {#if primary && !editing}<div class="card-actions">
-          {#if !editing}<button
+          {#if !editing}<IconButton
               {disabled}
               onclick={onedit}
               aria-label={kind === 'tree' ? 'Edit tree' : 'Edit note'}
@@ -211,8 +201,8 @@
               <svg viewBox="0 0 16 16" aria-hidden="true"
                 ><path d="m3 10 7-7 3 3-7 7-4 1zM9 4l3 3" /></svg
               >
-            </button>{/if}
-          <button
+            </IconButton>{/if}
+          <IconButton
             {disabled}
             onclick={() => ondone()}
             aria-label="Mark done"
@@ -222,17 +212,17 @@
               ><path d="M3 3h10v10H3z" />{#if saved.done}<path
                   d="m5 8 2 2 4-4"
                 />{/if}</svg
-            ></button
+            ></IconButton
           >
-          <button
+          <IconButton
             {disabled}
             onclick={oncopy}
             aria-label="Copy Markdown"
             title="Copy Markdown"
           >
             {@html copyIcon}
-          </button>
-          <button
+          </IconButton>
+          <IconButton
             {disabled}
             onclick={ondelete}
             aria-label={permanent
@@ -251,7 +241,7 @@
             <svg viewBox="0 0 16 16" aria-hidden="true"
               ><path d="M3 4h10M6 4V2h4v2M4 4l1 10h6l1-10M7 6v6M9 6v6" /></svg
             >
-          </button>
+          </IconButton>
         </div>{/if}
     {:else}
       <span>Saving note…</span>

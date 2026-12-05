@@ -1,4 +1,4 @@
-import type { GroupCommand } from '../domain/groups';
+import type { GroupCommand, GroupWriteAttempt } from '../domain/groups';
 import type { Placement } from './types';
 import type { BackupV8 } from './backup';
 import type { ColorToken, Location, Item } from '../domain/notes';
@@ -17,7 +17,7 @@ import type {
 } from '../platform/workspace';
 /** Captured caller input, never retargeted from newer selection or navigation. */
 export type IntentCommand =
-  | { kind: 'changeGroups'; command: GroupCommand }
+  | { kind: 'changeGroups'; command: GroupCommand; attempt?: GroupWriteAttempt }
   | { kind: 'correctivePurge'; epoch: string; ids: string[] }
   | { kind: 'saveItemSource'; id: string; markdown: string; draft: DraftAck }
   | { kind: 'captureItem'; request: CaptureItem }
@@ -69,6 +69,11 @@ export function metadataTarget(command: IntentCommand): string | undefined {
           ...[...group.itemIds].sort(),
         ]);
       if (group.type === 'reorderGroups') return 'group-order';
+      if (group.type === 'editGroupMemberships')
+        return canonicalJson([
+          'group-memberships',
+          ...group.edits.map(({ groupId }) => groupId).sort(),
+        ]);
       return canonicalJson(['group', group.group.id]);
     }
     case 'setItemColor':
