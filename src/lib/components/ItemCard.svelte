@@ -128,6 +128,7 @@
       ? 'Saved note'
       : undefined}
   class:selected={saved && selected}
+  class:primary={saved && primary}
   class="note-card"
   class:pending-capture={!saved}
   class:editing

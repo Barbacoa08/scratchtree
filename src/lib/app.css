@@ -404,10 +404,10 @@ kbd {
   scroll-padding-block: 2px;
   padding: 0.15rem;
 }
-.note-stream:focus-visible:has(.note-card.selected) {
+.note-stream:focus-visible:has(.note-card.selected.primary) {
   outline: none;
 }
-.note-stream:focus-visible .note-card.selected {
+.note-stream:focus .note-card.selected.primary {
   outline: 2px solid var(--focus);
   outline-offset: -2px;
 }
