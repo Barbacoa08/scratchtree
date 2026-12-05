@@ -33,7 +33,7 @@ build() {
   test "$(dpkg-deb -f "${bundles[0]}" Architecture)" = amd64
   digest=$(sha256sum "${bundles[0]}" | cut -d ' ' -f 1)
   cp packaging/arch/{Dockerfile,PKGBUILD} "$context/"
-  cp tests/native/arch-paid-ui.py "$context/"
+  install -m 0644 tests/native/arch-paid-ui.py "$context/arch-paid-ui.py"
   cat >> "$context/Dockerfile" <<'DOCKER'
 FROM installed-preview AS paid-staging
 RUN pacman -S --noconfirm --needed at-spi2-core python-gobject openbox xdotool xclip xorg-server-xvfb xorg-xauth && useradd --uid 1000 --create-home smoke
@@ -51,6 +51,7 @@ launch() {
     -e "ARCH_PROBE_MARKER=$marker" "$container" sleep infinity >/dev/null
   sudo podman exec "$container" bash -ec '
     test "$(uname -m)" = x86_64
+    test -r /usr/local/bin/arch-paid-ui.py
     test "$(stat -f -c %T /dev/shm)" = tmpfs
     mkdir -m 700 /dev/shm/probe
     test "$(pacman -Qoq /usr/bin/scratchtree-preview)" = scratchtree-preview
@@ -78,7 +79,7 @@ wait_for() {
   done
   echo "The installed app did not reach $flag."
   # Print only known-safe status labels, never the account UI or program log.
-  sudo podman exec "$container" sh -c 'grep -E "^PHASE: [a-z-]{1,48}$" /dev/shm/probe/ui.log | tail -8' || true
+  sudo podman exec "$container" sh -c 'grep -E "^PHASE: [a-z-]{1,48}$|^DRIVER: [0-9]{1,4}( [0-9]{1,4}){0,7}$" /dev/shm/probe/ui.log | tail -10' || true
   return 1
 }
 

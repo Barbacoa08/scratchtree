@@ -11,6 +11,7 @@ import stat
 import subprocess
 import tempfile
 import time
+import traceback
 from contextlib import contextmanager
 from pathlib import Path
 
@@ -381,8 +382,11 @@ def run():
             finally:
                 wm.terminate()
                 wm.wait(timeout=5)
-    except Exception:
+    except Exception as error:
         # The original error can contain names, note text, or other private input.
+        frames = traceback.extract_tb(error.__traceback__)
+        lines = [str(frame.lineno) for frame in frames if frame.filename == __file__]
+        print("DRIVER:", " ".join(lines[-8:]), flush=True)
         report(f"failed-{phase}")
         return 1
     return 0
