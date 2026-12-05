@@ -170,10 +170,13 @@ class Desktop:
     def name(node):
         return (node.get_name() or "").strip()
 
-    @staticmethod
-    def value(node):
+    def value(self, node):
         iface = node.get_text_iface()
-        return iface.get_text(0, iface.get_character_count()).strip() if iface else ""
+        if not iface:
+            return ""
+        # Accessible.get_text and Text.get_text have different signatures in GI.
+        text = self.api.Text
+        return (text.get_text(iface, 0, text.get_character_count(iface)) or "").strip()
 
     def control(self, name, *, button=False, editable=False, showing=False, root=None):
         return self.find(
