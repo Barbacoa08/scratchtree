@@ -96,7 +96,8 @@ def paste(value):
 
 
 def launch(previous_pid=None):
-    command("gio", "launch", DESKTOP, check=True)
+    # The launched app can keep the launcher's stdout open for its entire session.
+    subprocess.run(["gio", "launch", DESKTOP], stdout=NULL, stderr=NULL, timeout=10, check=True)
 
     def installed_window():
         windows = command("xdotool", "search", "--onlyvisible", "--name", "^Scratchtree$")
