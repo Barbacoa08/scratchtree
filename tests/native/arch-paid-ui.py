@@ -229,11 +229,17 @@ class Desktop:
         )
 
     def paid(self, account):
-        self.press("Sync account")
-        dialog = wait_for(lambda: self.dialog("Sync account"))
-        wait_for(lambda: self.text(f"{account} · Subscription active", dialog), 90)
-        self.press("Close", dialog)
-        wait_for(lambda: not self.dialog("Sync account"))
+        trigger = wait_for(lambda: self.control("Sync account", button=True))
+        if not trigger.get_component_iface().grab_focus():
+            raise RuntimeError
+        wait_for(lambda: self.states(trigger, "FOCUSED"))
+        keyboard("space")
+        # WebKitGTK can expose a modal's contents without a named dialog node.
+        # Both controls are unique within this installed application's window.
+        wait_for(lambda: self.control("Close", button=True))
+        wait_for(lambda: self.text(f"{account} · Subscription active"), 90)
+        self.press("Close")
+        wait_for(lambda: not self.control("Close", button=True))
 
     def status(self):
         return self.find(
@@ -338,9 +344,6 @@ def run():
                 wait_for(lambda: ui.control("Sign out", button=True), 90)
                 report("signed-in")
 
-                phase = "paid-account"
-                ui.paid(account)
-                report("paid-subscription-verified")
                 phase = "initial-sync-and-remote-note"
                 report(phase)
                 if ui.control("Show Details", button=True):
@@ -368,6 +371,9 @@ def run():
                 )
                 report("new-note-confirmed-by-sync")
 
+                phase = "paid-account"
+                ui.paid(account)
+                report("paid-subscription-verified")
                 phase = "close-and-relaunch"
                 report(phase)
                 close(ui.pid)
