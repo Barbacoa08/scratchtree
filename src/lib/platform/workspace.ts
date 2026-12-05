@@ -101,6 +101,7 @@ export interface RemoteRefresh {
 export interface Repository {
   changeGroups(
     command: import('../domain/groups').GroupCommand,
+    attempt?: import('../domain/groups').GroupWriteAttempt,
   ): Promise<WorkspaceSnapshot>;
   /** Logical library generation, preserved when only transport changes. */
   readonly viewEpoch?: string | null;

@@ -8,8 +8,9 @@ import {
 } from '../../src/lib/domain/notes';
 import * as items from '../../src/lib/domain/items';
 import {
-  applyGroupCommand,
+  applyGroupWrite,
   type GroupCommand,
+  type GroupWriteAttempt,
 } from '../../src/lib/domain/groups';
 import {
   applyCapturedHistory,
@@ -180,9 +181,14 @@ export class MemoryRepository implements Repository {
       applyCapturedHistory(s, request, replay),
     );
   }
-  async changeGroups(command: GroupCommand): Promise<WorkspaceSnapshot> {
+  async changeGroups(
+    command: GroupCommand,
+    attempt?: GroupWriteAttempt,
+  ): Promise<WorkspaceSnapshot> {
     this.check('groups');
-    return this.mutate((snapshot) => applyGroupCommand(snapshot, command));
+    return this.track(attempt?.id, (snapshot, replay) =>
+      applyGroupWrite(snapshot, command, attempt, replay),
+    );
   }
   private track(
     id: string | undefined,

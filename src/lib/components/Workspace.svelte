@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { groupDragType } from '../workspace/group-drag';
   import { onMount, tick, untrack } from 'svelte';
   import type { ColorToken, Location } from '../domain/notes';
   import type { Snippet } from 'svelte';
@@ -15,6 +16,7 @@
   import {
     SiblingDrag,
     siblingDragType,
+    dropEdge,
     type DropPlacement,
   } from '../workspace/sibling-drag';
   import { createReorderMotion } from '../workspace/reorder-motion';
@@ -220,7 +222,14 @@
   }
   function defaultOwnedDragOver(event: DragEvent) {
     const transfer = event.dataTransfer;
-    if (!transfer || !siblingDrag.owns(Array.from(transfer.types))) return;
+    if (!transfer) return;
+    if (transfer.types.includes(groupDragType)) {
+      event.preventDefault();
+      transfer.dropEffect = 'none';
+      if (!isGroupRailTarget(event)) event.stopPropagation();
+      return;
+    }
+    if (!siblingDrag.owns(Array.from(transfer.types))) return;
     event.preventDefault();
     transfer.dropEffect = 'none';
     dragGuide = null;
@@ -230,6 +239,21 @@
     // A child editor must not turn a rejected sibling move into text-copy feedback.
     if (transfer && siblingDrag.owns(Array.from(transfer.types)) && !dragGuide)
       transfer.dropEffect = 'none';
+  }
+  function isGroupRailTarget(event: DragEvent) {
+    return (
+      event.target instanceof Element &&
+      !!event.target.closest('#workspace-groups')
+    );
+  }
+  function rejectGroupDrop(event: DragEvent) {
+    if (
+      event.dataTransfer?.types.includes(groupDragType) &&
+      !isGroupRailTarget(event)
+    ) {
+      event.preventDefault();
+      event.stopPropagation();
+    }
   }
   function rejectFileDrop(event: DragEvent) {
     const transfer = event.dataTransfer;
@@ -287,10 +311,13 @@
   let groupMenu = $state.raw<{ x: number; y: number; ids: string[] } | null>(
     null,
   );
-  let groupPicker = $state.raw<{
+  let groupPicker = $state<{
     ids: string[];
     createOnly: boolean;
     returnTo: HTMLElement | null;
+    pending: boolean;
+    error: string;
+    retry: object | null;
   } | null>(null);
   let noteGroups = $derived(workspaceGroups(savedSnapshot));
   let groupItems = $derived(
@@ -354,6 +381,9 @@
     groupPicker = {
       ids: [...ids],
       createOnly,
+      pending: false,
+      error: '',
+      retry: null,
       returnTo:
         returnTo ??
         (document.activeElement instanceof HTMLElement
@@ -362,12 +392,14 @@
     };
   }
   function closeGroupPicker() {
+    if (groupPicker?.pending) return;
     const target = groupPicker?.returnTo;
     groupPicker = null;
     void tick().then(() => {
       if (
-        document.activeElement !== document.body &&
-        document.activeElement !== null
+        groupPicker ||
+        (document.activeElement !== document.body &&
+          document.activeElement !== null)
       )
         return;
       if (target?.isConnected && target.getClientRects().length)
@@ -377,13 +409,13 @@
   }
   function submitGroupChoice(choice: { groupId: string } | { name: string }) {
     const picker = groupPicker;
-    if (!picker) return;
+    if (!picker || picker.pending || picker.retry) return;
     const command: GroupCommand =
       'groupId' in choice
         ? {
             type: 'setGroupMembership',
             groupId: choice.groupId,
-            itemIds: picker.ids,
+            itemIds: [...picker.ids],
             present: true,
           }
         : {
@@ -391,11 +423,34 @@
             group: {
               id: crypto.randomUUID(),
               name: choice.name,
-              itemIds: picker.ids,
+              itemIds: [...picker.ids],
             },
           };
-    closeGroupPicker();
-    void controller.changeGroups(command);
+    void runGroupChoice(() => controller.changeGroups(command));
+  }
+  async function runGroupChoice(run: () => Promise<boolean>) {
+    const picker = groupPicker;
+    if (!picker || picker.pending) return;
+    const priorRetry = controller.commandRetryIdentity;
+    picker.pending = true;
+    picker.error = '';
+    const ok = await run();
+    if (groupPicker !== picker) return;
+    picker.pending = false;
+    if (ok) closeGroupPicker();
+    else {
+      picker.error = controller.state.error;
+      const retry = controller.commandRetryIdentity;
+      if (retry !== priorRetry || retry === picker.retry) picker.retry = retry;
+    }
+  }
+  function retryGroupChoice() {
+    if (
+      !groupPicker?.retry ||
+      groupPicker.retry !== controller.mutationRetryIdentity
+    )
+      return;
+    void runGroupChoice(() => controller.retryMutation());
   }
   function shiftGroup(id: string, direction: -1 | 1) {
     const before = noteGroups.map((g) => g.id),
@@ -1124,6 +1179,7 @@
     window.addEventListener('dragover', defaultOwnedDragOver, true);
     window.addEventListener('dragover', finishOwnedDragOver);
     window.addEventListener('drop', rejectFileDrop, true);
+    window.addEventListener('drop', rejectGroupDrop, true);
     window.addEventListener('drop', cancelUnhandledDrop);
     document.addEventListener('visibilitychange', clearHeldKeys);
     updateHintContext();
@@ -1166,6 +1222,7 @@
       window.removeEventListener('dragover', defaultOwnedDragOver, true);
       window.removeEventListener('dragover', finishOwnedDragOver);
       window.removeEventListener('drop', rejectFileDrop, true);
+      window.removeEventListener('drop', rejectGroupDrop, true);
       window.removeEventListener('drop', cancelUnhandledDrop);
       window.removeEventListener('keydown', globalCommands, true);
       window.removeEventListener('keyup', releaseKeys);
@@ -2086,8 +2143,7 @@
     event.stopPropagation();
   }
   function dropPosition(event: DragEvent): 'before' | 'after' {
-    const rect = (event.currentTarget as HTMLElement).getBoundingClientRect();
-    return event.clientY < rect.top + rect.height / 2 ? 'before' : 'after';
+    return dropEdge(event.currentTarget as HTMLElement, event.clientY);
   }
   function dragOver(
     event: DragEvent,
@@ -3120,7 +3176,6 @@
           currentItemId={viewState.location.itemId}
           selectedId={selected}
           {blocked}
-          undoGroupId={viewState.deletedGroupUndo?.group.id}
           ontogglesection={toggleSection}
           onopenitem={visitGroupItem}
           onremoveitem={(groupId, itemId) =>
@@ -3130,10 +3185,13 @@
               itemIds: [itemId],
               present: false,
             })}
+          {commandLabel}
+          {commandKey}
+          epoch={workspaceEpoch}
+          onmovemembership={(command) => controller.changeGroups(command)}
           oncreategroup={() => pickGroup([], true)}
           onmovegroup={shiftGroup}
           ondeletegroup={deleteNoteGroup}
-          onundodelete={() => controller.undoGroupDelete()}
         />{/if}
       <div
         class="details-pane"
@@ -3475,7 +3533,10 @@
     groups={noteGroups}
     itemIds={groupPicker.ids}
     createOnly={groupPicker.createOnly}
-    blocked={viewState.operation !== null}
+    pending={groupPicker.pending}
+    error={groupPicker.error}
+    locked={!!groupPicker.retry}
+    onretry={retryGroupChoice}
     onclose={closeGroupPicker}
     onadd={(id) => submitGroupChoice({ groupId: id })}
     oncreate={(name) => submitGroupChoice({ name })}

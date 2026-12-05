@@ -119,9 +119,9 @@ The unified title strip contains Back/Forward session history and a clickable br
 
 ### Favorites and groups
 
-Use the list button in the title bar to open **Favorites and groups**. With one or more notes selected and the note stream focused, press **F** to toggle Favorites or **G** to choose a group. You can also right-click a note or use the buttons in Details. The picker shows existing memberships and lets you create a named group while adding notes.
+Use the list button in the title bar to open **Favorites and groups**. With one or more notes selected and the note stream focused, press **F** to toggle Favorites or **G** to choose a group. You can also right-click a note or use the buttons in Details. The picker shows existing memberships and lets you create a named group while adding notes. Use Down or Tab from search to focus the choices, arrow keys to highlight a group, and Enter to add the selected notes.
 
-Opening a grouped tree shows its children. Opening a grouped leaf selects it in its original tree. The × removes that membership. Use the arrows to reorder named groups and **Undo** to restore a deleted group with its entries. Favorites is permanent. Groups follow notes through edits and moves. Trash hides their entries until restore, and permanent deletion clears their memberships.
+Opening a grouped tree shows its children. Opening a grouped leaf selects it in its original tree. The × removes that membership. Hover over an entry and drag its grip to reorder it or move its membership to another group. Drop on a group heading to append. With the grip focused, press Enter and use Up/Down to reorder or Left/Right to move between adjacent groups. Command with those arrow keys also works directly (Ctrl on Linux). The arrows on a group heading reorder the named groups. Favorites is permanent. Use the sidebar’s Undo and Redo for group changes, including deleted groups and their memberships. Groups follow notes through edits and moves. Trash hides their entries until restore, and permanent deletion clears their memberships.
 
 Both right panels open independently, have the same fixed width, and remember your choices on this device. Group names, order, and memberships belong to the shared library.
 
@@ -176,7 +176,7 @@ Capture saving is explicit. A submitted note appears with a dashed outline in it
 
 Completion waits for the latest source flush, then persists an explicit desired boolean. Repeating the same desired state is a no-op, including its timestamp. A failed source flush or completion write retains the source and completion intent; Editor status offers Retry completion for that exact item and state, without submitting capture.
 
-Use the **Undo** and **Redo** arrows in the sidebar to walk through the last 10 successful moves, reorders, and recoverable deletes in order. A group action is one step. The history starts empty after a relaunch or library replacement and stays on the device where you made the changes. A new recorded action clears Redo. Outside text editing, use Command+Z and Shift+Command+Z (Ctrl on Linux). The editor and Search keep their text histories. Undo and Redo preserve newer Markdown and stop if changed placement or sibling order makes reversal unsafe.
+Use the **Undo** and **Redo** arrows in the sidebar to walk through the last 10 successful moves, reorders, recoverable deletes, and group changes in order. A group action is one step. The history starts empty after a relaunch or library replacement and stays on the device where you made the changes. A new recorded action clears Redo. Outside text editing, use Command+Z and Shift+Command+Z (Ctrl on Linux). The editor and Search keep their text histories. Undo and Redo preserve newer Markdown and stop if changed placement or sibling order makes reversal unsafe.
 
 [After moving two notes out of a tree](docs/media/workspace-history-moved.png) · [After Undo returns them to their original positions](docs/media/workspace-history-undone.png)
 

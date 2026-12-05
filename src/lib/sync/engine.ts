@@ -1,4 +1,8 @@
-import { groupOutcomeMatches, membershipSuccessors } from './group-metadata';
+import {
+  groupHistorySuccessors,
+  groupOutcomeMatches,
+  membershipSuccessors,
+} from './group-metadata';
 import { uuid } from '../domain/validation';
 import {
   canonicalJson,
@@ -382,7 +386,10 @@ export class SyncEngine implements SyncPort {
         }
         if (successors && p.command.kind === 'changeGroups') {
           const captured = p.command.command;
-          const needed = membershipSuccessors(remote, captured, successors);
+          const match = (view: RemoteLibrary) =>
+            groupHistorySuccessors(view, captured, successors!) ??
+            membershipSuccessors(view, captured, successors!);
+          const needed = match(remote);
           if (needed?.length) {
             // Large batches use one epoch-filtered request rather than an unbounded
             // queue of individual reads. Unwitnessed edits retain their receipts.
@@ -405,10 +412,7 @@ export class SyncEngine implements SyncPort {
               ...options,
               libraryId: repository.libraryId,
             });
-            const final =
-              remote.epoch === p.epoch
-                ? membershipSuccessors(remote, captured, successors)
-                : null;
+            const final = remote.epoch === p.epoch ? match(remote) : null;
             result =
               (await classifyOutcome(p, witness, remote)) === 'matching' ||
               (final &&
@@ -419,7 +423,15 @@ export class SyncEngine implements SyncPort {
                   : 'superseded';
           }
         }
-        if (target && successors && result === 'superseded') {
+        if (
+          target &&
+          successors &&
+          result === 'superseded' &&
+          !(
+            p.command.kind === 'changeGroups' &&
+            p.command.command.type === 'editGroupMemberships'
+          )
+        ) {
           const matchesObservation = (next: PendingIntent) =>
             metadataTarget(next.command) === target &&
             metadataMatches(next.command, remote);

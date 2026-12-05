@@ -135,3 +135,89 @@ test('exports an existing library at the exact version 8 byte limit', async ({
   });
   expect(size).toBe(10 * 1024 * 1024);
 });
+
+test('large group membership moves and Undo fit the detached Dexie journal together', async ({
+  page,
+}) => {
+  test.setTimeout(60_000);
+  await page.goto('/?fixture');
+  const result = await page.evaluate(async () => {
+    const dbPath = '/src/lib/sync/database.ts',
+      repoPath = '/src/lib/sync/repository.ts',
+      repPath = '/src/lib/sync/representation.ts',
+      metadataPath = '/src/lib/sync/group-metadata.ts',
+      controllerPath = '/src/lib/workspace/controller.ts',
+      dragPath = '/src/lib/workspace/group-drag.ts';
+    const { ScratchtreeDatabase } = await import(dbPath);
+    const { DexieRepository } = await import(repoPath);
+    const { toSharedItem } = await import(repPath);
+    const { persistGroups } = await import(metadataPath);
+    const { WorkspaceController } = await import(controllerPath);
+    const { moveMembership } = await import(dragPath);
+    const db = new ScratchtreeDatabase({ name: crypto.randomUUID() });
+    const repo = new DexieRepository(db, {});
+    const controller = new WorkspaceController(repo);
+    try {
+      await repo.loadWorkspace();
+      const epoch = await repo.getEpoch();
+      const ids = Array.from(
+        { length: 20_000 },
+        (_, index) =>
+          `00000000-0000-4000-8000-${String(index).padStart(12, '0')}`,
+      );
+      await db.notes.bulkAdd(
+        ids.map((id, position) =>
+          toSharedItem(
+            {
+              id,
+              kind: 'note',
+              parentId: null,
+              position,
+              deletedAt: null,
+              restoreParentId: null,
+              restoreIndex: null,
+              createdAt: 0,
+              updatedAt: 0,
+              done: false,
+              color: null,
+              markdown: '',
+            },
+            epoch,
+          ),
+        ),
+      );
+      const groupId = crypto.randomUUID();
+      const groups = [
+        { id: 'favorites', name: 'Favorites', itemIds: ids },
+        { id: groupId, name: 'Archive', itemIds: ids.slice(1) },
+      ];
+      await persistGroups(db, epoch, {}, { groups });
+      await controller.start();
+      const command = moveMembership(groups, 'favorites', ids[0], {
+        groupId,
+        edge: 'inside',
+      });
+      const moved = await controller.changeGroups(command);
+      const undone = await controller.undoRemove();
+      return {
+        moved,
+        undone,
+        error: controller.state.error,
+        pending: await db.pending.count(),
+        restored:
+          JSON.stringify(controller.state.snapshot.groups) ===
+          JSON.stringify(groups),
+      };
+    } finally {
+      controller.dispose();
+      await db.delete();
+    }
+  });
+  expect(result).toEqual({
+    moved: true,
+    undone: true,
+    error: '',
+    pending: 2,
+    restored: true,
+  });
+});

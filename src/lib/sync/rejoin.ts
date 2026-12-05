@@ -8,7 +8,7 @@ import { groupNameKey, type WorkspaceSnapshot } from '../domain/notes';
 import {
   hasGroupData,
   groupOutcomeMatches,
-  groupTarget,
+  groupTargets,
   disambiguateGroups,
 } from './group-metadata';
 import type { Item } from '../domain/notes';
@@ -118,7 +118,8 @@ function membershipExpectations(
     if (!p.localApplied || p.command.kind !== 'changeGroups') continue;
     const cmd = p.command.command;
     if (cmd.type !== 'setGroupMembership') {
-      if (cmd.type !== 'reorderGroups') replaced.add(cmd.group.id);
+      if (cmd.type !== 'reorderGroups')
+        for (const id of groupTargets(cmd)) replaced.add(id);
       continue;
     }
     const a = before.get(cmd.groupId),
@@ -201,6 +202,12 @@ function replayDetached(
     [...workspaceGroups(base), ...workspaceGroups(local)].map((g) => g.id),
   );
   for (const p of ordered) {
+    if (
+      p.command.kind === 'changeGroups' &&
+      p.command.command.type === 'editGroupMemberships'
+    ) {
+      for (const id of groupTargets(p.command.command)) presentGroups.add(id);
+    }
     const edit = fieldEdit(p.command);
     if (edit) for (const id of edit.ids) latest.set(id + edit.field, p);
   }
@@ -217,23 +224,33 @@ function replayDetached(
     const before = cursor;
     if (p.command.kind === 'changeGroups') {
       const command = p.command.command;
-      const target = groupTarget(command);
+      const targets = groupTargets(command);
+      const target =
+        command.type === 'setGroupMembership' ? command.groupId : undefined;
+      const block = () => {
+        if (command.type !== 'reorderGroups')
+          for (const id of targets) blocked.add(id);
+      };
       try {
         cursor = capturedAfter(cursor, p);
         const referenced =
           command.type === 'setGroupMembership'
             ? command.itemIds
-            : command.type === 'createGroup' || command.type === 'restoreGroup'
-              ? command.group.itemIds
-              : [];
-        if (target && !presentGroups.has(target)) continue;
+            : command.type === 'editGroupMemberships'
+              ? command.edits.flatMap(({ before, after }) => [
+                  ...before,
+                  ...after,
+                ])
+              : command.type === 'createGroup' ||
+                  command.type === 'restoreGroup'
+                ? command.group.itemIds
+                : [];
+        if (targets.length === 1 && !presentGroups.has(targets[0])) continue;
         if (
           referenced.some((id) => denied.has(id)) ||
-          (target && blocked.has(target)) ||
-          (command.type === 'reorderGroups' &&
-            command.before.some((id) => blocked.has(id)))
+          targets.some((id) => blocked.has(id))
         ) {
-          if (target) blocked.add(target);
+          block();
           conflicts.push(p);
           continue;
         }
@@ -250,7 +267,7 @@ function replayDetached(
         )
           admitted.push(p);
       } catch {
-        if (target) blocked.add(target);
+        block();
         conflicts.push(p);
       }
       continue;

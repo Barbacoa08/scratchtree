@@ -18,6 +18,11 @@ export type { NoteGroup } from './notes';
 export type GroupCommand =
   | { type: 'createGroup'; group: NoteGroup }
   | {
+      type: 'editGroupMemberships';
+      edits: readonly GroupMembershipEdit[];
+      liveIds?: readonly string[];
+    }
+  | {
       type: 'setGroupMembership';
       groupId: string;
       itemIds: readonly string[];
@@ -35,6 +40,23 @@ export type GroupCommand =
       before: readonly string[];
       index: number;
     };
+
+export interface GroupMembershipEdit {
+  groupId: string;
+  before: readonly string[];
+  after: readonly string[];
+}
+
+export interface GroupWriteAttempt {
+  id: string;
+  membership?: GroupMembershipEdit;
+  inverse?: GroupCommand;
+}
+
+export interface GroupHistoryEdit {
+  undo: GroupCommand;
+  redo: GroupCommand;
+}
 
 type GroupState = Pick<WorkspaceSnapshot, 'groups'>;
 
@@ -54,7 +76,10 @@ export class GroupChangedError extends Error {
   }
 }
 
-const sameOrder = (current: readonly string[], captured: readonly string[]) =>
+export const sameOrder = (
+  current: readonly string[],
+  captured: readonly string[],
+) =>
   current.length === captured.length &&
   current.every((id, index) => id === captured[index]);
 
@@ -76,11 +101,183 @@ function sameGroup(current: NoteGroup, captured: NoteGroup): boolean {
   );
 }
 
+export function membershipOrderMatches(
+  snapshot: GroupState,
+  edits: readonly GroupMembershipEdit[],
+  side: 'before' | 'after',
+) {
+  const groups = new Map(workspaceGroups(snapshot).map((g) => [g.id, g]));
+  return edits.every(({ groupId, [side]: order }) => {
+    const group = groups.get(groupId);
+    return !!group && sameOrder(group.itemIds, order);
+  });
+}
+
+function editMemberships(
+  snapshot: WorkspaceSnapshot,
+  command: Extract<GroupCommand, { type: 'editGroupMemberships' }>,
+) {
+  const { edits, liveIds } = command;
+  const next = new Map(edits.map((edit) => [edit.groupId, edit.after]));
+  if (!edits.length || next.size !== edits.length)
+    throw new GroupChangedError();
+  if (membershipOrderMatches(snapshot, edits, 'after')) return false;
+  if (!membershipOrderMatches(snapshot, edits, 'before'))
+    throw new GroupChangedError();
+  const scopes = scopeIndex(snapshot.items);
+  if (
+    liveIds?.some((id) => scopes.get(id) !== 'live') ||
+    edits.some(
+      ({ after }) =>
+        new Set(after).size !== after.length ||
+        after.some((id) => !scopes.has(id)),
+    )
+  )
+    throw new GroupChangedError();
+  snapshot.groups = workspaceGroups(snapshot).map((group) => {
+    const order = next.get(group.id);
+    return order ? { ...group, itemIds: [...order] } : group;
+  });
+  return true;
+}
+
+export function reverseMembershipEdit(
+  edits: readonly GroupMembershipEdit[],
+): Extract<GroupCommand, { type: 'editGroupMemberships' }> {
+  return {
+    type: 'editGroupMemberships',
+    edits: edits.map(({ groupId, before, after }) => ({
+      groupId,
+      before: after,
+      after: before,
+    })),
+  };
+}
+
+export function captureGroupHistory(
+  snapshot: WorkspaceSnapshot,
+  command: GroupCommand,
+): GroupHistoryEdit | null {
+  const expected = { ...snapshot };
+  if (!applyGroupCommand(expected, command)) return null;
+  const groups = workspaceGroups(snapshot);
+  const after = workspaceGroups(expected);
+  const order = groups.map(({ id }) => id);
+  const afterOrder = after.map(({ id }) => id);
+  switch (command.type) {
+    case 'editGroupMemberships':
+    case 'setGroupMembership': {
+      const edits =
+        command.type === 'editGroupMemberships'
+          ? command.edits
+          : [
+              {
+                groupId: command.groupId,
+                before: groups.find(({ id }) => id === command.groupId)!
+                  .itemIds,
+                after: after.find(({ id }) => id === command.groupId)!.itemIds,
+              },
+            ];
+      return {
+        undo: reverseMembershipEdit(edits),
+        redo: { type: 'editGroupMemberships', edits },
+      };
+    }
+    case 'reorderGroups':
+      return {
+        undo: { type: 'reorderGroups', before: afterOrder, after: order },
+        redo: command,
+      };
+    case 'deleteGroup':
+      return {
+        undo: {
+          type: 'restoreGroup',
+          group: command.group,
+          before: afterOrder,
+          index: order.indexOf(command.group.id),
+        },
+        redo: command,
+      };
+    case 'createGroup':
+    case 'restoreGroup':
+      return {
+        undo: { type: 'deleteGroup', group: command.group, before: afterOrder },
+        redo: {
+          type: 'restoreGroup',
+          group: command.group,
+          before: order,
+          index: afterOrder.indexOf(command.group.id),
+        },
+      };
+  }
+}
+
+export function applyGroupWrite(
+  snapshot: WorkspaceSnapshot,
+  command: GroupCommand,
+  attempt: GroupWriteAttempt | undefined,
+  replay: boolean,
+) {
+  const effective = attempt?.membership
+    ? { type: 'editGroupMemberships' as const, edits: [attempt.membership] }
+    : command;
+  if (!attempt) return applyGroupCommand(snapshot, command);
+  if (replay) {
+    if (groupStateMatches(snapshot, effective)) return false;
+    throw new GroupChangedError();
+  }
+  if (
+    attempt.membership &&
+    !membershipOrderMatches(snapshot, [attempt.membership], 'before')
+  )
+    throw new GroupChangedError();
+  if (
+    command.type === 'createGroup' &&
+    attempt.inverse?.type === 'deleteGroup' &&
+    !sameOrder(
+      workspaceGroups(snapshot).map(({ id }) => id),
+      attempt.inverse.before.slice(0, -1),
+    )
+  )
+    throw new GroupChangedError();
+  if (!applyGroupCommand(snapshot, command)) throw new GroupChangedError();
+  return true;
+}
+
+/** Strict local acknowledgment, including ranks and the absence of removed data. */
+export function groupStateMatches(snapshot: GroupState, command: GroupCommand) {
+  const groups = workspaceGroups(snapshot);
+  if (command.type === 'editGroupMemberships')
+    return membershipOrderMatches(snapshot, command.edits, 'after');
+  if (command.type === 'reorderGroups')
+    return sameOrder(
+      groups.map(({ id }) => id),
+      command.after,
+    );
+  if (command.type === 'setGroupMembership') return false;
+  if (command.type === 'deleteGroup')
+    return sameOrder(
+      groups.map(({ id }) => id),
+      command.before.filter((id) => id !== command.group.id),
+    );
+  const actual = groups.find(({ id }) => id === command.group.id);
+  if (!actual || !sameGroup(actual, command.group)) return false;
+  if (command.type === 'createGroup') return true;
+  const order = [...command.before];
+  order.splice(command.index, 0, command.group.id);
+  return sameOrder(
+    groups.map(({ id }) => id),
+    order,
+  );
+}
+
 /** Use the capture's original target and order on both submission and replay. */
 export function applyGroupCommand(
   snapshot: WorkspaceSnapshot,
   command: GroupCommand,
 ): boolean {
+  if (command.type === 'editGroupMemberships')
+    return editMemberships(snapshot, command);
   const groups = workspaceGroups(snapshot);
   const order = groups.map(({ id }) => id);
 
