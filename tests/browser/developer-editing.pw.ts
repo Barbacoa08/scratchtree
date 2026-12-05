@@ -111,7 +111,7 @@ test('capture Up at zero restores highlighted note and retains draft history and
     page.getByRole('article', { name: 'Saved note' }).first(),
   ).toHaveClass(/selected/);
   await capture(page).focus();
-  await capture(page).press('Meta+Home');
+  await capture(page).press('ControlOrMeta+Home');
   await capture(page).press('ArrowUp');
   await expect(stream(page)).toBeFocused();
   await expect(
@@ -120,17 +120,17 @@ test('capture Up at zero restores highlighted note and retains draft history and
   await page.keyboard.press('Space');
   await expect(capture(page)).toHaveText('draft');
   await page.keyboard.insertText('X');
-  await capture(page).press('Meta+z');
+  await capture(page).press('ControlOrMeta+z');
   await expect(capture(page)).toHaveText('draft');
   await capture(page).press('End');
   await capture(page).press('ArrowUp');
   await expect(capture(page)).toBeFocused();
-  await capture(page).press('Meta+a');
+  await capture(page).press('ControlOrMeta+a');
   await capture(page).press('ArrowUp');
   await expect(capture(page)).toBeFocused();
   await page.getByRole('searchbox').fill('first');
   await capture(page).focus();
-  await capture(page).press('Meta+Home');
+  await capture(page).press('ControlOrMeta+Home');
   await capture(page).press('ArrowUp');
   await expect(stream(page)).toBeFocused();
   await expect(page.getByRole('article', { name: 'Saved note' })).toHaveClass(
@@ -139,7 +139,7 @@ test('capture Up at zero restores highlighted note and retains draft history and
   await expect(page.getByRole('searchbox')).toHaveValue('first');
   await page.getByRole('searchbox').fill('no result');
   await capture(page).focus();
-  await capture(page).press('Meta+Home');
+  await capture(page).press('ControlOrMeta+Home');
   await capture(page).press('ArrowUp');
   await expect(stream(page)).toBeFocused();
   await expect(page.getByRole('searchbox')).toHaveValue('no result');
@@ -150,7 +150,7 @@ test('capture Up at zero restores highlighted note and retains draft history and
   await page.keyboard.press('Space');
   await expect(capture(page)).toHaveText('draft');
   await page.keyboard.insertText('Q');
-  await capture(page).press('Meta+z');
+  await capture(page).press('ControlOrMeta+z');
   await expect(capture(page)).toHaveText('draft');
 });
 for (const key of ['ArrowUp', 'ArrowLeft']) {
@@ -163,7 +163,7 @@ for (const key of ['ArrowUp', 'ArrowLeft']) {
       () => (window as any).__test.controller.state.ownerId,
     );
     await capture(page).fill('draft');
-    await capture(page).press('Meta+Home');
+    await capture(page).press('ControlOrMeta+Home');
     await capture(page).press(key);
     await expect(stream(page)).toBeFocused();
     expect(
@@ -174,7 +174,7 @@ for (const key of ['ArrowUp', 'ArrowLeft']) {
     await page.keyboard.press('Space');
     await page.keyboard.insertText('X');
     await expect(capture(page)).toHaveText('Xdraft');
-    await capture(page).press('Meta+z');
+    await capture(page).press('ControlOrMeta+z');
     await expect(capture(page)).toHaveText('draft');
     await capture(page).press(key);
     await expect(stream(page)).toBeFocused();
@@ -210,7 +210,7 @@ for (const key of ['ArrowUp', 'ArrowLeft']) {
     await capture(page).press('Enter');
     await page.getByRole('searchbox').fill('no match');
     await capture(page).fill('retained draft');
-    await capture(page).press('Meta+Home');
+    await capture(page).press('ControlOrMeta+Home');
     await capture(page).press(key);
     await expect(stream(page)).toBeFocused();
     await expect(page.getByRole('searchbox')).toHaveValue('no match');
@@ -224,14 +224,14 @@ for (const key of ['ArrowUp', 'ArrowLeft']) {
     await capture(page).press('End');
     await capture(page).press(key);
     await expect(capture(page)).toBeFocused();
-    await capture(page).press('Meta+a');
+    await capture(page).press('ControlOrMeta+a');
     await capture(page).press(key);
     await expect(capture(page)).toBeFocused();
-    await capture(page).press('Meta+Home');
+    await capture(page).press('ControlOrMeta+Home');
     for (const modifier of ['Shift', 'Meta', 'Alt', 'Control']) {
       await capture(page).press(`${modifier}+${key}`);
       await expect(capture(page)).toBeFocused();
-      await capture(page).press('Meta+Home');
+      await capture(page).press('ControlOrMeta+Home');
     }
     await expect(capture(page)).toHaveText('draft');
   });
@@ -256,7 +256,7 @@ test('boundary arrows keep a tree-only stream in the composer', async ({
     await t.controller.start();
   });
   await capture(page).fill('draft');
-  await capture(page).press('Meta+Home');
+  await capture(page).press('ControlOrMeta+Home');
   for (const key of ['ArrowUp', 'ArrowLeft']) {
     await capture(page).press(key);
     await expect(capture(page)).toBeFocused();
@@ -268,12 +268,12 @@ test('capture Left keeps nonempty streams and inline editing in their editors', 
 }) => {
   await seed(page, ['note']);
   await capture(page).fill('draft');
-  await capture(page).press('Meta+Home');
+  await capture(page).press('ControlOrMeta+Home');
   await capture(page).press('ArrowLeft');
   await expect(capture(page)).toBeFocused();
   await page.getByRole('article', { name: 'Saved note' }).click();
   await page.keyboard.press('e');
-  await inline(page).press('Meta+Home');
+  await inline(page).press('ControlOrMeta+Home');
   await inline(page).press('ArrowLeft');
   await expect(inline(page)).toBeFocused();
   await inline(page).press('ArrowUp');
@@ -300,7 +300,7 @@ for (const large of [false, true])
     await page.keyboard.press('e');
     await expect(inline(page)).toBeFocused();
     expect(await body.boundingBox()).toEqual(before);
-    await inline(page).press('Meta+End');
+    await inline(page).press('ControlOrMeta+End');
     await page.keyboard.insertText('\nnew line\n'.repeat(8));
     await expect
       .poll(async () => (await body.boundingBox())!.height)
@@ -544,7 +544,7 @@ for (const activation of ['click', 'keyboard'] as const)
     const first = page.getByRole('article', { name: 'Saved note' }).first();
     await first.locator('.note-body').click();
     await page.keyboard.press('e');
-    await inline(page).press('Meta+Home');
+    await inline(page).press('ControlOrMeta+Home');
     await inline(page).press('ArrowDown');
     await inline(page).press('End');
     await page.keyboard.insertText('!');
@@ -581,7 +581,7 @@ for (const activation of ['click', 'keyboard'] as const)
         page.evaluate(() => (window as any).__test.controller.state.source),
       )
       .toBe('```js\nconst value = "synthetic";!\n```Q');
-    await inline(page).press('Meta+z');
+    await inline(page).press('ControlOrMeta+z');
     await expect
       .poll(() =>
         page.evaluate(() => (window as any).__test.controller.state.source),
