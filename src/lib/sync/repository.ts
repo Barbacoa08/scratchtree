@@ -1796,8 +1796,9 @@ export class DexieRepository implements Repository {
       const backup = validateCloudBackup(text);
       if ('code' in backup) throw new Error(backup.message);
       const warning =
-        this.files.restoreWarning ??
-        'This replaces the shared notes on every device. Current local work is retained for recovery.';
+        !this.db.cloudEnabled && this.files.restoreWarning
+          ? this.files.restoreWarning
+          : 'This replaces the shared notes on every device. Current local work is retained for recovery.';
       const retentionWarning = expiredTrashIds(backup.library.items, Date.now())
         .length
         ? ' Imported Trash older than 180 days can be permanently deleted during automatic cleanup.'

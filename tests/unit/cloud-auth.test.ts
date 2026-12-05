@@ -6,7 +6,7 @@ import {
 } from '../../src/lib/sync/auth';
 import type { DXCUserInteraction, UserLogin } from 'dexie-cloud-addon';
 
-function setup() {
+function setup(loginIntent?: AuthHost['loginIntent']) {
   let interaction:
     ((prompt: DXCUserInteraction | undefined) => void) | undefined;
   let resolveLogin!: () => void;
@@ -47,6 +47,7 @@ function setup() {
   let signedOut = 0;
   const host: AuthHost = {
     configured: true,
+    loginIntent,
     accountExists: async () => true,
     prepareSignIn: async () => api,
     cancelSignIn: async () => {
@@ -119,6 +120,18 @@ function setup() {
     counts: () => ({ started, submitted, cancelled, finishCount, signedOut }),
   };
 }
+
+it('sends registration intent to Dexie only on the enabled path', async () => {
+  const registration = setup('register');
+  registration.auth.showSignIn();
+  const sending = registration.auth.submitEmail('new@example.test');
+  await registration.tick();
+  registration.otp();
+  await sending;
+  expect(registration.hints).toEqual([
+    { email: 'new@example.test', grant_type: 'otp', intent: 'register' },
+  ]);
+});
 
 describe('public Dexie login flow', () => {
   afterEach(() => vi.useRealTimers());

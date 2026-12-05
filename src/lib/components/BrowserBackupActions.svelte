@@ -103,6 +103,16 @@
     <Icon name="download" /> Download backup
   </a>
 {/if}
+{#if download?.kind === 'recovery'}
+  <a
+    href={download.url}
+    download={download.filename}
+    class="backup-download"
+    inert={blocked}
+  >
+    <Icon name="download" /> Download recovery
+  </a>
+{/if}
 <button
   onclick={openPicker}
   disabled={blocked && !working}

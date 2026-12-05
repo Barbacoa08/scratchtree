@@ -46,7 +46,9 @@ The current picker offers nine fixed colors and Reset. Decide whether arbitrary 
 
 See the [current sync and backup guidance](README.md#accounts-and-synchronization) for the private existing-account alpha and its evidence limits, and the [alpha.5 transfer procedure](README.md#transfer-from-alpha5) for older notes.
 
-Decide how public registration, invitations, multi-user access, and account management should work. Note version history, historical backups, and sharing remain open. Mobile sync follows the same library once phone scope and platform acceptance are decided.
+Personal sync is planned for the web editor and direct-download Mac. Local writing and backup stay free. The launch billing provider is Paddle. Standard costs US$2 monthly or US$18 annually. Generous costs US$3 monthly or US$20 annually and includes the same access. Start one card-free 30-day trial when the person's first library is confirmed usable. Allow seven days from the first failed renewal in a billing period and 180 days to recover the cloud copy after coverage ends. Keep the sole private alpha account's lifetime grant independent of billing.
+
+Host pricing, privacy, terms, refunds, and support pages on the download site. Link to support from the Mac Help menu and the Arch account dialog. Verify paid sync on the packaged Arch build before advertising it there. Plan RevenueCat integration and purchase restoration ahead of native storefront releases. Precise cutoff for an already-open connection is tracked in [issue #113](https://github.com/Barbacoa08/scratchtree/issues/113). Invitations, sharing, note version history, and historical backups remain open.
 
 ## Native sign-in and status wording
 

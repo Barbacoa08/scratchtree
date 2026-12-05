@@ -3,6 +3,19 @@ name: Arch Preview
 on:
   workflow_dispatch:
     inputs:
+      arch_paid:
+        description: Run the installed Arch app against disposable paid staging
+        type: boolean
+        default: false
+      arch_input_target:
+        description: Target run and attempt for encrypted staging input
+        type: string
+      arch_input_phase:
+        description: Staging input phase (config or code)
+        type: string
+      arch_input_ciphertext:
+        description: Encrypted operator input only
+        type: string
       older_release:
         description: Older released Arch app version for a signed upgrade check
         type: string
@@ -35,12 +48,40 @@ permissions:
   contents: read
 
 concurrency:
-  group: arch-preview-${{ github.ref }}-${{ (inputs.older_release != '' || inputs.newer_release != '' || inputs.repository_origin != '' || inputs.signer_fingerprint != '') && 'released' || 'build' }}-${{ inputs.older_release }}-${{ inputs.newer_release }}-${{ inputs.repository_origin }}
+  group: arch-preview-${{ (inputs.arch_paid || inputs.arch_input_target != '') && github.run_id || 'preview' }}-${{ github.ref }}-${{ (inputs.older_release != '' || inputs.newer_release != '' || inputs.repository_origin != '' || inputs.signer_fingerprint != '') && 'released' || 'build' }}-${{ inputs.older_release }}-${{ inputs.newer_release }}-${{ inputs.repository_origin }}
   cancel-in-progress: true
 
 jobs:
+  paid-staging:
+    if: ${{ github.event_name == 'workflow_dispatch' && inputs.arch_paid && inputs.arch_input_target == '' }}
+    uses: ./.github/workflows/arch-paid-staging.yml
+    permissions:
+      actions: read
+      contents: read
+
+  paid-input:
+    if: ${{ github.event_name == 'workflow_dispatch' && !inputs.arch_paid && inputs.arch_input_target != '' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Validate encrypted operator input
+        env:
+          ARCH_INPUT_TARGET: ${{ inputs.arch_input_target }}
+          ARCH_INPUT_PHASE: ${{ inputs.arch_input_phase }}
+          ARCH_INPUT_CIPHERTEXT: ${{ inputs.arch_input_ciphertext }}
+        run: python3 tests/native/arch-paid-input.py relay "$RUNNER_TEMP/relay"
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: arch-input-${{ inputs.arch_input_target }}-${{ inputs.arch_input_phase }}
+          path: ${{ runner.temp }}/relay/sealed.txt
+          retention-days: 1
+          if-no-files-found: error
+
   arch-preview:
-    if: ${{ github.event_name != 'workflow_dispatch' || (inputs.older_release == '' && inputs.newer_release == '' && inputs.repository_origin == '' && inputs.signer_fingerprint == '') }}
+    if: ${{ github.event_name != 'workflow_dispatch' || (!inputs.arch_paid && inputs.arch_input_target == '' && inputs.older_release == '' && inputs.newer_release == '' && inputs.repository_origin == '' && inputs.signer_fingerprint == '') }}
     name: Build and smoke-test on Arch x86_64
     runs-on: ubuntu-24.04
     timeout-minutes: 35
@@ -159,7 +200,7 @@ jobs:
           retention-days: 14
 
   signed-release-upgrade:
-    if: ${{ github.event_name == 'workflow_dispatch' && (inputs.older_release != '' || inputs.newer_release != '' || inputs.repository_origin != '' || inputs.signer_fingerprint != '') }}
+    if: ${{ github.event_name == 'workflow_dispatch' && !inputs.arch_paid && inputs.arch_input_target == '' && (inputs.older_release != '' || inputs.newer_release != '' || inputs.repository_origin != '' || inputs.signer_fingerprint != '') }}
     name: Verify signed upgrade between released Arch builds
     runs-on: ubuntu-24.04
     timeout-minutes: 15

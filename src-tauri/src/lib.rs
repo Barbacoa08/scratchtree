@@ -3,6 +3,8 @@ mod external;
 pub mod files;
 pub mod model;
 pub mod recovery;
+#[cfg(target_os = "macos")]
+mod support_menu;
 mod window_geometry;
 use model::*;
 #[cfg(target_os = "macos")]
@@ -202,6 +204,8 @@ pub fn run() {
     }
     #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
     let builder = desktop_update::mac::configure(builder, &mut context);
+    #[cfg(target_os = "macos")]
+    let builder = builder.on_menu_event(support_menu::on_menu_event);
     let builder = builder
         .plugin(tauri_plugin_dialog::init())
         .plugin(
@@ -211,6 +215,10 @@ pub fn run() {
         )
         .plugin(tauri_plugin_clipboard_manager::init())
         .setup(|app| {
+            #[cfg(target_os = "macos")]
+            if let Err(error) = support_menu::setup(app.handle()) {
+                eprintln!("Scratchtree could not add the support menu command: {error}");
+            }
             #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
             if desktop_update::mac::setup_menu(app.handle()).is_err() {
                 eprintln!("Scratchtree could not add the update menu command.");
@@ -258,6 +266,7 @@ pub fn run() {
             recovery_finish,
             recovery_abort,
             desktop_update::desktop_update_menu_ready,
+            desktop_update::desktop_update_channel_available,
             desktop_update::desktop_update_alpha_eligible,
             desktop_update::desktop_update_check,
             desktop_update::desktop_update_publish_offer,

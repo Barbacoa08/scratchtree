@@ -1,3 +1,4 @@
+import type { StagingBillingPort } from '../../src/lib/sync/staging-account';
 import type {
   AuthPort,
   AuthState,
@@ -20,6 +21,8 @@ let syncState: SyncState = {
   recoveries: 0,
 };
 const authListeners = new Set<(state: AuthState) => void>();
+let billingDelay: Promise<void> | undefined;
+let finishBilling: (() => void) | undefined;
 let failRecovery = false;
 let recoveryDelay: Promise<void> | undefined;
 let finishRecovery: (() => void) | undefined;
@@ -50,6 +53,10 @@ export const auth: AuthPort = {
     return () => authListeners.delete(fn);
   },
   showSignIn() {
+    if (authState.authenticated && authState.phase === 'syncing') {
+      setAuth({ open: true });
+      return;
+    }
     setAuth({
       open: true,
       phase: 'email',
@@ -140,6 +147,16 @@ export function install() {
     authUiFixture: {
       setAuth,
       setSync,
+      delayBilling() {
+        billingDelay = new Promise<void>(
+          (resolve) => (finishBilling = resolve),
+        );
+      },
+      finishBilling() {
+        finishBilling?.();
+        billingDelay = undefined;
+        finishBilling = undefined;
+      },
       failSignOut(value: boolean) {
         failSignOut = value;
       },
@@ -171,3 +188,33 @@ export function install() {
     },
   });
 }
+
+export const stagedBilling: StagingBillingPort = {
+  subscribe(listener) {
+    listener({
+      subject: 'verified-identity',
+      email: 'staging@example.invalid',
+      state: 'expired',
+      canSync: false,
+      accessUntil: '2026-12-01T00:00:00.000Z',
+      trialEndsAt: '2026-12-01T00:00:00.000Z',
+      retainUntil: '2027-06-01T00:00:00.000Z',
+      automaticUpdates: false,
+      version: 2,
+      serverTime: '2026-12-02T00:00:00.000Z',
+      canManage: true,
+    });
+    return () => {};
+  },
+  async refresh() {},
+  async resumeSetup() {},
+  async checkout(offer) {
+    await billingDelay;
+    if (offer !== 'generous-annual') throw Error('Wrong offer.');
+    return 'https://account.example.invalid/payments/#synthetic';
+  },
+  async manage() {
+    await billingDelay;
+    return 'https://sandbox-customer-portal.paddle.com/session/synthetic';
+  },
+};

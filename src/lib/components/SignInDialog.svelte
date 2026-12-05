@@ -1,12 +1,32 @@
 <script lang="ts">
   import { tick, untrack } from 'svelte';
   import NativeKeychainNotice from './NativeKeychainNotice.svelte';
+  import { openExternal } from '../platform/actions';
   import type { AuthPort, AuthState } from '../sync/service-types';
   let {
     auth,
     value,
     native = false,
-  }: { auth: AuthPort; value: AuthState; native?: boolean } = $props();
+    supportFallback = false,
+    browser = false,
+    staged = false,
+  }: {
+    auth: AuthPort;
+    value: AuthState;
+    native?: boolean;
+    supportFallback?: boolean;
+    browser?: boolean;
+    staged?: boolean;
+  } = $props();
+  let supportError = $state(false);
+  async function openSupport() {
+    try {
+      await openExternal('https://scratchtree.barbajoe.tech/support/');
+      supportError = false;
+    } catch {
+      supportError = true;
+    }
+  }
   let email = $state(untrack(() => value.email));
   let code = $state('');
   let dialog: HTMLDialogElement;
@@ -145,7 +165,9 @@
   >
     <h2 id="auth-title">Sign in / sign up</h2>
     <p class="auth-instruction">
-      Sign in with an existing account. Sign-up is coming soon.
+      {value.registrationAvailable
+        ? 'Enter your email address to receive a sign-in code.'
+        : 'Sign in with an existing account. Sign-up is coming soon.'}
     </p>
     {#if native}<NativeKeychainNotice id="auth-keychain-notice" />{/if}
     <label for="auth-email">Email</label>
@@ -192,24 +214,46 @@
           ? 'Sync is still pending. You can close this dialog to return to your notes. The submitted change may still finish.'
           : value.join
             ? 'Merging notes. Please wait.'
-            : 'Signed in. Initial sync is pending.'}
+            : staged
+              ? 'Email verified. Preparing your synced notes.'
+              : 'Signed in. Initial sync is pending.'}
       </p>{/if}
     {#if value.phase === 'sending-code'}<p role="status">
         Preparing sign-in…
       </p>{/if}
     {#if value.join}
       <p>
-        This Mac has {value.join.localNotes} notes. Synced notes: {value.join
-          .cloudNotes}.
+        {browser
+          ? 'This browser'
+          : supportFallback
+            ? 'This device'
+            : 'This Mac'} has
+        {value.join.localNotes} notes. Synced notes: {value.join.cloudNotes}.
       </p>
       <p>
         Both sets of notes will sync to your account. If a note is in both sets,
         the most recently changed version is kept.
       </p>
     {/if}
+    {#if supportFallback}
+      <p>
+        <button type="button" onclick={() => void openSupport()}
+          >Scratchtree Support</button
+        >
+      </p>
+      {#if supportError}<p role="alert">
+          Could not open support. Visit
+          https://scratchtree.barbajoe.tech/support/ in your browser.
+        </p>{/if}
+    {/if}
     <div class="auth-actions">
       {#if value.canCancel}<button type="button" onclick={dismiss}>Close</button
         >{/if}
+      {#if staged && value.phase === 'syncing' && value.authenticated && value.canCancel && !value.pendingRecovery && (value.error || value.join)}
+        <button type="button" onclick={() => void auth.signOut()}
+          >Cancel sync setup</button
+        >
+      {/if}
       {#if value.join}
         <button
           type="button"

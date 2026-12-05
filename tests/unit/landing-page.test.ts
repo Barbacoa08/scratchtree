@@ -11,14 +11,23 @@ beforeEach(() => {
 });
 afterEach(() => rmSync(outputRoot, { recursive: true, force: true }));
 
-function build(context?: string, clientKey?: string) {
-  execFileSync(process.execPath, ['website/build.mjs', '--output', output], {
-    env: {
-      ...process.env,
-      CONTEXT: context,
-      SCRATCHTREE_LANDING_CRONITOR_CLIENT_KEY: clientKey,
+function build(context?: string, clientKey?: string, policies = false) {
+  execFileSync(
+    process.execPath,
+    [
+      'website/build.mjs',
+      '--output',
+      output,
+      ...(policies ? ['--include-policy-pages'] : []),
+    ],
+    {
+      env: {
+        ...process.env,
+        CONTEXT: context,
+        SCRATCHTREE_LANDING_CRONITOR_CLIENT_KEY: clientKey,
+      },
     },
-  });
+  );
   return readFileSync(join(output, 'index.html'), 'utf8');
 }
 
@@ -66,3 +75,29 @@ it.each([
     }
   },
 );
+
+it('builds signed-out information routes with a complete footer', () => {
+  const landing = build(undefined, undefined, true);
+  const routes = ['pricing', 'privacy', 'terms', 'refunds', 'support'];
+  for (const route of routes) {
+    const page = readFileSync(join(output, route, 'index.html'), 'utf8');
+    expect(landing).toContain(`href="/${route}/"`);
+    expect(page).toContain('<h1>');
+    expect(page).not.toContain('analytics.js');
+    for (const destination of routes)
+      expect(page).toContain(`href="/${destination}/"`);
+  }
+  const pricing = readFileSync(join(output, 'pricing', 'index.html'), 'utf8');
+  for (const price of ['US$2', 'US$18', 'US$3', 'US$20'])
+    expect(pricing).toContain(price);
+  expect(pricing).toMatch(/not\s+available yet/);
+});
+
+it('does not publish draft policy routes or footer links by default', () => {
+  const landing = build();
+  for (const route of ['pricing', 'privacy', 'terms', 'refunds', 'support']) {
+    expect(existsSync(join(output, route, 'index.html'))).toBe(false);
+    expect(landing).not.toContain(`href="/${route}/"`);
+  }
+  expect(landing).toContain('inspired by Stashpad Lists');
+});

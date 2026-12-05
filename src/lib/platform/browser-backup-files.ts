@@ -5,7 +5,7 @@ import type { BackupFiles } from './backup-files';
 const safetyKey = 'browser-restore-safety';
 
 interface PreparedDownload {
-  kind: 'backup' | 'previous';
+  kind: 'backup' | 'previous' | 'recovery';
   filename: string;
   url: string;
 }
@@ -39,15 +39,16 @@ export function createBrowserBackupFiles(
     for (const listener of listeners) listener(state);
   }
 
-  function prepare(text: string, kind: PreparedDownload['kind']) {
-    const filename =
-      kind === 'previous'
-        ? 'scratchtree-previous-notes.json'
-        : 'scratchtree-backup.json';
+  function prepare(parts: BlobPart[], kind: PreparedDownload['kind']) {
+    const filename = {
+      backup: 'scratchtree-backup.json',
+      previous: 'scratchtree-previous-notes.json',
+      recovery: 'scratchtree-recovery.json',
+    }[kind];
     return {
       kind,
       filename,
-      url: URL.createObjectURL(new Blob([text], { type: 'application/json' })),
+      url: URL.createObjectURL(new Blob(parts, { type: 'application/json' })),
     };
   }
 
@@ -75,7 +76,20 @@ export function createBrowserBackupFiles(
     async chooseWrite(text) {
       if (disposed) return null;
       downloadRequest++;
-      const download = prepare(text, 'backup');
+      const download = prepare([text], 'backup');
+      publish({ ...state, download });
+      return download.filename;
+    },
+    async chooseRecoveryWrite(chunks) {
+      if (disposed) return null;
+      const request = ++downloadRequest;
+      const parts: string[] = [];
+      for await (const chunk of chunks) {
+        if (disposed || request !== downloadRequest) return null;
+        parts.push(chunk);
+      }
+      if (disposed || request !== downloadRequest) return null;
+      const download = prepare(parts, 'recovery');
       publish({ ...state, download });
       return download.filename;
     },
@@ -95,9 +109,9 @@ export function createBrowserBackupFiles(
       if (disposed) throw new Error('The browser workspace closed.');
       downloadRequest++;
       let download = state.download;
-      if (download?.kind !== 'backup') {
+      if (!download || download.kind === 'previous') {
         try {
-          download = prepare(text, 'previous');
+          download = prepare([text], 'previous');
         } catch {
           // The saved copy remains available for another download attempt.
           download = null;
@@ -112,7 +126,7 @@ export function createBrowserBackupFiles(
       if (disposed || typeof text !== 'string') return;
       let download = state.download;
       try {
-        if (request === downloadRequest) download = prepare(text, 'previous');
+        if (request === downloadRequest) download = prepare([text], 'previous');
       } finally {
         publish({ download, hasPreviousNotes: true });
       }

@@ -243,3 +243,51 @@ test('an export during startup keeps the previous notes available without replac
   );
   expect(result).toEqual({ kind: 'backup', priorAvailable: true });
 });
+
+test('prepares recovery beyond backup capacity without changing exact bytes', async ({
+  page,
+}) => {
+  await page.goto('/?fixture');
+  const result = await page.evaluate(
+    async ({ filePath, databasePath }) => {
+      const { createBrowserBackupFiles } = await import(filePath);
+      const { ScratchtreeDatabase } = await import(databasePath);
+      const db = new ScratchtreeDatabase({ name: 'browser-recovery-adapter' });
+      const files = createBrowserBackupFiles(db);
+      let download: { url: string; kind: string } | undefined;
+      const stop = files.subscribe(
+        ({ download: next }: { download: typeof download }) => {
+          download = next;
+        },
+      );
+      try {
+        async function* chunks() {
+          yield 'α 🪴\r\n';
+          yield 'x'.repeat(10 * 1024 * 1024);
+          yield '\r\n  ';
+        }
+        const filename = await files.chooseRecoveryWrite(chunks());
+        const recovery = await (await fetch(download!.url)).text();
+        return {
+          filename,
+          kind: download?.kind,
+          prefix: recovery.slice(0, 6),
+          suffix: recovery.slice(-4),
+          bytes: new TextEncoder().encode(recovery).byteLength,
+        };
+      } finally {
+        stop();
+        files.dispose();
+        await db.delete();
+      }
+    },
+    { filePath, databasePath },
+  );
+  expect(result).toEqual({
+    filename: 'scratchtree-recovery.json',
+    kind: 'recovery',
+    prefix: 'α 🪴\r\n',
+    suffix: '\r\n  ',
+    bytes: 10 * 1024 * 1024 + 13,
+  });
+});

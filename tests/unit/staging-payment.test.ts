@@ -1,0 +1,97 @@
+import { expect, it } from 'vitest';
+import { createPaymentHandoff } from '../../server/billing/payment';
+
+const origin = 'https://accounts.example.com';
+const transactionId = `txn_${'1'.repeat(26)}`;
+const email = 'writer@example.com';
+const offer = {
+  productId: `pro_${'1'.repeat(26)}`,
+  priceId: `pri_${'1'.repeat(26)}`,
+  amount: 300,
+  interval: 'month' as const,
+};
+function fixture() {
+  let instant = 1000;
+  const data = new Map<string, { value: unknown; etag: string }>();
+  let etag = 0;
+  const payment = createPaymentHandoff({
+    checkoutUrl: `${origin}/payments/`,
+    clientToken: 'test_fixture',
+    now: () => instant,
+    store: {
+      async read(key) {
+        return data.get(key) ?? null;
+      },
+      async write(key, value, expected) {
+        if ((data.get(key)?.etag ?? null) !== expected) return false;
+        data.set(key, { value, etag: String(++etag) });
+        return true;
+      },
+    },
+  });
+  function open(handoff: string, cookie = '', source = origin) {
+    return payment.handle(
+      new Request(`${origin}/payments/session`, {
+        method: 'POST',
+        headers: {
+          Origin: source,
+          'Content-Type': 'application/json',
+          ...(cookie ? { Cookie: cookie } : {}),
+        },
+        body: JSON.stringify({ handoff }),
+      }),
+    );
+  }
+  return {
+    payment,
+    open,
+    move: (ms: number) => {
+      instant += ms;
+    },
+  };
+}
+
+it('exchanges a fragment-bound handoff once into a secure session for its exact account and offer', async () => {
+  const f = fixture();
+  const url = new URL(
+    await f.payment.issue('a'.repeat(64), email, transactionId, offer),
+  );
+  expect(url.pathname).toBe('/payments/');
+  expect(url.search).toBe('');
+  expect(url.hash).not.toContain(transactionId);
+  const handoff = url.hash.slice(1);
+  const attempts = await Promise.all([f.open(handoff), f.open(handoff)]);
+  expect(attempts.map((r) => r.status).sort()).toEqual([200, 409]);
+  const successful = attempts.find((r) => r.ok)!;
+  expect(await successful.json()).toMatchObject({
+    email,
+    transactionId,
+    amount: 300,
+    interval: 'month',
+  });
+  expect(successful.headers.get('set-cookie')).toMatch(
+    /; Secure; HttpOnly; SameSite=Strict/,
+  );
+  const cookie = successful.headers.get('set-cookie')!.split(';')[0];
+  const other = new URL(
+    await f.payment.issue(
+      'b'.repeat(64),
+      'other@example.com',
+      transactionId,
+      offer,
+    ),
+  );
+  expect((await f.open(other.hash.slice(1), cookie)).status).toBe(409);
+});
+
+it('rejects a cross-origin exchange and expires unused checkout links', async () => {
+  const f = fixture();
+  const url = new URL(
+    await f.payment.issue('a'.repeat(64), email, transactionId, offer),
+  );
+  expect(
+    (await f.open(url.hash.slice(1), '', 'https://unknown.example.com')).status,
+  ).toBe(403);
+  f.move(300_000);
+  expect((await f.open(url.hash.slice(1))).status).toBe(409);
+});

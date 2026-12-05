@@ -1,0 +1,6 @@
+/*
+  Cache-Control: no-store
+  Referrer-Policy: no-referrer
+  X-Content-Type-Options: nosniff
+  X-Robots-Tag: noindex, nofollow
+  Content-Security-Policy: default-src 'none'; script-src 'self' https://cdn.paddle.com; style-src 'self'; img-src 'self' data:; connect-src 'self' https://sandbox-api.paddle.com https://sandbox-buy.paddle.com https://sandbox-checkout-service.paddle.com; frame-src https://sandbox-buy.paddle.com; frame-ancestors 'none'; base-uri 'none'; form-action 'none'

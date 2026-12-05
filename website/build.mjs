@@ -5,7 +5,12 @@ import { parseArgs } from 'node:util';
 import { cronitorClientKey } from './cronitor.js';
 
 const here = new URL('./', import.meta.url);
-const { values } = parseArgs({ options: { output: { type: 'string' } } });
+const { values } = parseArgs({
+  options: {
+    output: { type: 'string' },
+    'include-policy-pages': { type: 'boolean', default: false },
+  },
+});
 const output =
   values.output === undefined
     ? new URL('./dist/', here)
@@ -62,6 +67,12 @@ if (
     'Review the macOS update manifest before publishing the site.',
   );
 let html = await readFile(new URL('index.html', here), 'utf8');
+html = html.replace(
+  '{{policyLinks}}',
+  values['include-policy-pages']
+    ? await readFile(new URL('footer-links.html', here), 'utf8')
+    : '',
+);
 for (const [key, value] of Object.entries(release))
   html = html.replaceAll(`{{${key}}}`, String(value));
 const analyticsKey =
@@ -83,6 +94,14 @@ await mkdir(new URL('assets/', output));
 await mkdir(new URL('releases/', output));
 await writeFile(new URL('releases/mac.json', output), macUpdateSource);
 await writeFile(new URL('index.html', output), html);
+if (values['include-policy-pages'])
+  for (const page of ['pricing', 'privacy', 'terms', 'refunds', 'support']) {
+    await mkdir(new URL(`${page}/`, output));
+    await cp(
+      new URL(`pages/${page}.html`, here),
+      new URL(`${page}/index.html`, output),
+    );
+  }
 if (analyticsKey) {
   await cp(new URL('analytics.js', here), new URL('analytics.js', output));
   await cp(new URL('cronitor.js', here), new URL('cronitor.js', output));

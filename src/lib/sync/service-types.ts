@@ -17,6 +17,7 @@ export type AuthState = {
   pendingRecovery?: boolean;
   authenticated: boolean;
   configured: boolean;
+  registrationAvailable?: boolean;
   join?: { localNotes: number; cloudNotes: number } | null;
 };
 export type AuthPort = {

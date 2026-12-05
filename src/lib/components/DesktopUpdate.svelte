@@ -4,7 +4,10 @@
     DesktopUpdateOffer,
     DesktopUpdatePort,
   } from '../platform/desktop-updates';
-  import { scheduleDesktopUpdates } from '../platform/desktop-update-policy';
+  import type {
+    AutomaticDesktopUpdate,
+    DesktopUpdateSchedule,
+  } from '../platform/desktop-update-policy';
   import Icon from './Icon.svelte';
 
   let {
@@ -42,39 +45,31 @@
   let manualStatus = $state<'checking' | 'current' | 'failed' | null>(null);
   let manualFocus: HTMLElement | undefined;
   let manualPending = $state(false);
-  let generation = 0;
-  let pendingStartup: number | undefined;
-  let schedule: ReturnType<typeof scheduleDesktopUpdates> | undefined;
+  let pendingAutomatic: AutomaticDesktopUpdate | undefined;
+  let schedule: DesktopUpdateSchedule | undefined;
 
   $effect(() => {
     if (!workspaceReady) return;
     const updates = port;
     return untrack(() => {
-      const stop = updates.subscribeAutomatic?.((enabled) => {
-        generation++;
-        pendingStartup = undefined;
-        schedule?.stop();
-        schedule = enabled
-          ? scheduleDesktopUpdates((when) => {
-              if (when === 'startup' && checking) pendingStartup = generation;
-              else void check(false);
-            })
-          : undefined;
+      schedule = updates.observeAutomatic?.((stillAllowed) => {
+        if (checking) pendingAutomatic = stillAllowed;
+        else void check(false, stillAllowed);
       });
       if (updates.checkOnMount) void check(false);
       return () => {
-        generation++;
-        pendingStartup = undefined;
+        pendingAutomatic = undefined;
         schedule?.stop();
         schedule = undefined;
-        stop?.();
       };
     });
   });
 
   onMount(() => {
     let stopManual: (() => void) | undefined;
-    const resume = () => schedule?.resume();
+    const resume = () => {
+      if (!document.hidden) schedule?.resume();
+    };
     void port
       .onManualCheck?.(requestManualCheck)
       .then((stop) => {
@@ -119,26 +114,22 @@
     void check(true);
   }
 
-  async function check(manual: boolean) {
+  async function check(manual: boolean, stillAllowed?: AutomaticDesktopUpdate) {
     if (checking || reviewing || stopped) return;
     checking = true;
-    const started = generation;
     const requested = () => manual || manualStatus === 'checking';
+    const current = () =>
+      !disposed && (requested() || stillAllowed?.current() !== false);
     const allowed = async () => {
       if (disposed) return false;
       if (requested()) return true;
-      if (started !== generation) return false;
-      const eligible = await port.canCheckAutomatically?.().catch(() => false);
-      return (
-        !disposed &&
-        (requested() || (started === generation && eligible !== false))
-      );
+      const eligible = await stillAllowed?.verify().catch(() => false);
+      return !disposed && (requested() || eligible !== false);
     };
     try {
-      if (!(await allowed())) return;
+      if (!(await allowed()) || !current()) return;
       const discovery = await port.check();
-      if (!(await allowed())) return;
-      if (disposed || (!requested() && started !== generation)) return;
+      if (!(await allowed()) || !current()) return;
       const restoreFocus =
         !discovery.offer && trigger && document.activeElement === trigger;
       // Accept the result when dispatching publication. Subsequent sync changes
@@ -162,10 +153,9 @@
     } finally {
       if (!disposed) {
         checking = false;
-        if (pendingStartup === generation) {
-          pendingStartup = undefined;
-          void check(false);
-        }
+        const next = pendingAutomatic;
+        pendingAutomatic = undefined;
+        if (next) void check(false, next);
       }
     }
   }

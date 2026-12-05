@@ -37,6 +37,8 @@
   import TreeSidebar from './TreeSidebar.svelte';
   import ThemeSelector from './ThemeSelector.svelte';
   import SignInDialog from './SignInDialog.svelte';
+  import StagingAccount from './StagingAccount.svelte';
+  import type { StagingBillingPort } from '../sync/staging-account';
   import SyncStatus from './SyncStatus.svelte';
   import type { DesktopUpdateWorkspace } from '../platform/desktop-updates';
   import type {
@@ -85,6 +87,7 @@
   let {
     repository,
     auth,
+    billing,
     sync,
     onready,
     windowAdapter,
@@ -101,6 +104,7 @@
   }: {
     repository: Repository;
     auth?: AuthPort;
+    billing?: StagingBillingPort;
     sync?: SyncPort;
     windowAdapter?: CloseAdapter;
     browserBackup?: BrowserBackupFiles;
@@ -684,12 +688,15 @@
     });
   });
   let windowClosePending = $state(false);
+  let billingOpen = $state(false);
+  const stagedSetup = $derived(!!billing && authState.phase === 'syncing');
   let workspaceModal = $derived(
     !!viewState.preview ||
       !!groupPicker ||
       closeFailed ||
       !!moveSession ||
       authState.open ||
+      billingOpen ||
       authState.phase === 'signing-out' ||
       recoveryModal,
   );
@@ -2651,6 +2658,7 @@
       </p>{/if}
     {#if sync && (!compact || compactSync)}<SyncStatus
         {sync}
+        browserBackup={!!browserBackup}
         activity={compact ? undefined : syncActivity}
         value={syncState}
         syncingLabel={startupSync && (compact || startupSync === 'waiting')
@@ -2895,7 +2903,16 @@
         {@render desktopUpdateFooter?.()}
         {#if webActions}<div class="auth-footer">
             {@render webActions()}
-          </div>{:else}<div class="auth-footer">
+          </div>
+        {/if}
+        {#if billing && authState.authenticated}
+          <StagingAccount
+            {billing}
+            blocked={operationBlocked}
+            onmodalchange={(open) => (billingOpen = open)}
+          />
+        {/if}
+        {#if auth || !webActions}<div class="auth-footer">
             <button
               bind:this={authTrigger}
               disabled={!auth ||
@@ -2917,13 +2934,16 @@
                   authState.phase === 'signing-out'
                 )
                   return;
-                if (authState.authenticated) void auth.signOut();
+                if (authState.authenticated && !stagedSetup)
+                  void auth.signOut();
                 else auth.showSignIn();
               }}
               ><Icon name="account" />
-              {authState.authenticated
-                ? 'Sign out'
-                : 'Sign in / sign up'}</button
+              {stagedSetup
+                ? 'Finish sync setup'
+                : authState.authenticated
+                  ? 'Sign out'
+                  : 'Sign in / sign up'}</button
             >
             {#if authState.phase === 'signing-out'}
               <p role="status">Signing out…</p>
@@ -3557,6 +3577,9 @@
 {/if}
 
 {#if auth && authState.open}<SignInDialog
+    supportFallback={linuxDesktop}
+    browser={!!browserBackup}
+    staged={!!billing}
     {auth}
     value={authState}
     native={nativeChrome}

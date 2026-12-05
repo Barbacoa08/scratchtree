@@ -519,3 +519,48 @@ test('long Mac release notes keep their start and the update actions reachable',
     .toBeGreaterThan(0);
   await expect(later).toBeInViewport();
 });
+
+test('a browser purchase enables automatic checks without another Mac sign-in', async ({
+  page,
+}) => {
+  await page.clock.install({ time: new Date(2026, 10, 28, 9, 58) });
+  await page.goto('/?fixture&desktopUpdate=mac-billing');
+  await expect(
+    page.getByRole('textbox', { name: 'New note Markdown' }),
+  ).toBeEditable();
+  await page.clock.fastForward(120_000);
+  expect(
+    await page.evaluate(() => (window as any).__desktopUpdateTest.checks),
+  ).toBe(0);
+
+  await page.evaluate(() => {
+    const fixture = (window as any).__desktopUpdateTest;
+    fixture.paidUntil = Date.now() + 120_000;
+    fixture.holdCheck = true;
+    window.dispatchEvent(new Event('focus'));
+  });
+  await expect
+    .poll(() => page.evaluate(() => (window as any).__desktopUpdateTest.checks))
+    .toBe(1);
+  await page.clock.fastForward(120_000);
+  await page.evaluate(() => (window as any).__desktopUpdateTest.finishCheck());
+  await page.clock.runFor(1);
+  await expect(
+    page.getByRole('region', { name: 'Scratchtree update' }),
+  ).toHaveCount(0);
+  expect(
+    await page.evaluate(() => (window as any).__desktopUpdateTest.published),
+  ).toEqual([]);
+
+  await page.evaluate(() => {
+    const fixture = (window as any).__desktopUpdateTest;
+    fixture.holdCheck = false;
+    fixture.manualCheck();
+  });
+  await expect(
+    page.getByRole('dialog', { name: 'Update to Scratchtree 0.2.9' }),
+  ).toBeVisible();
+  expect(
+    await page.evaluate(() => (window as any).__desktopUpdateTest.checks),
+  ).toBe(2);
+});
