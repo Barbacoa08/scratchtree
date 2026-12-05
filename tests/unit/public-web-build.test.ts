@@ -21,6 +21,9 @@ afterEach(() => {
 function artifact(
   appearance: string,
   headers = readFileSync('deploy/web/_headers', 'utf8'),
+  staging: NodeJS.ProcessEnv = {},
+  worker = readFileSync('deploy/web/offline-worker.js', 'utf8'),
+  mode = Object.keys(staging).length ? 'public-web-staging' : 'public-web',
 ) {
   const fixture = mkdtempSync(join(tmpdir(), 'scratchtree-public-build-'));
   directories.push(fixture);
@@ -30,19 +33,31 @@ function artifact(
   mkdirSync(join(fixture, 'deploy/web'), { recursive: true });
   copyFileSync('scripts/build-public-web.mjs', script);
   copyFileSync(
-    'deploy/web/offline-worker.js',
-    join(fixture, 'deploy/web/offline-worker.js'),
+    'scripts/staging-sync.mjs',
+    join(fixture, 'scripts/staging-sync.mjs'),
   );
+  writeFileSync(join(fixture, 'deploy/web/offline-worker.js'), worker);
   writeFileSync(join(fixture, 'deploy/web/_headers'), headers);
   mkdirSync(join(dir, '_app/immutable'), { recursive: true });
-  writeFileSync(join(dir, '_app/version.json'), '{"version":"public-web"}');
+  writeFileSync(
+    join(dir, '_app/version.json'),
+    JSON.stringify({ version: mode }),
+  );
   writeFileSync(join(dir, '_app/immutable/entry.hash.js'), 'export default 1;');
   writeFileSync(join(dir, 'appearance.js'), appearance);
   writeFileSync(
     join(dir, 'index.html'),
     '<html><head><script src="/appearance.js"></script></head><body><script>import("/_app/immutable/entry.hash.js")</script></body></html>',
   );
-  execFileSync(process.execPath, [script, dir]);
+  execFileSync(process.execPath, [script, dir], {
+    env: {
+      ...process.env,
+      SCRATCHTREE_STAGING_DATABASE_URL: '',
+      SCRATCHTREE_STAGING_ACCOUNT_URL: '',
+      SCRATCHTREE_STAGING_REGISTRATION: '',
+      ...staging,
+    },
+  });
   return {
     dir,
     manifest: JSON.parse(readFileSync(join(dir, 'app-release.json'), 'utf8')),
@@ -100,4 +115,65 @@ test('a header policy change produces a distinct release with identical scripts'
     headers.replace("img-src 'self' data:", "img-src 'self'"),
   );
   expect(after.manifest.release).not.toEqual(before.manifest.release);
+});
+
+test('adds staged Dexie and account origins to the served policy', () => {
+  const source = 'self.appearance = 1';
+  const { dir, manifest } = artifact(source, undefined, {
+    SCRATCHTREE_STAGING_DATABASE_URL: 'https://disposable.dexie.cloud',
+    SCRATCHTREE_STAGING_ACCOUNT_URL: 'https://account.example.test',
+  });
+  expect(manifest.release).not.toBe(artifact(source).manifest.release);
+  expect(readFileSync(join(dir, '_headers'), 'utf8')).toContain(
+    "connect-src 'self' https://disposable.dexie.cloud wss://disposable.dexie.cloud https://account.example.test;",
+  );
+  expect(readFileSync(join(dir, 'offline-worker.js'), 'utf8')).toContain(
+    '"databaseOrigin":"https://disposable.dexie.cloud","accountOrigin":"https://account.example.test"',
+  );
+  expect(manifest.files.map((f: { path: string }) => f.path)).not.toContain(
+    '/offline-worker.js',
+  );
+});
+
+test('a normal editor build ignores ambient staging configuration', () => {
+  const { dir } = artifact(
+    'self.appearance = 1',
+    undefined,
+    {
+      SCRATCHTREE_STAGING_DATABASE_URL: 'https://disposable.dexie.cloud',
+      SCRATCHTREE_STAGING_ACCOUNT_URL: 'https://account.example.test',
+    },
+    undefined,
+    'public-web',
+  );
+  expect(readFileSync(join(dir, '_headers'), 'utf8')).not.toContain(
+    'disposable.dexie.cloud',
+  );
+  expect(readFileSync(join(dir, 'offline-worker.js'), 'utf8')).toBe(
+    readFileSync('deploy/web/offline-worker.js', 'utf8'),
+  );
+});
+
+test('a compatible offline worker implementation preserves the cached editor’s network policy', () => {
+  const staging = {
+    SCRATCHTREE_STAGING_DATABASE_URL: 'https://disposable.dexie.cloud',
+    SCRATCHTREE_STAGING_ACCOUNT_URL: 'https://account.example.test',
+  };
+  const originalWorker = readFileSync('deploy/web/offline-worker.js', 'utf8');
+  const readPolicy = (worker?: string, env: NodeJS.ProcessEnv = staging) => {
+    const { dir } = artifact('self.appearance = 1', undefined, env, worker);
+    const bytes = readFileSync(join(dir, 'offline-worker.js'), 'utf8');
+    return JSON.parse(/^const syncNetwork = (.+);$/m.exec(bytes)![1]);
+  };
+  const previous = readPolicy();
+  const replacement = readPolicy(
+    originalWorker + '\n// Compatible implementation change.\n',
+  );
+  expect(replacement.id).toBe(previous.id);
+  expect(
+    readPolicy(undefined, {
+      ...staging,
+      SCRATCHTREE_STAGING_ACCOUNT_URL: 'https://different.example.test',
+    }).id,
+  ).not.toBe(previous.id);
 });

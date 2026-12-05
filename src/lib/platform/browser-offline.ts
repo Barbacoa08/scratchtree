@@ -53,31 +53,42 @@ function send(
   });
 }
 
-async function activated(
-  registration: ServiceWorkerRegistration,
-): Promise<ServiceWorker> {
+async function waitForWorker(
+  worker: ServiceWorker,
+  target: 'installed' | 'activated',
+) {
+  const reached = () =>
+    worker.state === 'activated' ||
+    (target === 'installed' &&
+      (worker.state === 'installed' || worker.state === 'activating'));
+  if (reached()) return worker;
+  await new Promise<void>((resolve, reject) => {
+    const timer = setTimeout(
+      () => finish(new Error('Offline preparation did not finish.')),
+      65000,
+    );
+    function finish(error?: Error) {
+      clearTimeout(timer);
+      worker.removeEventListener('statechange', changed);
+      if (error) reject(error);
+      else resolve();
+    }
+    function changed() {
+      if (reached()) finish();
+      else if (worker.state === 'redundant')
+        finish(new Error('Offline preparation did not finish.'));
+    }
+    worker.addEventListener('statechange', changed);
+    changed();
+  });
+  return worker;
+}
+
+function activated(registration: ServiceWorkerRegistration) {
   const worker =
     registration.active ?? registration.installing ?? registration.waiting;
   if (!worker) throw new Error('Offline preparation did not finish.');
-  if (worker.state !== 'activated') {
-    await new Promise<void>((resolve, reject) => {
-      const timer = setTimeout(() => {
-        worker.removeEventListener('statechange', changed);
-        reject(new Error('Offline preparation did not finish.'));
-      }, 65000);
-      const changed = () => {
-        if (worker.state === 'activated' || worker.state === 'redundant') {
-          clearTimeout(timer);
-          worker.removeEventListener('statechange', changed);
-          if (worker.state === 'activated') resolve();
-          else reject(new Error('Offline preparation did not finish.'));
-        }
-      };
-      worker.addEventListener('statechange', changed);
-      changed();
-    });
-  }
-  return worker;
+  return waitForWorker(worker, 'activated');
 }
 
 export async function verifyWebPageRelease(): Promise<void> {
@@ -108,6 +119,47 @@ export async function prepareOfflineShell(): Promise<void> {
     throw new Error('Reopen this tab to finish offline preparation.');
   // Browser approval affects eviction protection, independently of offline readiness.
   if (!existing) void navigator.storage?.persist?.().catch(() => false);
+}
+
+export async function prepareSyncNetwork(policy: string): Promise<void> {
+  const serviceWorkers = navigator.serviceWorker;
+  let registration = await serviceWorkers?.getRegistration('/');
+  if (!registration && serviceWorkers) {
+    await prepareOfflineShell();
+    registration = await serviceWorkers.getRegistration('/');
+  }
+  if (!registration)
+    throw new Error('Prepare offline reopening before signing in.');
+  let worker = await activated(registration);
+  if ((await send(worker, 'network').catch(() => '')) !== policy) {
+    const updated = await registration.update();
+    worker = await waitForWorker(
+      updated.installing ?? updated.waiting ?? updated.active ?? worker,
+      'installed',
+    );
+    if ((await send(worker, 'network').catch(() => '')) !== policy)
+      throw new Error(
+        'Check for updates and apply the latest app to enable sync.',
+      );
+    if (worker.state === 'installed')
+      await send(worker, 'activate-network', policy);
+    await waitForWorker(worker, 'activated');
+  }
+  if (serviceWorkers.controller === worker) return;
+  await new Promise<void>((resolve, reject) => {
+    const timeout = setTimeout(() => {
+      serviceWorkers.removeEventListener('controllerchange', claimed);
+      reject(new Error('Reopen the current app to enable sync.'));
+    }, 8000);
+    function claimed() {
+      if (serviceWorkers.controller !== worker) return;
+      serviceWorkers.removeEventListener('controllerchange', claimed);
+      clearTimeout(timeout);
+      resolve();
+    }
+    serviceWorkers.addEventListener('controllerchange', claimed);
+    claimed();
+  });
 }
 
 function controller() {

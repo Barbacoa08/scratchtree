@@ -1,3 +1,4 @@
+const syncNetwork = /* STAGING_NETWORK_POLICY */ null;
 // This worker owns public application files only. Its installation URL pins the first
 // page's release; subsequent browser-managed script checks never download a release.
 const stateCache = 'scratchtree-shell-state-1';
@@ -217,7 +218,13 @@ self.addEventListener('activate', (event) =>
 async function command({ action, page, candidate }, clientId) {
   const state = await readState();
   if (action === 'version') return state.active;
+  if (action === 'network') return syncNetwork?.id ?? '';
   if (!state.active || page !== state.active) throw stale();
+  if (action === 'activate-network') {
+    if (!syncNetwork || candidate !== syncNetwork.id) throw invalid();
+    await self.skipWaiting();
+    return candidate;
+  }
   if (action === 'ready') {
     if (!(await complete(page))) throw invalid();
     return page;
@@ -276,7 +283,11 @@ self.addEventListener('message', (event) => {
     (async () => {
       try {
         let value;
-        if (action === 'version' || action === 'ready') {
+        if (
+          action === 'version' ||
+          action === 'ready' ||
+          action === 'network'
+        ) {
           await activation?.catch(() => {});
           value = await run();
         } else {
@@ -344,8 +355,33 @@ async function repair() {
   );
 }
 
+function isSyncRequest(request, url) {
+  if (!syncNetwork || request.mode === 'navigate') return false;
+  if (url.origin === syncNetwork.accountOrigin)
+    return (
+      request.method === 'POST' &&
+      !url.search &&
+      /^\/api\/account\/(status|ready|setup|checkout|manage)$/.test(
+        url.pathname,
+      )
+    );
+  if (url.origin !== syncNetwork.databaseOrigin) return false;
+  if (request.method === 'POST')
+    return (
+      !url.search && (url.pathname === '/token' || url.pathname === '/sync')
+    );
+  return (
+    request.method === 'GET' &&
+    /^\/my\/(libraries|notes|orders|purges|witnesses)(?:\/[^/]+)?$/.test(
+      url.pathname,
+    )
+  );
+}
+
 async function serve(request) {
   const url = new URL(request.url);
+  if (isSyncRequest(request, url))
+    return fetch(request, { cache: 'no-store', redirect: 'error' });
   if (url.origin !== origin) return unavailable();
   if (
     request.method === 'POST' &&

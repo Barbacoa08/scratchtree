@@ -1,7 +1,12 @@
 import { invoke } from '@tauri-apps/api/core';
 import { listen } from '@tauri-apps/api/event';
 import { copyMarkdown } from './actions';
-import { observeAutomaticUpdates } from './desktop-update-policy';
+import {
+  observeMacAutomaticUpdates,
+  type AutomaticDesktopUpdate,
+  type DesktopUpdateAccess,
+  type DesktopUpdateSchedule,
+} from './desktop-update-policy';
 
 export type DesktopUpdateOffer = {
   platform: 'mac' | 'arch';
@@ -26,8 +31,9 @@ export type DesktopUpdatePort = {
   install(version: string): Promise<void>;
   copyCommand(command: string): Promise<void>;
   onManualCheck?(listener: () => void): Promise<() => void>;
-  subscribeAutomatic?(listener: (eligible: boolean) => void): () => void;
-  canCheckAutomatically?(): Promise<boolean>;
+  observeAutomatic?(
+    listener: (check: AutomaticDesktopUpdate) => void,
+  ): DesktopUpdateSchedule;
   checkOnMount?: boolean;
 };
 
@@ -40,11 +46,11 @@ export const desktopUpdatePort: DesktopUpdatePort = {
 };
 
 export function macDesktopUpdates(
-  observeAccount: (listener: (account: string | null) => void) => () => void,
+  observeAccess: (
+    listener: (access: DesktopUpdateAccess) => void,
+  ) => () => void,
+  refreshBilling: (account: string) => Promise<void>,
 ): DesktopUpdatePort {
-  let activeAccount: string | null = null;
-  const checkGrant = (account: string) =>
-    invoke<boolean>('desktop_update_alpha_eligible', { account });
   return {
     ...desktopUpdatePort,
     async check() {
@@ -70,21 +76,28 @@ export function macDesktopUpdates(
         throw error;
       }
     },
-    subscribeAutomatic: (listener) =>
-      observeAutomaticUpdates(
-        (notify) =>
-          observeAccount((account) => {
-            activeAccount = account;
-            notify(account);
-          }),
-        checkGrant,
-        listener,
-      ),
-    async canCheckAutomatically() {
-      const account = activeAccount;
-      return (
-        !!account && (await checkGrant(account)) && activeAccount === account
-      );
+    observeAutomatic(listener) {
+      let schedule: DesktopUpdateSchedule | undefined;
+      let stopped = false;
+      void invoke<boolean>('desktop_update_channel_available')
+        .then((available) => {
+          if (available !== true || stopped) return;
+          schedule = observeMacAutomaticUpdates(
+            observeAccess,
+            (account) =>
+              invoke<boolean>('desktop_update_alpha_eligible', { account }),
+            refreshBilling,
+            listener,
+          );
+        })
+        .catch(() => {});
+      return {
+        resume: () => schedule?.resume(),
+        stop() {
+          stopped = true;
+          schedule?.stop();
+        },
+      };
     },
   };
 }

@@ -867,3 +867,144 @@ test('browser sign-in does not claim a macOS permission will appear', async ({
     page.getByRole('dialog').getByText(/Scratchtree uses a protected key/),
   ).toHaveCount(0);
 });
+
+test('staging verifies email before announcing that sync setup is complete', async ({
+  page,
+}) => {
+  await page.goto('/?fixture&authFixture=staging');
+  await page.getByRole('button', { name: 'Sign in / sign up' }).click();
+  await page.evaluate(() => {
+    (window as any).authUiFixture.setAuth({
+      phase: 'syncing',
+      authenticated: true,
+      open: true,
+      canCancel: true,
+    });
+  });
+  const dialog = page.getByRole('dialog');
+  await expect(
+    dialog.getByText('Email verified. Preparing your synced notes.'),
+  ).toBeVisible();
+  await dialog.getByRole('button', { name: 'Close' }).click();
+  await expect(
+    page.getByRole('button', { name: 'Sign out', exact: true }),
+  ).toHaveCount(0);
+  await page.getByRole('button', { name: 'Finish sync setup' }).click();
+  await expect(dialog).toBeVisible();
+  await page.evaluate(() => {
+    (window as any).authUiFixture.setAuth({ phase: 'signed-in', open: false });
+  });
+  await expect(
+    page.getByRole('button', { name: 'Sign out', exact: true }),
+  ).toBeVisible();
+});
+
+test('a paused staged account keeps billing reachable', async ({ page }) => {
+  await page.goto('/?fixture&authFixture=staging');
+  await page.getByRole('button', { name: 'Sign in / sign up' }).waitFor();
+  await page.evaluate(() => {
+    (window as any).authUiFixture.setAuth({
+      phase: 'signed-in',
+      authenticated: true,
+    });
+  });
+  await page.getByRole('button', { name: 'Sync account' }).click();
+  const dialog = page.getByRole('dialog', { name: 'Sync account' });
+  await expect(
+    dialog.getByText(/staging@example.invalid .*Sync paused/),
+  ).toBeVisible();
+  await expect(dialog.getByText('Cloud copy recoverable until')).toBeVisible();
+  await expect(dialog.getByRole('radio')).toHaveCount(4);
+  await dialog.getByRole('radio', { name: 'Generous, US$20 annually' }).check();
+  await dialog.getByRole('button', { name: 'Continue to checkout' }).click();
+  await expect(
+    dialog.getByRole('button', { name: 'Open checkout in browser' }),
+  ).toBeVisible();
+  await dialog.getByRole('button', { name: 'Manage subscription' }).click();
+  await expect(
+    dialog.getByRole('button', { name: 'Open subscription portal' }),
+  ).toBeVisible();
+  await page.keyboard.press('Escape');
+  await expect(
+    page.getByRole('button', { name: 'Sync account' }),
+  ).toBeFocused();
+});
+
+test('prepared checkout announces readiness and focuses its Open action', async ({
+  page,
+}) => {
+  await page.goto('/?fixture&authFixture=staging');
+  await page.getByRole('button', { name: 'Sign in / sign up' }).waitFor();
+  await page.evaluate(() =>
+    (window as any).authUiFixture.setAuth({
+      phase: 'signed-in',
+      authenticated: true,
+    }),
+  );
+  await page.getByRole('button', { name: 'Sync account' }).click();
+  const dialog = page.getByRole('dialog', { name: 'Sync account' });
+  await dialog.getByRole('radio', { name: 'Generous, US$20 annually' }).check();
+  await page.evaluate(() => (window as any).authUiFixture.delayBilling());
+  await dialog.getByRole('button', { name: 'Continue to checkout' }).click();
+  await expect(dialog.getByRole('status')).toContainText('Preparing');
+  await page.evaluate(() => (window as any).authUiFixture.finishBilling());
+  await expect(dialog.getByRole('status')).toContainText('Checkout is ready');
+  await expect(
+    dialog.getByRole('button', { name: 'Open checkout in browser' }),
+  ).toBeFocused();
+});
+
+test('prepared portal announces readiness without stealing newer focus', async ({
+  page,
+}) => {
+  await page.goto('/?fixture&authFixture=staging');
+  await page.getByRole('button', { name: 'Sign in / sign up' }).waitFor();
+  await page.evaluate(() =>
+    (window as any).authUiFixture.setAuth({
+      phase: 'signed-in',
+      authenticated: true,
+    }),
+  );
+  await page.getByRole('button', { name: 'Sync account' }).click();
+  const dialog = page.getByRole('dialog', { name: 'Sync account' });
+  await page.evaluate(() => (window as any).authUiFixture.delayBilling());
+  await dialog.getByRole('button', { name: 'Manage subscription' }).click();
+  await dialog.getByRole('button', { name: 'Close', exact: true }).focus();
+  await page.evaluate(() => (window as any).authUiFixture.finishBilling());
+  await expect(dialog.getByRole('status')).toContainText(
+    'Subscription portal is ready',
+  );
+  await expect(
+    dialog.getByRole('button', { name: 'Close', exact: true }),
+  ).toBeFocused();
+  await expect(
+    dialog.getByRole('button', { name: 'Open subscription portal' }),
+  ).toBeVisible();
+});
+
+test('closing and reopening ignores a late prepared payment link', async ({
+  page,
+}) => {
+  await page.goto('/?fixture&authFixture=staging');
+  await page.getByRole('button', { name: 'Sign in / sign up' }).waitFor();
+  await page.evaluate(() =>
+    (window as any).authUiFixture.setAuth({
+      phase: 'signed-in',
+      authenticated: true,
+    }),
+  );
+  const trigger = page.getByRole('button', { name: 'Sync account' });
+  await trigger.click();
+  const dialog = page.getByRole('dialog', { name: 'Sync account' });
+  await page.evaluate(() => (window as any).authUiFixture.delayBilling());
+  await dialog.getByRole('button', { name: 'Manage subscription' }).click();
+  await dialog.getByRole('button', { name: 'Close', exact: true }).click();
+  await trigger.click();
+  await page.evaluate(() => (window as any).authUiFixture.finishBilling());
+  await expect(
+    dialog.getByRole('button', { name: 'Open subscription portal' }),
+  ).toHaveCount(0);
+  await expect(
+    dialog.getByRole('heading', { name: 'Sync account' }),
+  ).toBeFocused();
+});

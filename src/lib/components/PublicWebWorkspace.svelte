@@ -88,6 +88,7 @@
 
   function attachController(value: WorkspaceController) {
     controller = value;
+    workspace?.attachController?.(value);
     unsubscribe?.();
     unsubscribe = value.subscribe((state) => {
       busy =
@@ -195,6 +196,9 @@
   {#key workspace}
     <Workspace
       repository={workspace.repository}
+      auth={workspace.auth}
+      billing={workspace.billing}
+      sync={workspace.sync}
       browserBackup={workspace.backup}
       {webActions}
       webSuspended={applying || parked}

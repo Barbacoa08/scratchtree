@@ -1,3 +1,4 @@
+import { observeMacAutomaticUpdates } from '../../src/lib/platform/desktop-update-policy';
 import { WorkspaceController } from '../../src/lib/workspace/controller';
 import { PersistentSession } from '../../src/lib/sync/session';
 import { ScratchtreeDatabase } from '../../src/lib/sync/database';
@@ -50,7 +51,28 @@ export async function run(which: string) {
     userId: 'synthetic',
   };
   const staleRetry = which.startsWith('queued-retry-');
-  let serveConfirmation = false,
+  const stagingRestart = which === 'staging-setup-restart';
+  const stagingOffline = which === 'staging-offline-startup';
+  const stagingExpiryFault = which === 'staging-expiry-rebind';
+  const staging =
+    which === 'staging-access' ||
+    stagingRestart ||
+    stagingExpiryFault ||
+    stagingOffline;
+  let entitled = !stagingRestart;
+  let offline = false;
+  const firstOfflineStatus = latch();
+  let billingState: 'trial' | 'paid' | 'grace' | 'lifetime' = 'trial';
+  let failPausedOpen = false;
+  const pausedOpenAttempt = latch();
+  let automaticCache: ScratchtreeDatabase | undefined;
+  let restarts = 0;
+  let verified = false;
+  let firstLibraryVisible = !staging || stagingRestart;
+  let firstLibraryMissing = false;
+  const syncCompletions = new Set<() => void>();
+  const transportModes: boolean[] = [];
+  let serveConfirmation = staging,
     fullReads = 0;
   let atLogout:
     { constructs: number; pulls: number; fetches: number } | undefined;
@@ -77,11 +99,18 @@ export async function run(which: string) {
     name: string;
     databaseUrl?: string;
     automaticSync?: boolean;
+    cacheOnly?: boolean;
   }) => {
     const db = new ScratchtreeDatabase({ name: opts.name });
     if (opts.name === cloudName || opts.name === cloudName + '-recovery') {
       const profileUser = opts.name === cloudName ? user : recoveryUser;
       constructs++;
+      transportModes.push(!!opts.automaticSync);
+      if (opts.automaticSync) automaticCache = db;
+      if (failPausedOpen && !opts.automaticSync) {
+        pausedOpenAttempt.release();
+        throw Error('Synthetic paused cache could not open.');
+      }
       if (
         which === 'pending-adoption-signout' &&
         !opts.automaticSync &&
@@ -92,8 +121,16 @@ export async function run(which: string) {
         throw Error('Synthetic transport reopen failure');
       if (!opts.automaticSync) controlled = db;
       else if (controlled) onReopen?.(controlled, db);
+      const authListeners = new Set<(user: UserLogin) => void>();
       const api = {
-        currentUser: { getValue: () => profileUser },
+        currentUser: {
+          getValue: () => profileUser,
+          subscribe(listener: (user: UserLogin) => void) {
+            authListeners.add(listener);
+            listener(profileUser);
+            return { unsubscribe: () => authListeners.delete(listener) };
+          },
+        },
         userInteraction: {
           subscribe: (fn: typeof prompt) => {
             prompt = fn;
@@ -138,16 +175,30 @@ export async function run(which: string) {
           if (hang) await new Promise(() => {});
           profileUser.isLoggedIn = false;
           for (const t of db.tables) await t.clear();
+          for (const listener of authListeners) listener(profileUser);
         },
         sync: async () => {
           pulls++;
         },
-        options: { databaseUrl: 'https://example.invalid' },
+        options: {
+          databaseUrl: opts.cacheOnly ? '' : 'https://example.invalid',
+        },
       };
       if (staleRetry || serveConfirmation) {
         const idle = { subscribe: () => ({ unsubscribe() {} }) };
         Object.assign(api, {
-          events: { syncComplete: idle },
+          events: {
+            syncComplete: staging
+              ? {
+                  subscribe(onSyncComplete: () => void) {
+                    syncCompletions.add(onSyncComplete);
+                    return {
+                      unsubscribe: () => syncCompletions.delete(onSyncComplete),
+                    };
+                  },
+                }
+              : idle,
+          },
           syncState: idle,
           webSocketStatus: idle,
         });
@@ -190,14 +241,79 @@ export async function run(which: string) {
         },
       },
       databaseUrl: 'https://example.invalid',
-      accountCheckUrl: 'https://example.invalid/account',
+      ...(staging
+        ? { accountUrl: 'https://account.example.invalid', register: true }
+        : { accountCheckUrl: 'https://example.invalid/account' }),
       createDatabase: factory,
-      fetch: async (url) => {
+      fetch: async (url, init) => {
         fetches++;
+        if (String(url).startsWith('https://account.example.invalid/')) {
+          const path = new URL(String(url)).pathname;
+          assert(
+            new Headers(init?.headers).get('Authorization') ===
+              'Bearer synthetic-token',
+            'billing remains bound to the verified account',
+          );
+          if (offline && path === '/api/account/status') {
+            firstOfflineStatus.release();
+            return new Response(null, { status: 503 });
+          }
+          if (path === '/api/account/checkout')
+            return Response.json({
+              url: 'https://account.example.invalid/payments/#synthetic',
+            });
+          if (path === '/api/account/setup') {
+            restarts++;
+            entitled = true;
+          }
+          if (path === '/api/account/ready') {
+            const { libraryId, epoch } = JSON.parse(String(init?.body));
+            const pointer = await remote.libraries.get(libraryId);
+            assert(
+              !!pointer && pointer.epoch === epoch && fullReads > 0,
+              'trial readiness follows an exact verified server view',
+            );
+            verified = true;
+          }
+          const now = Date.now();
+          return Response.json({
+            subject: who,
+            email: 'dev@example.invalid',
+            state: entitled ? (verified ? billingState : 'setup') : 'expired',
+            canSync: entitled,
+            accessUntil:
+              entitled && verified && billingState === 'lifetime'
+                ? null
+                : new Date(
+                    now +
+                      (entitled
+                        ? stagingExpiryFault && verified
+                          ? 1500
+                          : 60000
+                        : -60000),
+                  ).toISOString(),
+            retainUntil: null,
+            automaticUpdates:
+              entitled &&
+              verified &&
+              ['paid', 'lifetime'].includes(billingState),
+            canCheckout: verified && !entitled,
+            canResumeSetup: stagingRestart && restarts === 0,
+            setupEndsAt: new Date(
+              now + (entitled ? 60000 : -60000),
+            ).toISOString(),
+            serverTime: new Date(now).toISOString(),
+            version: entitled ? 2 : 3,
+          });
+        }
         if (serveConfirmation) {
           const path = new URL(String(url)).pathname.split('/');
           switch (path[2]) {
             case 'libraries': {
+              if (!firstLibraryVisible) {
+                firstLibraryMissing = true;
+                return new Response(null, { status: 404 });
+              }
               const row = await remote.libraries.get(
                 decodeURIComponent(path[3]),
               );
@@ -268,6 +384,254 @@ export async function run(which: string) {
   };
   try {
     await load();
+    if (stagingRestart) {
+      const authorBefore = 'Keep **exact local input**  \r\n';
+      await capture(authorBefore);
+      await sign();
+      assert(
+        state.authenticated && state.phase === 'syncing',
+        'verified identity is usable while setup is paused',
+      );
+      assert(
+        transportModes.at(-1) === false,
+        'elapsed setup has no automatic transport',
+      );
+      await s.billing!.refresh();
+      assert(
+        restarts === 0 && !verified,
+        'passive status does not restart setup or start trial',
+      );
+      await s.billing!.resumeSetup();
+      assert(
+        restarts === 1 && state.phase === 'signed-in',
+        'one explicit restart continues the same verified sign-in',
+      );
+      assert(
+        (await load()).items[0].markdown === authorBefore,
+        'the resumed setup keeps the current exact local source',
+      );
+      return 'ok';
+    }
+    if (staging) {
+      assert(
+        constructs === 0 && fetches === 0,
+        'local use has no account or sync traffic',
+      );
+      const editor = new WorkspaceController(s.repository);
+      await editor.start();
+      s.attachController(editor);
+      const waitingForFirstPush = latch();
+      const confirmed = latch();
+      const stop = s.sync.subscribe((sync) => {
+        if (firstLibraryMissing && sync.state === 'needs-sync')
+          waitingForFirstPush.release();
+        if (sync.state === 'up-to-date') confirmed.release();
+      });
+      await sign();
+      assert(state.phase === 'signed-in', 'verified and entitled sign in');
+      await waitingForFirstPush.wait;
+      assert(!verified, 'a missing remote pointer cannot start a trial');
+      firstLibraryVisible = true;
+      for (const completion of syncCompletions) completion();
+      await Promise.race([
+        confirmed.wait,
+        new Promise((_, reject) =>
+          setTimeout(
+            () =>
+              reject(
+                Error('The empty verified library did not start its trial.'),
+              ),
+            2500,
+          ),
+        ),
+      ]);
+      stop();
+      assert(verified, 'a ready status is required before saying Up to date');
+      await capture('local');
+      const epoch = s.repository.viewEpoch;
+      assert(
+        transportModes.at(-1) === true,
+        'sync is active after a verified grant',
+      );
+      if (stagingOffline) {
+        s.close();
+        offline = true;
+        billingState = 'paid';
+        s = await open();
+        assert(
+          (await load()).items[0].markdown === 'local',
+          'offline startup opens the attached cache',
+        );
+        await firstOfflineStatus.wait;
+        let discoveries = 0;
+        const firstDiscovery = latch();
+        const firstUpdaterRefresh = latch();
+        const schedule = observeMacAutomaticUpdates(
+          (listener) => s.observeDesktopUpdateAccess(listener),
+          async () => false,
+          (account) =>
+            s
+              .refreshDesktopUpdateAccess(account)
+              .finally(() => setTimeout(firstUpdaterRefresh.release, 0)),
+          async ({ verify }) => {
+            if (await verify()) {
+              discoveries++;
+              firstDiscovery.release();
+            }
+          },
+        );
+        try {
+          await firstUpdaterRefresh.wait;
+          assert(
+            discoveries === 0,
+            'no updater discovery precedes a fresh paid receipt',
+          );
+          offline = false;
+          schedule.resume();
+          await Promise.race([
+            firstDiscovery.wait,
+            new Promise((_, reject) =>
+              setTimeout(
+                () =>
+                  reject(
+                    Error(
+                      'The same offline-started session did not discover after refocus.',
+                    ),
+                  ),
+                2000,
+              ),
+            ),
+          ]);
+          assert(
+            discoveries === 1,
+            'the same session discovers after a fresh paid receipt',
+          );
+        } finally {
+          schedule.stop();
+        }
+        return 'ok';
+      }
+      const billing = s.billing!;
+      const pullsBeforePause = pulls;
+      entitled = false;
+      if (stagingExpiryFault) {
+        const failed = latch();
+        failPausedOpen = true;
+        const stop = s.sync.subscribe((state) => {
+          if (
+            state.state === 'needs-sync' &&
+            state.detail?.includes('retained')
+          )
+            failed.release();
+        });
+        await Promise.race([
+          pausedOpenAttempt.wait,
+          new Promise((_, reject) =>
+            setTimeout(
+              () =>
+                reject(Error('Expiry did not report the failed local reopen.')),
+              4000,
+            ),
+          ),
+        ]);
+        assert(
+          automaticCache && !automaticCache.isOpen(),
+          'expiry closes the automatic client before a failed reopen',
+        );
+        await failed.wait;
+        stop();
+        assert(
+          pulls === pullsBeforePause,
+          'an expired account cannot pull during failed recovery',
+        );
+        assert(
+          (await remote.notes.get([epoch!, id]))?.markdown === 'local',
+          'the durable cache retains its exact note',
+        );
+        failPausedOpen = false;
+        await billing.refresh();
+        assert(
+          (await load()).items[0].markdown === 'local',
+          'retry reopens the same offline view',
+        );
+        await s.repository.exportBackup();
+        assert(
+          exported.includes('"markdown":"local"'),
+          'the preserved cache exports after retry',
+        );
+        return 'ok';
+      }
+      const updateReceipts: Parameters<
+        Parameters<typeof s.observeDesktopUpdateAccess>[0]
+      >[0][] = [];
+      const stopUpdates = s.observeDesktopUpdateAccess((receipt) =>
+        updateReceipts.push(receipt),
+      );
+      assert(
+        updateReceipts.at(-1)?.paidUntil === null,
+        'trial does not enable automatic updates',
+      );
+      await billing.refresh();
+      assert(
+        transportModes.at(-1) === false,
+        'expiry pauses the SDK transport',
+      );
+      assert(
+        state.authenticated && logouts === 0,
+        'billing keeps the verified login',
+      );
+      await edit('Edited while sync is paused.');
+      assert(
+        s.repository.viewEpoch === epoch &&
+          (await load()).items[0].markdown === 'Edited while sync is paused.',
+        'pause preserves the same writable library and exact input',
+      );
+      assert(pulls === pullsBeforePause, 'the paused editor does not pull');
+      assert(
+        (await billing.checkout('standard-monthly')) ===
+          'https://account.example.invalid/payments/#synthetic',
+        'expired account can access checkout',
+      );
+      const buyer = updateReceipts.at(-1)?.account;
+      assert(
+        buyer,
+        'the signed-in account stays observable while billing pauses sync',
+      );
+      assert(
+        updateReceipts.at(-1)?.paidUntil === null,
+        'expired access disallows automatic updates',
+      );
+      entitled = true;
+      billingState = 'paid';
+      await s.refreshDesktopUpdateAccess(buyer!);
+      const paidThrough = updateReceipts.at(-1);
+      assert(
+        paidThrough?.account === buyer &&
+          (paidThrough?.paidUntil ?? 0) > Date.now(),
+        'the next paid receipt enables automatic updates for the same account',
+      );
+      billingState = 'grace';
+      await s.refreshDesktopUpdateAccess(buyer!);
+      assert(
+        updateReceipts.at(-1)?.paidUntil === null &&
+          transportModes.at(-1) === true,
+        'grace keeps sync enabled and clears automatic updates',
+      );
+      billingState = 'lifetime';
+      await s.refreshDesktopUpdateAccess(buyer!);
+      assert(
+        updateReceipts.at(-1)?.paidUntil === Infinity,
+        'lifetime enables automatic updates',
+      );
+      stopUpdates();
+      assert(
+        transportModes.at(-1) === true &&
+          s.repository.viewEpoch === epoch &&
+          (await load()).items[0].markdown === 'Edited while sync is paused.',
+        'renewal reopens transport for that same library',
+      );
+      return 'ok';
+    }
     await capture('local');
     if (which === 'local-recovery-preference-failure') {
       s.close();
@@ -643,8 +1007,8 @@ export async function run(which: string) {
     }
     if (which === 'transport-retry') {
       const accounts: (string | null)[] = [];
-      const stop = s.observeEnabledSyncAccount((account) =>
-        accounts.push(account),
+      const stop = s.observeDesktopUpdateAccess((access) =>
+        accounts.push(access?.account ?? null),
       );
       assert(
         accounts.length === 1 && accounts[0] === null,
@@ -1105,7 +1469,7 @@ export async function run(which: string) {
       s = await open();
       const states: { value: SyncState; enabled: boolean }[] = [];
       let enabled = false;
-      s.observeEnabledSyncAccount((account) => (enabled = account !== null));
+      s.observeDesktopUpdateAccess((access) => (enabled = access !== null));
       s.sync.subscribe((value) => {
         states.push({ value, enabled });
         if (value.state === 'needs-sync') needsSync.release();

@@ -6,6 +6,7 @@ import { resolve, extname, sep } from 'node:path';
 const directory = resolve(
   process.env.SCRATCHTREE_WEB_TEST_BUILD ?? 'public-web-dist',
 );
+const upgrade = process.env.SCRATCHTREE_WEB_TEST_UPGRADE_BUILD;
 let current = 'a';
 /** @type {string[]} */
 let requests = [];
@@ -68,11 +69,16 @@ createServer(async (request, response) => {
     }
     requests.push(url);
     const name = pathname === '/' ? '/index.html' : pathname;
-    const file = resolve(directory, '.' + name);
-    if (!file.startsWith(directory + sep)) throw Error('Outside build');
+    const installed = upgrade && current === 'b' ? resolve(upgrade) : directory;
+    const file = resolve(installed, '.' + name);
+    if (!file.startsWith(installed + sep)) throw Error('Outside build');
     /** @type {Buffer | string} */
     let bytes;
-    if (current === 'b' && name.startsWith('/_app/immutable/appearance.')) {
+    if (
+      !upgrade &&
+      current === 'b' &&
+      name.startsWith('/_app/immutable/appearance.')
+    ) {
       const appearance = await alternateAppearance();
       if (appearance.path !== name)
         throw Error('Appearance belongs to another release');
@@ -80,6 +86,7 @@ createServer(async (request, response) => {
     } else bytes = await readFile(file);
     if (
       current !== 'a' &&
+      !(upgrade && current === 'b') &&
       (name === '/index.html' || name === '/app-release.json')
     ) {
       const manifest = await readRelease();
@@ -115,7 +122,7 @@ createServer(async (request, response) => {
     }
     const headers = process.env.SCRATCHTREE_WEB_TEST_BUILD
       ? ''
-      : await readFile(resolve(directory, '_headers'), 'utf8');
+      : await readFile(resolve(installed, '_headers'), 'utf8');
     const contentSecurityPolicy = /^\s*Content-Security-Policy:\s*(.+)$/m.exec(
       headers,
     )?.[1];
