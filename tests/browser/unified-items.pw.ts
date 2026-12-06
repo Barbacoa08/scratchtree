@@ -64,13 +64,13 @@ test('Right promotes unchanged ID, empty destinations focus capture, and tree do
   await page.keyboard.press('Meta+1');
   await card.dblclick();
   await expect(edit(page)).toHaveText('**source**');
-  await edit(page).press('Meta+End');
+  await edit(page).press('ControlOrMeta+End');
   await page.keyboard.insertText(' appended');
   await edit(page).press('Escape');
   await stream(page).press('e');
   await page.keyboard.insertText('!');
   await expect(edit(page)).toHaveText('**source** appended!');
-  await edit(page).press('Meta+z');
+  await edit(page).press('ControlOrMeta+z');
   await expect(edit(page)).toHaveText('**source** appended');
   await edit(page).press('Escape');
   expect(
@@ -88,7 +88,7 @@ test('mixed deletion selects same ordinal, preserves tree tree and edit historie
   }, ids[1]);
   const middle = page.locator(`[data-entry-id="${ids[1]}"]`);
   await middle.dblclick();
-  await edit(page).press('Meta+End');
+  await edit(page).press('ControlOrMeta+End');
   await page.keyboard.insertText(' changed');
   await edit(page).press('Escape');
   await page.keyboard.press('Meta+Backspace');
@@ -99,7 +99,7 @@ test('mixed deletion selects same ordinal, preserves tree tree and edit historie
   await middle.click();
   await page.keyboard.press('e');
   await expect(edit(page)).toHaveText('middle changed');
-  await edit(page).press('Meta+z');
+  await edit(page).press('ControlOrMeta+z');
   await expect(edit(page)).toHaveText('middle');
 });
 test('blank stream background clears selection after flush; Command-N then uses current location, while composer Escape preserves a highlight', async ({
@@ -257,7 +257,7 @@ test('Capture Up falls back to displayed note rank and preserves a valid highlig
     ),
   ).toEqual([ids[1], expect.any(String), ids[0]]);
   await capture(page).fill('retained draft');
-  await capture(page).press('Meta+Home');
+  await capture(page).press('ControlOrMeta+Home');
   await capture(page).press('ArrowUp');
   await expect(page.locator(`[data-entry-id="${ids[0]}"]`)).toHaveClass(
     /selected/,
@@ -266,7 +266,7 @@ test('Capture Up falls back to displayed note rank and preserves a valid highlig
   await expect(capture(page)).toHaveText('retained draft');
   await page.getByRole('searchbox').fill('match');
   await capture(page).focus();
-  await capture(page).press('Meta+Home');
+  await capture(page).press('ControlOrMeta+Home');
   await capture(page).press('ArrowUp');
   await expect(page.locator(`[data-entry-id="${ids[0]}"]`)).toHaveClass(
     /selected/,
@@ -489,7 +489,7 @@ test('an empty newer draft retains undo history after the first capture saves', 
   await capture(page).press('Enter');
   await expect(page.locator('.pending-capture')).toBeVisible();
   await capture(page).fill('newer source');
-  await capture(page).press('Meta+a');
+  await capture(page).press('ControlOrMeta+a');
   await capture(page).press('Backspace');
   await expect(capture(page)).toHaveText('');
   await page.evaluate(() => (window as any).__test.release());
@@ -497,7 +497,7 @@ test('an empty newer draft retains undo history after the first capture saves', 
   await expect(stream(page).locator('.note-card')).toContainText(
     'captured source',
   );
-  await capture(page).press('Meta+z');
+  await capture(page).press('ControlOrMeta+z');
   await expect(capture(page)).toHaveText('newer source');
 });
 
