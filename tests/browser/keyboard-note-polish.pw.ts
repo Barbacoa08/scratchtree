@@ -130,7 +130,7 @@ test('capture Up restores highlighted item including a tree before last-note fal
   await card(page, ids[1]).click();
   await page.keyboard.press('Space');
   await capture(page).fill('draft');
-  await capture(page).press('Meta+Home');
+  await capture(page).press('ControlOrMeta+Home');
   await page.keyboard.press('ArrowUp');
   await expect(stream(page)).toBeFocused();
   await expect(card(page, ids[1])).toHaveClass(/selected/);

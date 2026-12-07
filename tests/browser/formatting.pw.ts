@@ -1,3 +1,4 @@
+import { editorRedoKey } from '../fixtures/editor-keys';
 import { createTreeFixture } from '../fixtures/navigation';
 import { test, expect, type Page } from '@playwright/test';
 const capture = (page: Page) =>
@@ -30,7 +31,7 @@ for (const mode of ['capture', 'inline'] as const) {
     await expect(editor).toHaveText('***word***');
     await editor.press('ControlOrMeta+z');
     await expect(editor).toHaveText('**word**');
-    await editor.press('ControlOrMeta+Shift+Z');
+    await editor.press(editorRedoKey);
     await expect(editor).toHaveText('***word***');
     await editor.press('ControlOrMeta+b');
     await expect(editor).toHaveText('*word*');

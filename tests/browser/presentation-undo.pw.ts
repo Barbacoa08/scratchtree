@@ -1,4 +1,5 @@
 import { test, expect, type Page } from '@playwright/test';
+import { editorRedoKey } from '../fixtures/editor-keys';
 
 const capture = (page: Page) =>
   page.getByRole('textbox', { name: 'New note Markdown' });
@@ -44,8 +45,9 @@ async function workspaceZ(
       'repeat' | 'isComposing' | 'altKey' | 'ctrlKey' | 'shiftKey'
     >
   > = {},
+  target = stream(page),
 ) {
-  return stream(page).evaluate((el, overrides) => {
+  return target.evaluate((el, overrides) => {
     const event = new KeyboardEvent('keydown', {
       key: 'z',
       metaKey: true,
@@ -416,28 +418,31 @@ test('document selection, palette, modal, busy state, and focused controls retai
   expect(await marker(page)).toEqual([ids[0]]);
 });
 
-test('capture, inline editor, and Search preserve text Undo and Shift Command-Z remains untouched', async ({
+test('capture, inline editor, and Search keep text history separate from workspace Undo', async ({
   page,
 }) => {
   const ids = await deleted(page);
   await capture(page).fill('capture baseline');
-  await capture(page).press('Meta+End');
+  await capture(page).press('ControlOrMeta+End');
   await page.keyboard.insertText(' appended');
-  await capture(page).press('Meta+z');
+  await capture(page).press('ControlOrMeta+z');
   await expect(capture(page)).toHaveText('capture baseline');
-  await capture(page).press('Meta+Shift+z');
+  await capture(page).press(editorRedoKey);
   await expect(capture(page)).toHaveText('capture baseline appended');
   await card(page, ids[1]).dblclick();
   const edit = page.getByRole('textbox', { name: 'Edit Markdown' });
-  await edit.press('Meta+End');
+  await edit.press('ControlOrMeta+End');
   await page.keyboard.insertText(' appended');
-  await edit.press('Meta+z');
+  await edit.press('ControlOrMeta+z');
   await expect(edit).toHaveText('second surviving source');
   const search = page.getByRole('searchbox');
   await search.fill('');
   await search.press('a');
-  await search.press('Meta+z');
+  await expect(search).toHaveValue('a');
+  await search.press('ControlOrMeta+z');
   await expect(search).toHaveValue('');
+  // The browser shell still handles Meta on Linux; it must not steal native Undo.
+  expect(await workspaceZ(page, {}, search)).toBe(false);
   expect(await marker(page)).toEqual([ids[0]]);
 });
 

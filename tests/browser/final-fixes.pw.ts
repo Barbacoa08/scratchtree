@@ -6,7 +6,7 @@ const inline = (page: Page) =>
 const cards = (page: Page) => page.getByRole('article', { name: 'Saved note' });
 async function write(page: Page, text: string) {
   await capture(page).focus();
-  await capture(page).press('Meta+a');
+  await capture(page).press('ControlOrMeta+a');
   await page.keyboard.insertText(text);
   await capture(page).press('Enter');
   await expect(capture(page)).toHaveText('');
