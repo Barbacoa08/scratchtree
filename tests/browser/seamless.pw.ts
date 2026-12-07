@@ -45,7 +45,7 @@ test('autosave keeps editor caret and undo; Escape/Enter keep changes, same sele
   await page.keyboard.press('ArrowLeft');
   await page.keyboard.press('ArrowRight');
   await page.keyboard.insertText('X');
-  await page.keyboard.press('Meta+z');
+  await page.keyboard.press('ControlOrMeta+z');
   await expect(inline(page)).toHaveText('**original**!');
   await page.keyboard.press('Escape');
   await expect(inline(page)).toHaveCount(0);

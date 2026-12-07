@@ -1,3 +1,4 @@
+import { editorRedoKey } from '../fixtures/editor-keys';
 import { test, expect } from '@playwright/test';
 const replace = async (page: import('@playwright/test').Page, text: string) => {
   const e = page.getByRole('textbox', { name: 'New note Markdown' });
@@ -64,7 +65,7 @@ test('Shift Enter is multiline, and undo and redo preserve the edit', async ({
     .toBe('α **bold**  \nx');
   await editor.press('ControlOrMeta+z');
   await expect(editor).not.toContainText('x');
-  await editor.press('ControlOrMeta+Shift+Z');
+  await editor.press(editorRedoKey);
   await expect(editor).toContainText('x');
   await expect(page.getByRole('article', { name: 'Saved note' })).toHaveCount(
     0,

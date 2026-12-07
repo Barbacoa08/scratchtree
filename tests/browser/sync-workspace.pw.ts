@@ -23,7 +23,7 @@ test('remote full replacement resets composer Undo and navigation for reused ide
   });
   await expect(composer).toHaveText('Fresh draft');
   await composer.focus();
-  await composer.press('Meta+z');
+  await composer.press('ControlOrMeta+z');
   await expect(composer).toHaveText('Fresh draft');
 });
 

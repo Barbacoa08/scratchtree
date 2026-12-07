@@ -1,8 +1,5 @@
 import { test, expect, type Locator, type Page } from '@playwright/test';
-
-// CodeMirror uses Ctrl+Y for Windows redo and Shift+Mod+Z on Mac/Linux.
-const redoKey =
-  process.platform === 'win32' ? 'Control+y' : 'ControlOrMeta+Shift+Z';
+import { editorRedoKey } from '../fixtures/editor-keys';
 
 const capture = (page: Page) =>
   page.getByRole('textbox', { name: 'New note Markdown' });
@@ -74,7 +71,7 @@ for (const inline of [false, true]) {
     expect((await caret(editor)).position).toBe(3);
     await editor.press('ControlOrMeta+z');
     await expect.poll(() => source(page, inline)).toBe('``');
-    await editor.press(redoKey);
+    await editor.press(editorRedoKey);
     await expect.poll(() => source(page, inline)).toBe('```\n```');
     // CM's normal Redo caret is after its full insertion. Return to the opener
     // explicitly, then verify info typing and the existing code Enter policy.
@@ -147,7 +144,7 @@ for (const inline of [false, true]) {
       expect((await caret(editor)).position).toBe(9);
       await editor.press('ControlOrMeta+z');
       await expect.poll(() => source(page, inline)).toBe(original);
-      await editor.press(redoKey);
+      await editor.press(editorRedoKey);
       await expect.poll(() => source(page, inline)).toBe(expected);
     });
 
@@ -182,7 +179,7 @@ for (const inline of [false, true]) {
       expect((await caret(editor)).position).toBe(10);
       await editor.press('ControlOrMeta+z');
       await expect.poll(() => source(page, inline)).toBe(original);
-      await editor.press(redoKey);
+      await editor.press(editorRedoKey);
       await expect.poll(() => source(page, inline)).toBe(expected);
     });
 

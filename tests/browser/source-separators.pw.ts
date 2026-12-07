@@ -1,3 +1,4 @@
+import { editorRedoKey } from '../fixtures/editor-keys';
 import { test, expect, type Page } from '@playwright/test';
 const editor = (page: Page) =>
   page.getByRole('textbox', { name: 'Edit Markdown' });
@@ -51,7 +52,7 @@ for (const [name, source] of [
     await expect.poll(() => current(page)).toBe(edited);
     await editor(page).press('ControlOrMeta+z');
     await expect.poll(() => current(page)).toBe(source);
-    await editor(page).press('ControlOrMeta+Shift+Z');
+    await editor(page).press(editorRedoKey);
     await expect.poll(() => current(page)).toBe(edited);
     await page.getByRole('region', { name: 'Note stream' }).focus();
     await page.keyboard.press('Space');
@@ -85,13 +86,13 @@ for (const [name, source] of [
     await expect.poll(() => current(page)).toBe(inserted);
     await editor(page).press('ControlOrMeta+z');
     await expect.poll(() => current(page)).toBe(edited);
-    await editor(page).press('ControlOrMeta+Shift+Z');
+    await editor(page).press(editorRedoKey);
     await expect.poll(() => current(page)).toBe(inserted);
     await editor(page).press('Backspace');
     await expect.poll(() => current(page)).toBe(edited);
     await editor(page).press('ControlOrMeta+z');
     await expect.poll(() => current(page)).toBe(inserted);
-    await editor(page).press('ControlOrMeta+Shift+Z');
+    await editor(page).press(editorRedoKey);
     await expect.poll(() => current(page)).toBe(edited);
   });
 test('raw mixed clipboard payload keeps separators when available before normalization', async ({

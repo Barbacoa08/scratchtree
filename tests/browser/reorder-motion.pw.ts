@@ -543,7 +543,7 @@ test('expanded inline editor geometry, caret, and Undo remain attached to exact 
   const after = await card(page, ids[1]).locator('.note-body').boundingBox();
   expect(after!.width).toBe(before!.width);
   expect(after!.height).toBe(before!.height);
-  await editor.press('Meta+z');
+  await editor.press('ControlOrMeta+z');
   await expect
     .poll(() =>
       page.evaluate(

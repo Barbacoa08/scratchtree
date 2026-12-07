@@ -116,7 +116,7 @@ test('search selection stays one exact result and editing retains its text selec
   await expect.poll(() => selected(page)).toEqual([ids[3]]);
   await page.keyboard.press('e');
   const editor = page.getByRole('textbox', { name: 'Edit Markdown' });
-  await editor.press('Meta+a');
+  await editor.press('ControlOrMeta+a');
   await editor.press('Shift+ArrowLeft');
   await expect(editor).toBeFocused();
   await expect.poll(() => selected(page)).toEqual([ids[3]]);

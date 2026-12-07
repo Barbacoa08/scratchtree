@@ -226,7 +226,7 @@ test('a wrapped whitespace-only edit still displays two rows', async ({
   ).first();
   await card.locator('.note-body').dblclick();
   const editor = page.getByRole('textbox', { name: 'Edit Markdown' });
-  await editor.press('Meta+a');
+  await editor.press('ControlOrMeta+a');
   await page.keyboard.insertText(' '.repeat(175));
   await expectLineBelow(card, '.grip-drawing');
 });

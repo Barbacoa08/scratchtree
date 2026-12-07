@@ -71,7 +71,7 @@ test('Trash opens retained trees with ordinary editing, capture, keyboard comman
 }) => {
   const ids = await seed(page);
   await card(page, ids[1]).dblclick();
-  await edit(page).press('Meta+End');
+  await edit(page).press('ControlOrMeta+End');
   await page.keyboard.insertText(' appended');
   await edit(page).press('Escape');
   await card(page, ids[1]).click();
@@ -89,7 +89,7 @@ test('Trash opens retained trees with ordinary editing, capture, keyboard comman
   await page.keyboard.press('e');
   await page.keyboard.insertText('!');
   await expect(edit(page)).toHaveText('parent **source** appended!');
-  await edit(page).press('Meta+z');
+  await edit(page).press('ControlOrMeta+z');
   await expect(edit(page)).toHaveText('parent **source** appended');
   await edit(page).press('Escape');
   await page.keyboard.press('ArrowRight');
@@ -104,7 +104,7 @@ test('Trash opens retained trees with ordinary editing, capture, keyboard comman
   ).toHaveAttribute('aria-pressed', 'true');
   await page.keyboard.press('e');
   await edit(page).fill('```js\ncode\n```');
-  await edit(page).press('Meta+End');
+  await edit(page).press('ControlOrMeta+End');
   await edit(page).press('Enter');
   await expect
     .poll(() =>
@@ -440,10 +440,10 @@ test('Trash formatting and copy use actual source with Undo, and navigation rest
   await page.keyboard.press('ArrowRight');
   await card(page, ids[4]).click();
   await page.keyboard.press('e');
-  await edit(page).press('Meta+a');
-  await edit(page).press('Meta+b');
+  await edit(page).press('ControlOrMeta+a');
+  await edit(page).press('ControlOrMeta+b');
   await expect(edit(page)).toHaveText('**child match**');
-  await edit(page).press('Meta+z');
+  await edit(page).press('ControlOrMeta+z');
   await expect(edit(page)).toHaveText('child match');
   await edit(page).press('Escape');
   await stream(page).press('c');

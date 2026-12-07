@@ -2,7 +2,7 @@ import { test, expect } from '@playwright/test';
 const replace = async (page: import('@playwright/test').Page, text: string) => {
   const e = page.getByRole('textbox', { name: 'New note Markdown' });
   await e.focus();
-  await e.press('Meta+a');
+  await e.press('ControlOrMeta+a');
   await page.keyboard.insertText(text);
 };
 const edit = (page: import('@playwright/test').Page) =>

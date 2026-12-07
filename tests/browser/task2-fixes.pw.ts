@@ -6,7 +6,7 @@ const inline = (page: Page) =>
 const cards = (page: Page) => page.getByRole('article', { name: 'Saved note' });
 async function replace(page: Page, editor: Locator, text: string) {
   await editor.focus();
-  await editor.press('Meta+a');
+  await editor.press('ControlOrMeta+a');
   await page.keyboard.insertText(text);
 }
 async function prepare(page: Page, mode: 'capture' | 'inline') {

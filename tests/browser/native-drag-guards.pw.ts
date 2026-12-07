@@ -1,4 +1,5 @@
 import { test, expect, type Page, type Locator } from '@playwright/test';
+import { editorRedoKey } from '../fixtures/editor-keys';
 const id = '00000000-0000-4000-8000-000000000001';
 const capture = (page: Page) =>
   page.getByRole('textbox', { name: 'New note Markdown' });
@@ -119,9 +120,9 @@ for (const context of ['capture', 'inline'] as const)
     expect((await drop(editor, 'text')).prevented).toBe(true);
     await expect(editor).toHaveText(original + ' dropped **exact**');
     await expect(editor).toBeFocused();
-    await editor.press('Meta+z');
+    await editor.press('ControlOrMeta+z');
     await expect(editor).toHaveText(original);
-    await editor.press('Meta+Shift+z');
+    await editor.press(editorRedoKey);
     await expect(editor).toHaveText(original + ' dropped **exact**');
     const after = await state(page);
     expect(
