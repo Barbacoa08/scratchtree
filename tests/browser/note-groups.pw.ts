@@ -97,9 +97,8 @@ test('multi-selection context targets selected notes and sections collapse indep
   }
   const notes = page.getByRole('article', { name: 'Saved note' });
   await notes.nth(0).click();
-  await notes
-    .nth(1)
-    .click({ modifiers: [process.platform === 'darwin' ? 'Meta' : 'Control'] });
+  // Ordinary web uses the shell's Command modifier, even on Linux.
+  await notes.nth(1).click({ modifiers: ['Meta'] });
   await notes.nth(1).click({ button: 'right' });
   const menu = page.getByRole('menu', { name: 'Actions for 2 notes' });
   await expect(menu).toBeVisible();
