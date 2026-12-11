@@ -407,10 +407,6 @@ kbd {
 .note-stream:focus-visible:has(.note-card.selected.primary) {
   outline: none;
 }
-.note-stream:focus .note-card.selected.primary {
-  outline: 2px solid var(--focus);
-  outline-offset: -2px;
-}
 .note-card {
   position: relative;
   min-width: 0;
@@ -427,15 +423,13 @@ kbd {
   overflow-wrap: anywhere;
   font-size: 0.82rem;
 }
-.note-card.selected {
-  border-color: var(--selection-color, var(--accent));
-  box-shadow: 0 0 0 1px var(--selected-edge);
-}
-.note-card.selected:where([data-colored='false']:not(.editing)) {
-  border-color: transparent;
-  box-shadow: none;
-  outline: 1px solid var(--note-selection-outline);
+.note-card.selected:not(.editing) {
+  outline: 1px solid var(--item-marker-color, var(--note-selection-outline));
   outline-offset: -1px;
+}
+.note-stream:focus .note-card.selected.primary:not(.editing) {
+  outline: 2px solid var(--item-marker-color, var(--focus));
+  outline-offset: -2px;
 }
 .note-meta {
   position: absolute;
@@ -675,6 +669,9 @@ kbd {
 }
 .note-card.editing {
   border-color: var(--focus);
+}
+.note-card.selected.editing {
+  box-shadow: 0 0 0 1px var(--selected-edge);
 }
 .note-card.editing .note-meta time {
   display: block;
