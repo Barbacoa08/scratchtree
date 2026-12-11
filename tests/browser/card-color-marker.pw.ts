@@ -49,6 +49,48 @@ async function expectLineBelow(card: Locator, iconSelector: string) {
     });
 }
 
+for (const colorScheme of ['dark', 'light'] as const) {
+  test(`a colored note distinguishes selection, focus, and editing in ${colorScheme} appearance`, async ({
+    page,
+  }) => {
+    await page.emulateMedia({ colorScheme });
+    const card = (
+      await seed(page, [{ markdown: 'First row\nSecond row', color: 'teal' }])
+    ).first();
+    const marker = await card
+      .locator('.note-color')
+      .evaluate((node) => getComputedStyle(node).backgroundColor);
+    const capture = page.getByRole('textbox', { name: 'New note Markdown' });
+    const stream = page.getByRole('region', { name: 'Note stream' });
+    const editor = page.getByRole('textbox', { name: 'Edit Markdown' });
+
+    await expect(card).toHaveCSS('outline-style', 'none');
+    await expect(card).toHaveCSS('border-top-color', 'rgba(0, 0, 0, 0)');
+
+    await card.locator('.note-body').click();
+    await expect(stream).toBeFocused();
+    await expect(card).toHaveCSS('outline-width', '2px');
+    await expect(card).toHaveCSS('outline-color', marker);
+
+    await capture.focus();
+    await expect(capture).toBeFocused();
+    await expect(card).toHaveCSS('outline-width', '1px');
+    await expect(card).toHaveCSS('outline-color', marker);
+    await expect(card).toHaveCSS('border-top-color', 'rgba(0, 0, 0, 0)');
+
+    await capture.press('Escape');
+    await expect(stream).toBeFocused();
+    await expect(card).toHaveCSS('outline-width', '2px');
+    await stream.press('e');
+    await expect(editor).toBeFocused();
+    await expect(card).toHaveCSS('outline-style', 'none');
+    await expect(card).toHaveCSS(
+      'border-top-color',
+      colorScheme === 'dark' ? 'rgb(146, 202, 255)' : 'rgb(0, 91, 181)',
+    );
+  });
+}
+
 test('the assigned color stays visible on a hovered note and in its inline editor', async ({
   page,
 }) => {

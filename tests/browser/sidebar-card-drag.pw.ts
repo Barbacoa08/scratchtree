@@ -364,7 +364,7 @@ test('saved fixed color marks selection while editing retains the blue border an
   );
   await item.click({ position: { x: 4, y: 4 } });
   const before = await box(item.locator('.note-body'));
-  await expect(item).toHaveCSS('border-color', 'rgb(216, 148, 189)');
+  await expect(item).toHaveCSS('outline-color', 'rgb(216, 148, 189)');
   await page.keyboard.press('e');
   await expect(item).toHaveCSS('border-color', 'rgb(146, 202, 255)');
   expect(await box(item.locator('.note-body'))).toEqual(before);
@@ -372,5 +372,5 @@ test('saved fixed color marks selection while editing retains the blue border an
     'first **source**',
   );
   await page.keyboard.press('Escape');
-  await expect(item).toHaveCSS('border-color', 'rgb(216, 148, 189)');
+  await expect(item).toHaveCSS('outline-color', 'rgb(216, 148, 189)');
 });
