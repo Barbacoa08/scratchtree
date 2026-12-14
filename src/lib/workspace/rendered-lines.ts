@@ -7,21 +7,26 @@ export function countRenderedRows(
   const walker = document.createTreeWalker(content, NodeFilter.SHOW_TEXT);
   let count = 0;
   let bottom = -Infinity;
+  let lastCodeLine: Element | null = null;
   let node: Node | null;
   while ((node = walker.nextNode())) {
     const parent = node.parentElement;
-    if (
-      !parent ||
-      parent.closest('button,.sr-only') ||
-      (!viewport && !node.textContent?.trim())
-    ) {
-      // A blank code row still occupies one visible line.
-      if (!parent?.classList.contains('code-line') || node.textContent !== ' ')
-        continue;
-    }
+    if (!parent || parent.closest('button,.sr-only')) continue;
+    const codeLine = parent.closest('.code-line');
+    if (codeLine) {
+      if (codeLine === lastCodeLine) continue;
+      lastCodeLine = codeLine;
+    } else if (!viewport && !node.textContent?.trim()) continue;
     const range = document.createRange();
-    range.selectNodeContents(node);
-    for (const rect of range.getClientRects()) {
+    range.selectNodeContents(codeLine ?? node);
+    const textRects = range.getClientRects();
+    // A numbered code row still occupies space when it has no measurable text.
+    const rects =
+      codeLine &&
+      !Array.from(textRects).some((rect) => rect.width && rect.height)
+        ? [codeLine.getBoundingClientRect()]
+        : textRects;
+    for (const rect of rects) {
       if (!rect.width || !rect.height) continue;
       if (
         viewport &&
@@ -65,12 +70,16 @@ export function firstPreviewLine(content: HTMLElement): {
   let node: Node | null;
   while ((node = walker.nextNode())) {
     const parent = node.parentElement;
-    if (
-      !parent ||
-      parent.closest('button,.sr-only') ||
-      !node.textContent?.trim()
-    )
-      continue;
+    if (!parent || parent.closest('button,.sr-only')) continue;
+    if (!node.textContent?.trim()) {
+      const codeLine = parent.closest('.code-line');
+      if (!codeLine || codeLine.textContent?.trim()) continue;
+      const row = codeLine.getBoundingClientRect();
+      return {
+        height: row.height,
+        offset: Math.max(0, row.top - content.getBoundingClientRect().top),
+      };
+    }
     const range = document.createRange();
     range.selectNodeContents(node);
     const rect = range.getClientRects()[0];

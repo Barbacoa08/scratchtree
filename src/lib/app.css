@@ -851,6 +851,30 @@ kbd {
     --workspace-sidebar-width: min(12rem, 192px);
   }
 }
+@media (width > 800px) {
+  .note-card:has(> .center-single-row) {
+    display: grid;
+    align-content: center;
+    padding-block: 0;
+    --item-control-center: 50%;
+  }
+  .note-card:has(> .single-saved-row) > .note-color {
+    inset-block: 0;
+    margin-block: auto;
+  }
+  .note-body.center-single-row.body-editing {
+    height: var(--editor-single-row-height, var(--editor-body-height));
+  }
+  .note-card:has(> .center-single-row) .item-slot .tree-icon {
+    /* Balance the bottom-heavy tree silhouette within the centered slot. */
+    translate: 0 -0.0625rem;
+  }
+  .note-card:has(> .single-saved-row .markdown-view > .code-block:only-child)
+    > .note-meta {
+    top: var(--item-line-center, 1rem);
+    transform: translateY(-50%);
+  }
+}
 @media (max-width: 800px) {
   .note-card {
     --meta-width: 4rem;
@@ -1240,6 +1264,7 @@ kbd {
   max-height: 48rem;
 }
 .note-body.body-editing {
+  height: var(--editor-body-height);
   overflow: hidden;
 }
 .note-expand {
@@ -1454,7 +1479,9 @@ html[data-theme='light'] .note-card[data-colored='true'] {
 .note-card[data-kind='tree'],
 .note-card:has(.drag-handle):hover,
 .note-card[data-kind='note']:has(.drag-handle):is(.selected, :focus-within) {
-  --item-color-start: calc(var(--item-line-center, 1rem) + 0.625rem);
+  --item-color-start: calc(
+    var(--item-control-center, var(--item-line-center, 1rem)) + 0.625rem
+  );
 }
 .note-card:not(:has(> .note-expand)):is(
     [data-kind='tree'],
@@ -1474,7 +1501,7 @@ html[data-theme='light'] .note-card[data-colored='true'] {
 .item-slot {
   position: absolute;
   left: 0.375rem;
-  top: var(--item-line-center, 1rem);
+  top: var(--item-control-center, var(--item-line-center, 1rem));
   transform: translateY(-50%);
   width: 1.5rem;
   height: 1.5rem;

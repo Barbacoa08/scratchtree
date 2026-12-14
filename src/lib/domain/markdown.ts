@@ -27,6 +27,21 @@ const parser = new MarkdownIt({
   typographer: false,
   breaks: true,
 });
+/** A single-line paragraph of plain text or one standalone inline code span. */
+export function isTextOrCodeParagraph(source: string): boolean {
+  if (!source.trim() || /[\r\n]/.test(source)) return false;
+  const tokens = parser.parse(source, {});
+  const inline = tokens[1];
+  const content = inline?.children?.[0];
+  return (
+    tokens.length === 3 &&
+    tokens[0].type === 'paragraph_open' &&
+    inline.children?.length === 1 &&
+    (content?.type === 'code_inline' ||
+      (content?.type === 'text' && content.content === inline.content))
+  );
+}
+
 const escape = parser.utils.escapeHtml;
 function highlightCode(source: string, info: string) {
   const language = info.trim().split(/\s/)[0].toLowerCase();

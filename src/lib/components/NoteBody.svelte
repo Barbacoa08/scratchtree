@@ -3,7 +3,10 @@
   import type { EditorState } from '@codemirror/state';
   import MarkdownEditor from './MarkdownEditor.svelte';
   import MarkdownView from './MarkdownView.svelte';
-  import { prepareMarkdownContext } from '../domain/markdown';
+  import {
+    isTextOrCodeParagraph,
+    prepareMarkdownContext,
+  } from '../domain/markdown';
   import {
     countRenderedRows,
     firstPreviewLine,
@@ -16,6 +19,7 @@
     source,
     editing,
     pending,
+    alignSingleRow,
     baseline,
     readOnly,
     states,
@@ -43,6 +47,7 @@
     source: string;
     editing: boolean;
     pending: boolean;
+    alignSingleRow: boolean;
     baseline?: number;
     readOnly: boolean;
     states: Map<string, EditorState>;
@@ -60,6 +65,12 @@
   let rendered: HTMLDivElement | undefined = $state();
   let baselineMirror: HTMLDivElement | undefined = $state();
   let overflow = $state(false);
+  let singleRow = $state(false);
+  let singleEditRowHeight = $state<number>();
+  let canCenter = $derived(
+    alignSingleRow && isTextOrCodeParagraph(editing ? source : markdown),
+  );
+  let centerSingleRow = $derived(canCenter && singleRow);
   let showOriginal = $state(false);
   let titleProbe = $state<HTMLDivElement>();
   let firstLineWrapped = $state(false);
@@ -166,6 +177,7 @@
       firstLineHeight = first.height;
       firstLineOffset = first.offset;
       const rows = content ? countRenderedRows(content) : 0;
+      singleRow = rows === 1;
       overflow = rows > 5;
       if (!overflow && expanded) onexpand(false);
       // Match the text slice even before its collapse transform has settled.
@@ -185,6 +197,15 @@
         body.offsetTop + bodyRect.height,
       );
     } else if (editing) {
+      let editRowHeight: number | undefined;
+      if (canCenter && editLine instanceof HTMLElement) {
+        const lineBounds = editLine.getBoundingClientRect();
+        // Include wrapped whitespace even if the editor currently clips it.
+        if (countRenderedRows(editLine, 2, lineBounds) === 1)
+          editRowHeight = lineBounds.height;
+      }
+      singleEditRowHeight = editRowHeight;
+      singleRow = editRowHeight !== undefined;
       overflow = changed ? naturalHeight > lineHeight * 5 + 1 : savedOverflow;
       measureEditorMarker(content, bodyRect);
     }
@@ -221,6 +242,8 @@
   });
   $effect(() => {
     markdown;
+    // Centering can move the body without resizing it.
+    centerSingleRow;
     if (editing) {
       source;
       naturalHeight;
@@ -278,6 +301,8 @@
 <div
   class="note-body"
   class:body-editing={editing}
+  class:center-single-row={centerSingleRow}
+  class:single-saved-row={alignSingleRow && !editing && singleRow}
   class:match-body={context}
   class:expanded
   class:preview-collapsed={!editing && overflow && !expanded && !context}
@@ -286,7 +311,10 @@
   style:--preview-offset={`${firstLineOffset}px`}
   bind:this={body}
   onscrollcapture={editing && onmarkerlayout ? onEditorScroll : undefined}
-  style:height={height === undefined ? undefined : `${height}px`}
+  style:--editor-body-height={height === undefined ? undefined : `${height}px`}
+  style:--editor-single-row-height={singleEditRowHeight === undefined
+    ? undefined
+    : `${singleEditRowHeight}px`}
 >
   {#if editing}
     <div
