@@ -257,3 +257,67 @@ test('a standalone one-row code block aligns its timestamp with the code while m
     expect((await positions(card)).time).toBeLessThan(-5);
   }
 });
+
+test('six numbered whitespace rows collapse to one fully visible code row', async ({
+  page,
+}) => {
+  await page.goto('/?fixture');
+  await page.getByRole('textbox', { name: 'New note Markdown' }).waitFor();
+  const fence = '\x60\x60\x60';
+  await page.evaluate((fence) => {
+    const fixture = (window as any).__test;
+    fixture.seed({
+      items: [
+        Array.from({ length: 5 }, () => '  '),
+        Array.from({ length: 6 }, () => '  '),
+        ['First line', '\u200b', '\ufeff', '\u200b', '\ufeff', '\u200b'],
+        ['A' + '\u2028B'.repeat(5)],
+      ].map((lines) => ({
+        id: crypto.randomUUID(),
+        markdown: [fence, ...lines, fence].join('\n'),
+      })),
+      drafts: [],
+      undoDeleteIds: [],
+    });
+    return fixture.controller.start();
+  }, fence);
+  const cards = page.locator('.note-card');
+  await expect(cards).toHaveCount(4);
+  await expect(
+    cards.first().getByRole('button', { name: 'Expand note' }),
+  ).toHaveCount(0);
+  await expect(
+    cards.nth(2).getByRole('button', { name: 'Expand note' }),
+  ).toBeVisible();
+  const unicodeSeparator = cards.last();
+  const tallerThanFiveRows = await unicodeSeparator
+    .locator('.code-line')
+    .evaluate(
+      (row) =>
+        row.getBoundingClientRect().height >
+        5 * parseFloat(getComputedStyle(row).lineHeight),
+    );
+  await expect(
+    unicodeSeparator.getByRole('button', { name: 'Expand note' }),
+  ).toHaveCount(tallerThanFiveRows ? 1 : 0);
+  const collapsed = cards.nth(1);
+  const expand = collapsed.getByRole('button', { name: 'Expand note' });
+  await expect(expand).toBeVisible();
+  await expect
+    .poll(() =>
+      collapsed.locator('.note-body').evaluate((body) => {
+        const viewport = body.getBoundingClientRect();
+        const first = body.querySelector('.code-line')!.getBoundingClientRect();
+        return Math.max(
+          viewport.top - first.top,
+          first.bottom - viewport.bottom,
+        );
+      }),
+    )
+    .toBeLessThan(1);
+  await expand.click();
+  await expect(
+    collapsed.getByRole('button', { name: 'Collapse note' }),
+  ).toBeVisible();
+  await expect(collapsed.locator('.code-line')).toHaveCount(6);
+});
