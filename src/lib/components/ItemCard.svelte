@@ -269,6 +269,10 @@
     {source}
     {editing}
     pending={!saved}
+    alignSingleRow={!!saved &&
+      matchedLine === undefined &&
+      !location &&
+      !outsideSearch}
     {baseline}
     {states}
     {readOnly}

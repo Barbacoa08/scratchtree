@@ -326,3 +326,25 @@ test('the tree icon, line, and handle use the same light-theme accent', async ({
     ink,
   );
 });
+
+test('the idle color bar on a one-row note has equal space above and below', async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 1270, height: 840 });
+  const card = (
+    await seed(page, [{ markdown: 'One row', color: 'teal' }])
+  ).first();
+  const marker = card.locator('.note-color');
+  await expect(marker).toBeVisible();
+  await expect
+    .poll(() =>
+      card.evaluate((node) => {
+        const card = node.getBoundingClientRect();
+        const line = node.querySelector('.note-color')!.getBoundingClientRect();
+        return Math.abs(line.top - card.top - (card.bottom - line.bottom));
+      }),
+    )
+    .toBeLessThan(0.1);
+  await card.locator('.note-body').hover();
+  await expect(marker).toBeHidden();
+});

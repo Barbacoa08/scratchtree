@@ -1,0 +1,259 @@
+import { expect, test, type Locator } from '@playwright/test';
+
+async function geometry(card: Locator, inlineCode = false) {
+  return card.evaluate((node, inlineCode) => {
+    const cardBox = node.getBoundingClientRect();
+    const line = node.querySelector(
+      inlineCode
+        ? '.cm-content .cm-code, .note-rendered code'
+        : '.cm-content .cm-line, .note-rendered p',
+    )!;
+    const text = document
+      .createTreeWalker(line, NodeFilter.SHOW_TEXT)
+      .nextNode()!;
+    const range = document.createRange();
+    range.setStart(text, 0);
+    range.setEnd(text, 1);
+    const glyph = range.getBoundingClientRect();
+    const center = (rect: DOMRect) => (rect.top + rect.bottom) / 2;
+    const slot = node.querySelector('.item-slot')!.getBoundingClientRect();
+    const metadata = node.querySelector('.note-meta')!.getBoundingClientRect();
+    return {
+      left: glyph.left - cardBox.left,
+      line: center(glyph) - cardBox.top,
+      slot: center(slot) - cardBox.top,
+      metadata: center(metadata) - cardBox.top,
+      height: cardBox.height,
+    };
+  }, inlineCode);
+}
+
+for (const kind of ['note', 'tree'] as const) {
+  test(
+    'plain one-line ' +
+      kind +
+      ' matches saved alignment through wrapping and editing',
+    async ({ page }) => {
+      const id = '00000000-0000-4000-8000-000000000001';
+      const text = 'Planning review';
+      const tail =
+        ' with enough words for this otherwise plain paragraph to wrap onto another rendered row at our current window width.';
+      await page.setViewportSize({ width: 1100, height: 840 });
+      await page.goto('/?fixture');
+      await page.getByRole('textbox', { name: 'New note Markdown' }).waitFor();
+      await page.evaluate(
+        async ({ id, kind, text, tail }) => {
+          const fixture = (window as any).__test;
+          fixture.seed({
+            items: [
+              { id, kind, markdown: text },
+              {
+                id: '00000000-0000-4000-8000-000000000002',
+                markdown: text + tail,
+              },
+            ],
+            drafts: [],
+            undoDeleteIds: [],
+          });
+          await fixture.controller.start();
+        },
+        { id, kind, text, tail },
+      );
+      const card = page.locator('[data-note-id="' + id + '"]');
+      const wrappedNeighbor = page
+        .getByRole('article', { name: 'Saved note', exact: true })
+        .last();
+      await expect(card).toBeVisible();
+      const centered = async () => {
+        const g = await geometry(card);
+        return Math.max(
+          Math.abs(g.line - g.height / 2),
+          Math.abs(g.line - g.metadata),
+          Math.abs(g.line - g.slot),
+        );
+      };
+      await expect.poll(centered).toBeLessThan(1);
+      const oneRow = await geometry(card);
+      if (kind === 'tree') {
+        const center = async (selector: string) =>
+          card.locator(selector).evaluate((element) => {
+            const rect = element.getBoundingClientRect();
+            return rect.top + rect.height / 2;
+          });
+        const slotCenter = await center('.item-slot');
+        const tree = card.locator('.tree-icon');
+        await expect(tree).toBeVisible();
+        expect(slotCenter - (await center('.tree-icon'))).toBeCloseTo(1, 1);
+        await card.locator('.note-body').hover();
+        await expect(tree).toBeHidden();
+        expect(await center('.drag-icon')).toBeCloseTo(slotCenter, 1);
+        expect(await geometry(card)).toEqual(oneRow);
+        await page.mouse.move(0, 0);
+      }
+      const wrapped = await geometry(wrappedNeighbor);
+      expect(wrapped.height).toBeGreaterThan(oneRow.height);
+      expect(wrapped.line).toBeLessThan(oneRow.line - 1);
+
+      await card.locator('.note-body').click();
+      await page.keyboard.press('e');
+      const editor = card.getByRole('textbox', { name: 'Edit Markdown' });
+      await expect(editor).toBeFocused();
+      await expect.poll(centered).toBeLessThan(1);
+      expect(await geometry(card)).toEqual(oneRow);
+      await page.keyboard.insertText(' ');
+      await expect.poll(centered).toBeLessThan(1);
+      await page.keyboard.insertText(' '.repeat(800));
+      await expect
+        .poll(async () => (await geometry(card)).height)
+        .toBeGreaterThan(oneRow.height + 20);
+      await expect
+        .poll(async () => (await geometry(card)).slot)
+        .toBeLessThan(oneRow.slot - 1);
+      await editor.fill(text);
+      await expect.poll(centered).toBeLessThan(1);
+      await page.keyboard.insertText(tail);
+      await expect
+        .poll(async () => (await geometry(card)).height)
+        .toBeGreaterThan(oneRow.height);
+      await expect
+        .poll(async () => Math.abs((await geometry(card)).line - wrapped.line))
+        .toBeLessThan(1);
+      await expect
+        .poll(async () => Math.abs((await geometry(card)).slot - wrapped.slot))
+        .toBeLessThan(1);
+
+      await editor.press('Escape');
+      await expect(editor).toHaveCount(0);
+      await expect(card.locator('.markdown-view')).toHaveText(text + tail);
+      await expect
+        .poll(async () => Math.abs((await geometry(card)).line - wrapped.line))
+        .toBeLessThan(1);
+      expect(await geometry(wrappedNeighbor)).toEqual(wrapped);
+
+      await card.locator('.note-body').click();
+      await page.keyboard.press('e');
+      await expect(editor).toBeFocused();
+      await expect
+        .poll(async () => Math.abs((await geometry(card)).line - wrapped.line))
+        .toBeLessThan(1);
+      await editor.fill(text);
+      await expect.poll(centered).toBeLessThan(1);
+      await editor.press('Escape');
+      await expect(editor).toHaveCount(0);
+      await expect(card.locator('.markdown-view')).toHaveText(text);
+      await expect.poll(centered).toBeLessThan(1);
+    },
+  );
+}
+
+test('standalone one-line inline code centers in notes, trees, and the editor', async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 1100, height: 840 });
+  await page.goto('/?fixture');
+  await page.getByRole('textbox', { name: 'New note Markdown' }).waitFor();
+  const markdown = '\x60asdf fdsa\x60';
+  await page.evaluate(async (markdown) => {
+    const fixture = (window as any).__test;
+    fixture.seed({
+      items: [
+        { id: crypto.randomUUID(), markdown },
+        { id: crypto.randomUUID(), kind: 'tree', markdown },
+        { id: crypto.randomUUID(), markdown: 'Mixed ' + markdown },
+      ],
+      drafts: [],
+      undoDeleteIds: [],
+    });
+    await fixture.controller.start();
+  }, markdown);
+  const cards = page.locator('.note-card');
+  const mixed = await geometry(cards.nth(2));
+  expect(mixed.metadata - mixed.line).toBeGreaterThan(1);
+  for (const card of [cards.nth(0), cards.nth(1)]) {
+    const offset = async () => {
+      const g = await geometry(card, true);
+      return Math.abs(g.line - g.metadata);
+    };
+    await expect.poll(offset).toBeLessThan(1);
+    const saved = await geometry(card, true);
+    await card.locator('.note-body').click();
+    await page.keyboard.press('e');
+    const editor = card.getByRole('textbox', { name: 'Edit Markdown' });
+    await expect(editor).toBeFocused();
+    await expect(editor.locator('.cm-code')).toBeVisible();
+    await expect.poll(offset).toBeLessThan(1);
+    expect(
+      Math.abs((await geometry(card, true)).line - saved.line),
+    ).toBeLessThan(0.75);
+    expect((await geometry(card, true)).height).toEqual(saved.height);
+    await page.keyboard.insertText(' '.repeat(350));
+    await expect
+      .poll(async () => (await geometry(card, true)).height)
+      .toBeGreaterThan(saved.height + 20);
+    await editor.fill(markdown);
+    await expect.poll(offset).toBeLessThan(1);
+    await editor.press('Escape');
+    await expect(editor).toHaveCount(0);
+    await expect.poll(offset).toBeLessThan(1);
+  }
+  expect(await geometry(cards.nth(2))).toEqual(mixed);
+});
+
+test('a standalone one-row code block aligns its timestamp with the code while multiline blocks keep their first-line layout', async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 1270, height: 840 });
+  await page.goto('/?fixture');
+  await page.getByRole('textbox', { name: 'New note Markdown' }).waitFor();
+  const fence = '\x60\x60\x60';
+  await page.evaluate(async (fence) => {
+    const fixture = (window as any).__test;
+    const block = (code: string) => fence + '\n' + code + '\n' + fence;
+    fixture.seed({
+      items: [
+        { id: crypto.randomUUID(), markdown: block('first line') },
+        {
+          id: crypto.randomUUID(),
+          kind: 'tree',
+          markdown: block('first line'),
+        },
+        {
+          id: crypto.randomUUID(),
+          kind: 'tree',
+          markdown: block('first line\nsecond line'),
+        },
+        { id: crypto.randomUUID(), markdown: block('first line\n  ') },
+        { id: crypto.randomUUID(), markdown: block('  ') },
+      ],
+      drafts: [],
+      undoDeleteIds: [],
+    });
+    await fixture.controller.start();
+  }, fence);
+  const cards = page.locator('.note-card');
+  const positions = (card: Locator) =>
+    card.evaluate((node) => {
+      const center = (selector: string) => {
+        const r = node.querySelector(selector)!.getBoundingClientRect();
+        return r.top + r.height / 2;
+      };
+      const row = center('.code-line');
+      return {
+        time: center('.note-meta time') - row,
+        slot: center('.item-slot') - row,
+      };
+    });
+
+  for (const card of [cards.nth(0), cards.nth(1), cards.nth(4)]) {
+    await expect
+      .poll(async () => Math.abs((await positions(card)).time))
+      .toBeLessThan(0.6);
+    await expect
+      .poll(async () => Math.abs((await positions(card)).slot))
+      .toBeLessThan(0.6);
+    await expect(card.getByRole('button', { name: 'Copy code' })).toBeVisible();
+  }
+  for (const card of [cards.nth(2), cards.nth(3)]) {
+    expect((await positions(card)).time).toBeLessThan(-5);
+  }
+});

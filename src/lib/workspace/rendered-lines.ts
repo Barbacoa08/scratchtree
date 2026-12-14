@@ -10,15 +10,10 @@ export function countRenderedRows(
   let node: Node | null;
   while ((node = walker.nextNode())) {
     const parent = node.parentElement;
-    if (
-      !parent ||
-      parent.closest('button,.sr-only') ||
-      (!viewport && !node.textContent?.trim())
-    ) {
-      // A blank code row still occupies one visible line.
-      if (!parent?.classList.contains('code-line') || node.textContent !== ' ')
-        continue;
-    }
+    if (!parent || parent.closest('button,.sr-only')) continue;
+    // Code blocks render even whitespace-only rows as numbered lines.
+    if (!viewport && !node.textContent?.trim() && !parent.closest('.code-line'))
+      continue;
     const range = document.createRange();
     range.selectNodeContents(node);
     for (const rect of range.getClientRects()) {
