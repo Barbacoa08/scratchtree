@@ -161,6 +161,7 @@ export interface ViewState {
   operation: WorkspaceOperation | null;
   status: string;
   error: string;
+  outcome: 'saved' | 'captured' | 'draft' | 'updated' | 'capture-failed' | null;
   preview: RestorePreview | null;
   completionRetry: CompletionIntent | null;
 }
@@ -192,6 +193,7 @@ export class WorkspaceController {
     loaded: false,
     operation: null,
     status: 'Loading…',
+    outcome: null,
     error: '',
     preview: null,
     completionRetry: null,
@@ -257,6 +259,13 @@ export class WorkspaceController {
     if (this.disposed) return;
     const previous = this.state;
     const next = { ...previous, ...p };
+    // A new status cannot inherit the preceding operation's acknowledgment.
+    if (
+      p.status !== undefined ||
+      p.error !== undefined ||
+      p.keyboardReorderError !== undefined
+    )
+      next.outcome = p.outcome ?? null;
     const replaced = next.cacheGeneration !== previous.cacheGeneration;
     if (replaced) {
       this.sidebarSearch = new ScopedNoteSearch();
@@ -279,10 +288,10 @@ export class WorkspaceController {
     this.state = next;
     for (const fn of this.listeners) fn(this.state);
   }
-  private error(e: unknown) {
+  private error(e: unknown, outcome: 'capture-failed' | null = null) {
     const safe =
       errorMessage(e) || 'The local operation failed. Your input is retained.';
-    this.patch({ error: safe, status: 'Needs retry' });
+    this.patch({ error: safe, status: 'Needs retry', outcome });
   }
   private run<T>(fn: () => Promise<T>, allowReplacement = false): Promise<T> {
     const generation = this.state.cacheGeneration;
@@ -591,8 +600,12 @@ export class WorkspaceController {
         }
         if (this.state.buffers[key]?.revision === revision) {
           this.dirty.delete(key);
+          // A draft checkpoint protects input but never acknowledges a failed submission.
+          const draft = !!composeOwner(key);
+          if (draft && this.state.outcome === 'capture-failed') continue;
           this.patch({
-            status: composeOwner(key) ? 'Draft saved' : 'Saved',
+            status: draft ? 'Draft saved' : 'Saved',
+            outcome: draft ? 'draft' : 'saved',
             error: '',
           });
         }
@@ -835,6 +848,7 @@ export class WorkspaceController {
       if (sameOrder(batch.desired, batch.before)) {
         this.snapshot(result, {
           ...this.clearKeyboardReorder(),
+          outcome: 'updated',
           status: 'Order updated',
         });
       } else {
@@ -1088,6 +1102,7 @@ export class WorkspaceController {
         this.retryIntent = null;
         this.patch({
           mutationRetry: this.uncertainPurgeRetries.size > 0,
+          outcome: 'updated',
           status: 'Tree created',
           error: '',
         });
@@ -1231,7 +1246,7 @@ export class WorkspaceController {
     this.clearedCaptureId = null;
     this.saving = this.run(async () => {
       if (!ownsEpoch()) {
-        this.error(captureReplaced());
+        this.error(captureReplaced(), 'capture-failed');
         return false;
       }
       this.captureIntents.set(key, request);
@@ -1263,7 +1278,7 @@ export class WorkspaceController {
           ? await readCapturedWorkspace()
           : await this.repo.captureItem(replay);
         if (!ownsEpoch()) {
-          this.error(captureReplaced());
+          this.error(captureReplaced(), 'capture-failed');
           return false;
         }
         if (known && !s.items.some((x) => x.id === request.id))
@@ -1285,7 +1300,7 @@ export class WorkspaceController {
           this.patch({ buffers });
           if (this.state.activeKey === key)
             this.context(composeKey(this.state.location));
-          this.patch({ status: 'Saved', error: '' });
+          this.patch({ status: 'Saved', error: '', outcome: 'captured' });
         } else this.patch({ status: 'Unsaved' });
         return true;
       } catch (e) {
@@ -1306,7 +1321,7 @@ export class WorkspaceController {
             // Unavailable reconciliation leaves the original request retryable.
           }
         }
-        this.error(e);
+        this.error(e, 'capture-failed');
         return false;
       } finally {
         this.patch({ operation: null });
@@ -1371,6 +1386,7 @@ export class WorkspaceController {
           this.patch({
             completionRetry: null,
             error: '',
+            outcome: 'updated',
             status: intent.done ? 'Marked done' : 'Marked not done',
           });
         return true;
@@ -1496,6 +1512,7 @@ export class WorkspaceController {
           }
           this.retryIntent = null;
           this.patch({
+            outcome: 'updated',
             status:
               target.deletedAt !== null
                 ? 'This note is already in Trash. Restore is available.'
@@ -1687,6 +1704,7 @@ export class WorkspaceController {
           completionRetry: removesCompletionTarget ? null : completion,
           mutationRetry: this.pendingMutationRetry !== null,
           error: '',
+          outcome: 'updated',
           status: 'Permanently deleted',
         });
         if (gone(this.state.activeKey)) this.context(composeKey(at));
@@ -2067,6 +2085,7 @@ export class WorkspaceController {
         this.patch({
           mutationRetry: this.uncertainPurgeRetries.size > 0,
           error: '',
+          outcome: 'updated',
           ...(typeof status === 'string' ? { status } : status()),
         });
         return true;
@@ -2349,6 +2368,7 @@ export class WorkspaceController {
             historyResult: { ids: entry.edit.ids },
             error: '',
             mutationRetry: this.uncertainPurgeRetries.size > 0,
+            outcome: 'updated',
             status: `${entry.action} ${direction === 'undo' ? 'undone' : 'redone'}. Notes in ${location}.`,
           });
           this.reconcileScope();
