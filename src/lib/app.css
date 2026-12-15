@@ -1396,13 +1396,22 @@ kbd {
   margin-top: 0;
   padding: 0.75rem 1rem;
 }
+/* Let the last note scroll above the panel, even with enlarged text. */
+.workspace:has(.workspace-feedback.compact:not(.sr-only)) .note-stream {
+  scroll-padding-bottom: 25dvh;
+}
+.workspace:has(.workspace-feedback.compact:not(.sr-only)) .note-stream::after {
+  content: '';
+  display: block;
+  height: 25dvh;
+}
 .workspace-feedback.compact:not(.sr-only) {
   position: absolute;
   z-index: 4;
-  /* Leave room for Save note while the notification stays onscreen. */
-  right: 4rem;
-  bottom: 0.5rem;
-  width: min(22rem, calc(100% - var(--workspace-sidebar-width) - 4.25rem));
+  /* Keep the composer and Save note clear without shifting the stream. */
+  right: 0.5rem;
+  bottom: min(calc(var(--composer-height) + 1rem), calc(100% - 25dvh));
+  width: min(22rem, calc(100% - var(--workspace-sidebar-width) - 0.75rem));
   max-height: 25dvh;
   margin: 0;
   padding: 0.75rem;
@@ -1413,17 +1422,6 @@ kbd {
 }
 .workspace {
   position: relative;
-}
-@media (max-width: 24rem) {
-  .workspace-feedback.compact:not(.sr-only) {
-    right: 0.5rem;
-    bottom: 3.5rem;
-    width: calc(100% - var(--workspace-sidebar-width) - 0.75rem);
-  }
-}
-.groups-open .workspace-feedback.compact:not(.sr-only) {
-  right: 0.5rem;
-  bottom: 3.5rem;
 }
 .workspace-feedback.passive {
   pointer-events: none;

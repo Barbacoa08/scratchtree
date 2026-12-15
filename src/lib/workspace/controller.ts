@@ -161,7 +161,7 @@ export interface ViewState {
   operation: WorkspaceOperation | null;
   status: string;
   error: string;
-  outcome: 'saved' | 'captured' | 'draft' | 'updated' | 'capture-failed' | null;
+  outcome: 'saved' | 'draft' | 'capture-failed' | 'checkpoint-failed' | null;
   preview: RestorePreview | null;
   completionRetry: CompletionIntent | null;
 }
@@ -288,7 +288,10 @@ export class WorkspaceController {
     this.state = next;
     for (const fn of this.listeners) fn(this.state);
   }
-  private error(e: unknown, outcome: 'capture-failed' | null = null) {
+  private error(
+    e: unknown,
+    outcome: 'capture-failed' | 'checkpoint-failed' | null = null,
+  ) {
     const safe =
       errorMessage(e) || 'The local operation failed. Your input is retained.';
     this.patch({ error: safe, status: 'Needs retry', outcome });
@@ -590,7 +593,13 @@ export class WorkspaceController {
             throw new Error(
               'This note is unavailable. Your source is retained.',
             );
-          this.patch({ status: 'Saving…' });
+          this.patch({
+            status: 'Saving…',
+            outcome:
+              this.state.outcome === 'checkpoint-failed'
+                ? 'checkpoint-failed'
+                : null,
+          });
           const saved = await this.repo.saveItemSource(key, source, {
             key,
             revision,
@@ -631,7 +640,7 @@ export class WorkspaceController {
             /* Visible source remains in the buffer for retry. */
           }
         }
-        if (ownsView?.() !== false) this.error(e);
+        if (ownsView?.() !== false) this.error(e, 'checkpoint-failed');
         return false;
       }
     }
@@ -848,7 +857,6 @@ export class WorkspaceController {
       if (sameOrder(batch.desired, batch.before)) {
         this.snapshot(result, {
           ...this.clearKeyboardReorder(),
-          outcome: 'updated',
           status: 'Order updated',
         });
       } else {
@@ -1102,7 +1110,6 @@ export class WorkspaceController {
         this.retryIntent = null;
         this.patch({
           mutationRetry: this.uncertainPurgeRetries.size > 0,
-          outcome: 'updated',
           status: 'Tree created',
           error: '',
         });
@@ -1300,7 +1307,7 @@ export class WorkspaceController {
           this.patch({ buffers });
           if (this.state.activeKey === key)
             this.context(composeKey(this.state.location));
-          this.patch({ status: 'Saved', error: '', outcome: 'captured' });
+          this.patch({ status: 'Saved', error: '' });
         } else this.patch({ status: 'Unsaved' });
         return true;
       } catch (e) {
@@ -1386,7 +1393,6 @@ export class WorkspaceController {
           this.patch({
             completionRetry: null,
             error: '',
-            outcome: 'updated',
             status: intent.done ? 'Marked done' : 'Marked not done',
           });
         return true;
@@ -1512,7 +1518,6 @@ export class WorkspaceController {
           }
           this.retryIntent = null;
           this.patch({
-            outcome: 'updated',
             status:
               target.deletedAt !== null
                 ? 'This note is already in Trash. Restore is available.'
@@ -1704,7 +1709,6 @@ export class WorkspaceController {
           completionRetry: removesCompletionTarget ? null : completion,
           mutationRetry: this.pendingMutationRetry !== null,
           error: '',
-          outcome: 'updated',
           status: 'Permanently deleted',
         });
         if (gone(this.state.activeKey)) this.context(composeKey(at));
@@ -2085,7 +2089,6 @@ export class WorkspaceController {
         this.patch({
           mutationRetry: this.uncertainPurgeRetries.size > 0,
           error: '',
-          outcome: 'updated',
           ...(typeof status === 'string' ? { status } : status()),
         });
         return true;
@@ -2239,6 +2242,14 @@ export class WorkspaceController {
     );
   }
 
+  // A checkpoint can fail before a history write takes the structural lock.
+  isHistoryRetry(direction: HistoryRequest['direction']) {
+    return (
+      this.historyRetry?.direction === direction &&
+      this.historyRetry.run === this.pendingMutationRetry
+    );
+  }
+
   undoRemove() {
     return this.changeHistory('undo');
   }
@@ -2368,7 +2379,6 @@ export class WorkspaceController {
             historyResult: { ids: entry.edit.ids },
             error: '',
             mutationRetry: this.uncertainPurgeRetries.size > 0,
-            outcome: 'updated',
             status: `${entry.action} ${direction === 'undo' ? 'undone' : 'redone'}. Notes in ${location}.`,
           });
           this.reconcileScope();

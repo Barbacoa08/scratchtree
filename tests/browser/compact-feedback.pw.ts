@@ -116,11 +116,15 @@ test('a failed local capture keeps the source and never announces success during
   await page.clock.runFor(3500);
   await expect(panel(page)).not.toContainText('complete');
   await expect(panel(page)).toContainText('Saving');
+  await composer(page).focus();
+  await page.keyboard.press('ControlOrMeta+a');
+  await page.keyboard.insertText('Newer draft');
   await page.evaluate(() => (window as any).__test.releaseSave());
   await expect(page.getByRole('article', { name: 'Saved note' })).toContainText(
     'Review the checklist',
   );
-  await expect(panel(page)).toContainText('Save complete');
+  await expect(composer(page)).toHaveText('Newer draft');
+  await expect(panel(page)).toContainText('Note saved.');
   await page.clock.runFor(2000);
   await expect(panel(page)).toHaveCount(0);
 });
@@ -151,7 +155,9 @@ test('both the warning and completion leave the Save note button clear', async (
     await page.clock.runFor(500);
     const box = (await panel(page).boundingBox())!;
     const button = (await save.boundingBox())!;
-    expect(box.x + box.width).toBeLessThanOrEqual(button.x);
+    expect(box.y + box.height).toBeLessThanOrEqual(button.y);
+    const capture = (await page.locator('.composer').boundingBox())!;
+    expect(box.y + box.height).toBeLessThanOrEqual(capture.y);
   }
 });
 
@@ -276,10 +282,139 @@ test('marking an existing note done cannot acknowledge a failed capture', async 
   });
   await page.clock.runFor(500);
   await expect(panel(page).getByRole('alert')).toContainText('failure');
+  await page.evaluate(() => {
+    const t = (window as any).__test;
+    const update = t.repo.setItemDone.bind(t.repo);
+    t.repo.setItemDone = async (...args: unknown[]) => {
+      await new Promise<void>((resolve) => (t.finishUpdate = resolve));
+      return update(...args);
+    };
+    t.update = t.controller.setNoteDone(t.repo.snapshot.items[0].id, true);
+  });
+  await expect(panel(page)).not.toContainText('Saving');
+  await page.evaluate(async () => {
+    const t = (window as any).__test;
+    t.finishUpdate();
+    await t.update;
+  });
+  await expect(panel(page)).toContainText('close automatically');
+  await expect(panel(page)).not.toContainText(/complete|saved/i);
+});
+
+test('the exact navigation retry acknowledges completion', async ({ page }) => {
   await page.evaluate(async () => {
     const { controller, repo } = (window as any).__test;
-    await controller.setNoteDone(repo.snapshot.items[0].id, true);
+    repo.fail = 'navigate';
+    await controller.openLocation({ scope: 'trash', itemId: null });
+    repo.fail = null;
   });
+  await page.clock.runFor(500);
+  await panel(page)
+    .getByRole('button', { name: 'Retry action' })
+    .press('Enter');
+  expect(
+    await page.evaluate(
+      () => (window as any).__test.controller.state.location.scope,
+    ),
+  ).toBe('trash');
+  await expect(panel(page)).toContainText('Work complete');
+});
+
+test('a different color change cannot confirm the failed color choice', async ({
+  page,
+}) => {
+  await page.evaluate(async () => {
+    const { controller, repo } = (window as any).__test;
+    for (const text of ['First', 'Second']) {
+      controller.editSource(text);
+      await controller.save();
+    }
+    repo.fail = 'color';
+    await controller.setItemColor(repo.snapshot.items[0].id, 'red');
+    repo.fail = null;
+  });
+  await page.clock.runFor(500);
+  await expect(
+    panel(page).getByRole('button', { name: 'Retry action' }),
+  ).toBeVisible();
+  await page.evaluate(async () => {
+    const { controller, repo } = (window as any).__test;
+    await controller.setItemColor(repo.snapshot.items[1].id, 'blue');
+  });
+  await expect(panel(page)).toContainText('close automatically');
+  await expect(panel(page)).not.toContainText('complete');
+});
+
+test('the last card can scroll clear of a persistent warning at 150% text', async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 800, height: 600 });
+  await page.evaluate(async () => {
+    document.documentElement.style.fontSize = '24px';
+    const { controller } = (window as any).__test;
+    for (const text of ['One', 'Two', 'Three', 'Four']) {
+      controller.editSource(text);
+      await controller.save();
+    }
+  });
+  await sync(
+    page,
+    'needs-sync',
+    'Some changes are awaiting server confirmation.',
+  );
+  await page.clock.runFor(500);
+  await page
+    .locator('.note-stream')
+    .evaluate((node) => (node.scrollTop = node.scrollHeight));
+  const card = (await page
+    .getByRole('article', { name: 'Saved note' })
+    .last()
+    .boundingBox())!;
+  const box = (await panel(page).boundingBox())!;
+  expect(card.y + card.height).toBeLessThanOrEqual(box.y);
+});
+
+for (const failure of ['undo', 'checkpoint']) {
+  test(`repeating Undo acknowledges its captured retry after ${failure} fails`, async ({
+    page,
+  }) => {
+    await page.evaluate(async (failure) => {
+      const { controller, repo } = (window as any).__test;
+      controller.editSource('Restore me');
+      await controller.save();
+      await controller.remove(repo.snapshot.items[0].id);
+      if (failure === 'checkpoint') controller.editSource('Pending draft');
+      repo.fail = failure;
+    }, failure);
+    const undo = page.getByRole('button', { name: 'Undo', exact: true });
+    await undo.press('Enter');
+    await page.clock.runFor(500);
+    await expect(panel(page).getByRole('alert')).toContainText(
+      failure + ' failure',
+    );
+    await page.evaluate(() => ((window as any).__test.repo.fail = null));
+    await undo.press('Enter');
+    await expect(
+      page.getByRole('article', { name: 'Saved note' }),
+    ).toContainText('Restore me');
+    await expect(panel(page)).toContainText('Work complete');
+  });
+}
+
+test('a pending draft save cannot confirm a failed Copy', async ({ page }) => {
+  await page.evaluate(() => {
+    const t = (window as any).__test;
+    const checkpoint = t.repo.checkpointDraft.bind(t.repo);
+    t.repo.checkpointDraft = async (...args: unknown[]) => {
+      await new Promise<void>((resolve) => (t.finishDraft = resolve));
+      return checkpoint(...args);
+    };
+    t.controller.editSource('Still writing');
+    t.controller.feedback('', 'Copy failed');
+  });
+  await page.clock.runFor(500);
+  await expect(panel(page).getByRole('alert')).toContainText('Copy failed');
+  await page.evaluate(() => (window as any).__test.finishDraft());
   await expect(panel(page)).toContainText('close automatically');
   await expect(panel(page)).not.toContainText(/complete|saved/i);
 });
