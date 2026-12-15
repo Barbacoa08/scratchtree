@@ -25,13 +25,14 @@ export function fixtureDesktopUpdates(
   let settleInstall: ((error?: unknown) => void) | undefined;
   const test = Object.assign(evidence, {
     holdCheck: platform === 'mac-held' || platform === 'mac-loading',
-    grant: true,
     paidUntil: null as number | null,
     holdPublication: false,
     failCheck: false,
     manualCheck: () => requestCheck?.(),
     setEligible: (eligible: boolean) =>
-      observeAccess?.(eligible ? { account: 'alpha-account' } : null),
+      observeAccess?.(
+        eligible ? { mode: 'alpha', account: 'alpha-account' } : null,
+      ),
     finishCheck: () => settleCheck?.(),
     finishLoad: () => settleLoad?.(),
     finishPublication: () => settlePublication?.(),
@@ -72,15 +73,22 @@ export function fixtureDesktopUpdates(
         (notify) => {
           observeAccess = notify;
           if (platform === 'mac-billing')
-            notify({ account: 'buyer', paidUntil: test.paidUntil });
+            notify({
+              mode: 'billing',
+              account: 'buyer',
+              paidUntil: test.paidUntil,
+            });
           else test.setEligible(platform === 'mac' || platform === 'mac-held');
           return () => {
             observeAccess = undefined;
           };
         },
-        async () => test.grant,
         async (account) =>
-          observeAccess?.({ account, paidUntil: test.paidUntil }),
+          observeAccess?.({
+            mode: 'billing',
+            account,
+            paidUntil: test.paidUntil,
+          }),
         listener,
       );
     },

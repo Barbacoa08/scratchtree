@@ -439,7 +439,7 @@ export class PersistentSession {
       previousGrant = grant;
       previousAutomatic = this.automatic;
       if (!account || !this.accountService) {
-        listener(account ? { account } : null);
+        listener(account ? { mode: 'alpha', account } : null);
         return;
       }
       let paidUntil: number | null = null;
@@ -447,7 +447,7 @@ export class PersistentSession {
         if (grant.state === 'lifetime') paidUntil = Infinity;
         else if (grant.state === 'paid') paidUntil = this.grantDeadline ?? null;
       }
-      listener({ account, paidUntil });
+      listener({ mode: 'billing', account, paidUntil });
     });
   }
   refreshDesktopUpdateAccess(account: string) {

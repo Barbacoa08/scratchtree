@@ -267,7 +267,6 @@ pub fn run() {
             recovery_abort,
             desktop_update::desktop_update_menu_ready,
             desktop_update::desktop_update_channel_available,
-            desktop_update::desktop_update_alpha_eligible,
             desktop_update::desktop_update_check,
             desktop_update::desktop_update_publish_offer,
             desktop_update::desktop_update_install

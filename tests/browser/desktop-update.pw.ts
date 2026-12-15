@@ -96,21 +96,41 @@ test('reattaching during an old check queues one check for the new session', asy
   ).toEqual(['0.2.9']);
 });
 
-test('removing the alpha grant stops scheduled network discovery on the running app', async ({
+test('a failed hourly check leaves manual and subsequent hourly checks available', async ({
   page,
 }) => {
   await page.clock.install({ time: new Date(2026, 10, 28, 9, 58) });
   await page.goto('/?fixture&desktopUpdate=mac');
-  await expect(
-    page.getByRole('button', { name: 'Review update' }),
-  ).toBeVisible();
+  const review = page.getByRole('button', { name: 'Review update' });
+  await expect(review).toBeVisible();
   await page.evaluate(() => {
-    (window as any).__desktopUpdateTest.grant = false;
+    (window as any).__desktopUpdateTest.failCheck = true;
   });
-  await page.clock.fastForward(2 * 3_600_000);
+  await page.clock.fastForward(120_000);
+  await expect(page.getByRole('dialog')).toHaveCount(0);
+  await expect(review).toBeEnabled();
   expect(
     await page.evaluate(() => (window as any).__desktopUpdateTest.checks),
-  ).toBe(1);
+  ).toBe(2);
+  await page.evaluate(() => {
+    const fixture = (window as any).__desktopUpdateTest;
+    fixture.failCheck = false;
+    fixture.manualCheck();
+  });
+  await expect(
+    page.getByRole('dialog', { name: 'Update to Scratchtree 0.2.9' }),
+  ).toBeVisible();
+  await page.keyboard.press('Escape');
+  await expect(page.getByRole('dialog')).toHaveCount(0);
+  await page.clock.fastForward(3_600_000);
+  const { checks, publications, installed } = await page.evaluate(() => {
+    const { checks, publications, installed } = (window as any)
+      .__desktopUpdateTest;
+    return { checks, publications, installed };
+  });
+  expect(checks).toBe(4);
+  expect(publications).toBe(3);
+  expect(installed).toEqual([]);
 });
 
 test('a scheduled check leaves the focused offer usable after discovery', async ({

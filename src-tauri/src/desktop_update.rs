@@ -6,30 +6,6 @@ use url::Url;
 const MANIFEST_LIMIT: usize = 64 * 1024;
 const NOTES_LIMIT: usize = 8 * 1024;
 
-#[cfg(any(test, all(target_os = "macos", target_arch = "aarch64")))]
-const ALPHA_GRANT_LIMIT: usize = 512;
-
-#[cfg(any(test, all(target_os = "macos", target_arch = "aarch64")))]
-fn alpha_grant_matches(bytes: &[u8], account: &str) -> bool {
-    #[derive(Deserialize)]
-    #[serde(deny_unknown_fields)]
-    struct AlphaGrant {
-        version: u8,
-        account: String,
-    }
-
-    if bytes.len() > ALPHA_GRANT_LIMIT
-        || account.len() != 64
-        || !account
-            .bytes()
-            .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
-    {
-        return false;
-    }
-    serde_json::from_slice::<AlphaGrant>(bytes)
-        .is_ok_and(|grant| grant.version == 1 && grant.account == account)
-}
-
 #[derive(Serialize)]
 pub(crate) struct Offer {
     platform: &'static str,
@@ -311,20 +287,6 @@ pub(crate) fn desktop_update_channel_available(app: AppHandle) -> bool {
 }
 
 #[tauri::command]
-pub(crate) async fn desktop_update_alpha_eligible(app: AppHandle, account: String) -> bool {
-    #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
-    return tauri::async_runtime::spawn_blocking(move || mac::alpha_eligible(&app, &account))
-        .await
-        .unwrap_or(false);
-
-    #[cfg(not(all(target_os = "macos", target_arch = "aarch64")))]
-    {
-        let _ = (app, account);
-        false
-    }
-}
-
-#[tauri::command]
 pub(crate) async fn desktop_update_check(app: AppHandle, request: String) -> Result<Option<Offer>> {
     #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
     return mac::check(app, request).await;
@@ -575,27 +537,6 @@ pub(crate) mod mac {
 
     pub(super) fn channel_available(app: &AppHandle) -> bool {
         matches!(channel(app), Ok(Some(_)))
-    }
-
-    pub(super) fn alpha_eligible(app: &AppHandle, account: &str) -> bool {
-        if !channel_available(app) {
-            return false;
-        }
-        let Ok(config) = app.path().app_config_dir() else {
-            return false;
-        };
-        let path = config.join("updater-alpha-grant.json");
-        if !fs::symlink_metadata(&path).is_ok_and(|entry| entry.is_file()) {
-            return false;
-        }
-        let Ok(file) = File::open(path) else {
-            return false;
-        };
-        let mut bytes = Vec::new();
-        file.take((ALPHA_GRANT_LIMIT + 1) as u64)
-            .read_to_end(&mut bytes)
-            .is_ok()
-            && alpha_grant_matches(&bytes, account)
     }
 
     fn channel(app: &AppHandle) -> Result<Option<Channel>> {
@@ -1110,23 +1051,6 @@ mod tests {
     const ARCH_RELEASE: &[u8] = br#"{"platform":"linux-x86_64","package":"scratchtree-preview","version":"0.2.9","notes":"A new release."}"#;
     const MAC_ASSET: &str =
         "https://github.com/Barbacoa08/scratchtree/releases/download/v0.2.9/Scratchtree-0.2.9-aarch64.app.tar.gz";
-
-    #[test]
-    fn the_alpha_grant_requires_one_exact_derived_account() {
-        let account = "a".repeat(64);
-        let grant = format!(r#"{{"version":1,"account":"{account}"}}"#);
-        assert!(alpha_grant_matches(grant.as_bytes(), &account));
-        assert!(!alpha_grant_matches(grant.as_bytes(), &"b".repeat(64)));
-        assert!(!alpha_grant_matches(b"not json", &account));
-        assert!(!alpha_grant_matches(
-            br#"{"version":1,"account":"someone@example.invalid"}"#,
-            "someone@example.invalid"
-        ));
-        assert!(!alpha_grant_matches(
-            format!("{grant}{}", " ".repeat(512)).as_bytes(),
-            &account
-        ));
-    }
 
     #[test]
     fn configured_metadata_endpoints_are_static_and_first_party() {

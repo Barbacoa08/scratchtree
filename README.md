@@ -60,7 +60,9 @@ checksum=$(awk -v dmg="$dmg" '$2 == dmg { print }' SHA256SUMS.txt) &&
   printf '%s\n' "$checksum" | shasum -a 256 -c -
 ```
 
-Scratchtree 0.3.2 introduced in-app updates for Mac. If you are on 0.3.1 or earlier, use the current DMG to update. In builds with **Scratchtree → Check for Updates…**, anyone can check manually. In local-only mode, Scratchtree contacts the update server only when you request a check. A newer release appears as **Update available** in the sidebar. The update check sends no notes or account data, and you choose when to install. Automatic discovery is designed for paid accounts with sync enabled on that Mac. During the private alpha, an explicitly enabled device and account can check at workspace load and at the top of each hour.
+Scratchtree 0.3.2 introduced in-app updates for Mac. If you are on 0.3.1 or earlier, use the current DMG to update. In builds with **Scratchtree → Check for Updates…**, anyone can check manually. In local-only mode, Scratchtree contacts the update server only when you request a check. A newer release appears as **Update available** in the sidebar. The update check sends no notes or account data, and you choose when to install. In 0.4.8, automatic checks require separate device setup. Use **Check for Updates…** to get the first release with the new behavior described below.
+
+On the current development branch, the private alpha checks automatically when your signed-in workspace opens with sync enabled and at the top of each hour. Enabling sync after opening also triggers a check. Signing out stops automatic checks. Closing and reopening the window keeps the same workspace running.
 
 ### Arch Linux x86_64 Preview
 
