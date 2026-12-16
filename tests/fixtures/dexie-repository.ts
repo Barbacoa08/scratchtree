@@ -20,14 +20,18 @@ const id = (n: number) =>
 function assert(value: unknown, message: string): asserts value {
   if (!value) throw new Error(message);
 }
-async function rejects(fn: () => Promise<unknown>) {
-  let failed = false;
+async function rejects(fn: () => Promise<unknown>, expectedMessage?: string) {
   try {
     await fn();
-  } catch {
-    failed = true;
+  } catch (error) {
+    if (
+      expectedMessage !== undefined &&
+      (!(error instanceof Error) || error.message !== expectedMessage)
+    )
+      throw error;
+    return;
   }
-  assert(failed, 'expected rejection');
+  throw new Error('expected rejection');
 }
 export async function run(scenario: string) {
   const name = `scratchtree-test-${crypto.randomUUID()}`;
@@ -1372,7 +1376,10 @@ export async function run(scenario: string) {
         },
       }));
       await db.notes.bulkAdd(items);
-      await repo.loadWorkspace();
+      assert(
+        (await repo.loadWorkspace()).items.length === 20000,
+        'maximum persisted note count',
+      );
       await rejects(() => capture(20001));
       assert(
         (await db.notes.where('epoch').equals(epoch).count()) === 20000,
@@ -1399,10 +1406,6 @@ export async function run(scenario: string) {
         },
       );
       await db.drafts.bulkPut(drafts);
-      assert(
-        (await repo.loadWorkspace()).drafts.length === 40002,
-        'maximum scoped draft set',
-      );
       await db.recovery.add({
         id: crypto.randomUUID(),
         kind: 'source',
@@ -1412,12 +1415,18 @@ export async function run(scenario: string) {
         originEpoch: epoch,
         recordedAt: 0,
       });
-      await repo.loadWorkspace();
-      await rejects(() =>
-        repo.saveItemSource(id(1), 'x'.repeat(MAX_SOURCE), {
-          key: id(1),
-          revision: 0,
-        }),
+      // Check both the draft count and the combined near-limit baseline in one read.
+      assert(
+        (await repo.loadWorkspace()).drafts.length === 40002,
+        'maximum scoped draft set',
+      );
+      await rejects(
+        () =>
+          repo.saveItemSource(id(1), 'x'.repeat(MAX_SOURCE), {
+            key: id(1),
+            revision: 0,
+          }),
+        'Backup exceeds the 10 MiB capacity.',
       );
       assert(
         (await db.notes.get([epoch, id(1)]))?.markdown === '' &&
