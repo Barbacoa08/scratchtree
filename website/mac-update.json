@@ -1,10 +1,10 @@
 {
-  "version": "0.4.10",
-  "notes": "Press Enter to start a fresh draft immediately, even while earlier notes are saving. Brief status changes no longer flash in the lower-right corner. Signed-in Macs with sync enabled now check for updates automatically.",
+  "version": "0.4.11",
+  "notes": "Centers standalone Markdown rules and single-row hyperlinks in note and tree cards.",
   "platforms": {
     "darwin-aarch64": {
-      "url": "https://github.com/Barbacoa08/scratchtree/releases/download/v0.4.10/Scratchtree-0.4.10-aarch64.app.tar.gz",
-      "signature": "dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIHRhdXJpIHNlY3JldCBrZXkKUlVUaW83ZFZDaDRveERpTVI1TFJ3TTIyVFdsZ3g3UUJzUjZvZ2l2UHkwbTlVTjZZMmlHd3dIOFBIWGE5bDgvUFNaQkhGenVKKzZqUG5Ea2MrQ0ZMOEZaVlUwdjBXRC85Z1FvPQp0cnVzdGVkIGNvbW1lbnQ6IHRpbWVzdGFtcDoxNzk3Mzg1NjIyCWZpbGU6U2NyYXRjaHRyZWUtMC40LjEwLWFhcmNoNjQuYXBwLnRhci5negl2ZXJzaW9uOjAuNC4xMAp6TnlnL082MG5yTWo4OFFRbFBRb0lyVExmWnRtRlUwMjJ5QXNoVG9PbVlBQUozK0FKb1I4azNDRE5POGhkZVRWZFRDZHRjM2IvRVU4eS9vbzg1RFFBdz09Cg=="
+      "url": "https://github.com/Barbacoa08/scratchtree/releases/download/v0.4.11/Scratchtree-0.4.11-aarch64.app.tar.gz",
+      "signature": "dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIHRhdXJpIHNlY3JldCBrZXkKUlVUaW83ZFZDaDRveEJmbTF2anMyU2gyMFBLQXU1SVlQUVNkZ215dFhubU1iVE5JQzJRZVBZejZuMGY3dlk4bnpOUmRjc2ZTN1NCNnNjeTJBM0c0cGJpMFdzd2JqZmdFVmdJPQp0cnVzdGVkIGNvbW1lbnQ6IHRpbWVzdGFtcDoxNzk3Mzk0Mzg0CWZpbGU6U2NyYXRjaHRyZWUtMC40LjExLWFhcmNoNjQuYXBwLnRhci5negl2ZXJzaW9uOjAuNC4xMQo3cnNNWVdGY3lNZzcvTVhkR3BFbUtTQzBNTStkMHdyM1AyNExLSmRyVElQR0NOMFFWNlErYWI0c0t4RDh2TkZsbE1FaG1TWlhaRVFvSExnaGxSMzJBZz09Cg=="
     }
   }
 }
