@@ -229,7 +229,10 @@ test('responsive narrowing retains visible retry focus without changing source o
   await page.screenshot({
     path: 'test-results/captures/sidebar/final-fix-focus-narrow.png',
   });
-  await expect(capture).toHaveText('Responsive recovery source');
+  await expect(page.locator('.failed-capture')).toContainText(
+    'Responsive recovery source',
+  );
+  await expect(capture).toHaveText('');
   expect(
     await page.getByRole('alert', { includeHidden: true }).textContent(),
   ).toBe(error);
@@ -256,7 +259,10 @@ test('responsive widening retains focused Details disclosure while revealing its
   await page.screenshot({
     path: 'test-results/captures/sidebar/final-fix-focus-wide.png',
   });
-  await expect(capture).toHaveText('Responsive recovery source');
+  await expect(page.locator('.failed-capture')).toContainText(
+    'Responsive recovery source',
+  );
+  await expect(capture).toHaveText('');
   await expect(page.getByRole('alert')).toContainText('failure');
 });
 test('responsive changes and explicit close retain visible recovery focus', async ({
@@ -298,5 +304,8 @@ test('responsive changes never steal newer unrelated Search or capture focus', a
   await search.focus();
   await expect(details).toHaveAttribute('aria-expanded', 'false');
   await expect(search).toBeFocused();
-  await expect(capture).toHaveText('Responsive recovery source');
+  await expect(page.locator('.failed-capture')).toContainText(
+    'Responsive recovery source',
+  );
+  await expect(capture).toHaveText('');
 });

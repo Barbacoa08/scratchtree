@@ -137,3 +137,30 @@ test('Linux desktop uses Control shortcuts and keeps a draft after a failed clos
   await expect(capture).toBeFocused();
   await expect(capture).toHaveText('retained Linux draft');
 });
+
+test('Retry and hide retries failed submissions before flushing the next draft', async ({
+  page,
+}) => {
+  await page.goto('/?fixture&lifecycle');
+  const composer = page.getByRole('textbox', { name: 'New note Markdown' });
+  await composer.fill('first');
+  await page.evaluate(() => ((window as any).__test.repo.fail = 'save'));
+  await composer.press('Enter');
+  await expect(page.locator('.failed-capture')).toBeVisible();
+  await composer.fill('draft');
+  await page.evaluate(() => (window as any).__test.requestClose());
+  await page.evaluate(() => ((window as any).__test.repo.fail = null));
+  await page.getByRole('button', { name: 'Retry and hide' }).click();
+  await expect(
+    page.getByRole('region', { name: 'Could not hide window' }),
+  ).toHaveCount(0);
+  const result = await page.evaluate(() => {
+    const t = (window as any).__test;
+    return { hidden: t.windowState.hidden, ...t.repo.snapshot };
+  });
+  expect(result).toMatchObject({
+    hidden: 1,
+    items: [{ markdown: 'first' }],
+    drafts: [{ markdown: 'draft' }],
+  });
+});

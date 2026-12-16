@@ -1,6 +1,9 @@
 <script module lang="ts">
   import type { Item } from '../domain/notes';
-  export type PendingNote = Pick<Item, 'id' | 'markdown'> & { pending: true };
+  export type PendingNote = Pick<Item, 'id' | 'markdown'> & {
+    pending: true;
+    status: 'failed' | 'saving' | 'waiting';
+  };
 </script>
 
 <script lang="ts">
@@ -121,7 +124,7 @@
 <!-- Selection and actions are separate from rendered content and links. -->
 <!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_noninteractive_element_interactions -->
 <article
-  aria-hidden={saved ? undefined : true}
+  aria-hidden={'pending' in item && item.status === 'saving' ? true : undefined}
   aria-label={saved?.kind === 'tree'
     ? `Tree ${itemLabel(saved)}`
     : saved
@@ -131,6 +134,7 @@
   class:primary={saved && primary}
   class="note-card"
   class:pending-capture={!saved}
+  class:failed-capture={'pending' in item && item.status === 'failed'}
   class:editing
   class:drop-before={dropEdge === 'before'}
   class:drop-after={dropEdge === 'after'}
@@ -245,7 +249,13 @@
           </IconButton>
         </div>{/if}
     {:else}
-      <span>Saving note…</span>
+      <span
+        >{'pending' in item && item.status === 'failed'
+          ? 'Save failed'
+          : 'pending' in item && item.status === 'waiting'
+            ? 'Waiting…'
+            : 'Saving note…'}</span
+      >
     {/if}
   </div>
   {#if location}<p class="note-location">{location}</p>{/if}

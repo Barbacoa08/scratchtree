@@ -26,6 +26,7 @@ import {
 } from '../domain/workspace-history';
 import {
   emptyWorkspace,
+  MAX_SOURCE,
   type WorkspaceSnapshot,
   type Location,
   type ColorToken,
@@ -141,7 +142,8 @@ export interface ViewState {
   redoAction: HistoryAction | null;
   historyResult: { ids: string[] } | null;
   historyRetryDirection: HistoryRequest['direction'] | null;
-  pendingCapture: CaptureItem | null;
+  pendingCaptures: readonly QueuedCapture[];
+  captureFailure: { message: string; absent: boolean } | null;
   keyboardOrder: readonly string[] | null;
   keyboardReorderIds: readonly string[] | null;
   keyboardReorderLocation: Location | null;
@@ -165,6 +167,8 @@ export interface ViewState {
   preview: RestorePreview | null;
   completionRetry: CompletionIntent | null;
 }
+type QueuedCapture = CaptureItem & { epoch: Repository['viewEpoch'] };
+
 export class WorkspaceController {
   state: ViewState = {
     groupFeedback: null,
@@ -174,7 +178,8 @@ export class WorkspaceController {
     redoAction: null,
     historyResult: null,
     historyRetryDirection: null,
-    pendingCapture: null,
+    pendingCaptures: [],
+    captureFailure: null,
     keyboardOrder: null,
     keyboardReorderIds: null,
     keyboardReorderLocation: null,
@@ -205,7 +210,6 @@ export class WorkspaceController {
   private keyboardReorder: KeyboardReorder | null = null;
   private snapshotEpoch: Repository['viewEpoch'];
   private queue: Promise<unknown> = Promise.resolve();
-  private saving: Promise<boolean> | null = null;
   private creating: Promise<boolean> | null = null;
   private dirty = new Set<string>();
   private pendingRemoteOrigin: string | undefined;
@@ -214,11 +218,6 @@ export class WorkspaceController {
   private editIntentRevision = 0;
   private completionIntent = 0;
   private viewIntent = 0;
-  private captureIntents = new Map<string, CaptureItem>();
-  private clearedCaptureId: string | null = null;
-  // In-memory acknowledgment state preserves a pending Save's original identity
-  // after a structural command reconciles its committed write.
-  private reconciledCaptures = new Set<string>();
   private creationIntent: CreateChildTree | null = null;
   private childIntents = new Map<string, CreateChildTree>();
   private storedRetryIntent: (() => Promise<boolean>) | null = null;
@@ -388,13 +387,34 @@ export class WorkspaceController {
         const prior = this.state.snapshot;
         let captured: RemoteBuffer[] = [];
         let originEpoch: string | undefined = this.pendingRemoteOrigin;
-        const collect = () =>
-          [...this.dirty].map((key) => ({
+        // Several submissions and the fresh draft can share one composer. Archive
+        // each separately if a refresh retires their owner or library.
+        const collect = (): RemoteBuffer[] => [
+          ...this.state.pendingCaptures.map(({ draft, markdown, id }) => ({
+            ...draft,
+            markdown,
+            captureId: id,
+            ...(originEpoch ? { originEpoch } : {}),
+          })),
+          ...[...this.dirty].map((key) => ({
             key,
             markdown: this.state.buffers[key].source,
             revision: this.state.buffers[key].revision,
             ...(originEpoch ? { originEpoch } : {}),
-          }));
+          })),
+        ];
+        const inputsChanged = () => {
+          const latest = collect();
+          return (
+            latest.length !== captured.length ||
+            latest.some(
+              (b, i) =>
+                b.key !== captured[i].key ||
+                b.revision !== captured[i].revision ||
+                b.captureId !== captured[i].captureId,
+            )
+          );
+        };
         captured = collect();
         let refresh = this.repo.refreshFromRemote
           ? await this.repo.refreshFromRemote(captured)
@@ -410,14 +430,7 @@ export class WorkspaceController {
         if (refresh?.replaced) this.pendingRemoteOrigin = originEpoch;
         // Input remains editable during IO. Preserve each newer revision before losing
         // its owner, including a same-UUID item in a replacement epoch.
-        while (
-          (refresh &&
-            captured.some(
-              (b) => this.state.buffers[b.key]?.revision !== b.revision,
-            )) ||
-          (refresh &&
-            [...this.dirty].some((key) => !captured.some((b) => b.key === key)))
-        ) {
+        while (refresh && inputsChanged()) {
           captured = collect();
           const newer = await this.repo.refreshFromRemote!(captured);
           if (newer.replaced)
@@ -436,19 +449,21 @@ export class WorkspaceController {
         const draftsByKey = new Map(
           s.drafts.map((draft) => [draft.key, draft]),
         );
-        const removed = refresh?.replaced
-          ? prior.items.map((x) => x.id)
-          : (refresh?.removedIds ??
-            prior.items.filter((x) => !itemsById.has(x.id)).map((x) => x.id));
+        const removed = new Set(refresh?.removedIds);
+        for (const { id } of prior.items)
+          if (refresh?.replaced || !itemsById.has(id)) removed.add(id);
         const gone = (key: string) =>
-          removed.includes(key) ||
-          (key.startsWith('compose:') && removed.includes(key.slice(8)));
+          removed.has(key) ||
+          (key.startsWith('compose:') && removed.has(key.slice(8)));
         const buffers = { ...this.state.buffers };
         for (const key of Object.keys(buffers)) {
           if (refresh?.replaced || gone(key)) {
             delete buffers[key];
             this.dirty.delete(key);
-          } else if (!this.dirty.has(key)) {
+          } else if (
+            !this.dirty.has(key) &&
+            !this.state.pendingCaptures.some((c) => c.draft.key === key)
+          ) {
             const item = itemsById.get(key),
               draft = draftsByKey.get(key);
             buffers[key] = {
@@ -459,8 +474,6 @@ export class WorkspaceController {
         }
         if (refresh?.replaced) {
           this.resetHistory();
-          this.captureIntents.clear();
-          this.reconciledCaptures.clear();
           this.childIntents.clear();
           this.creationIntent = null;
           for (const draft of s.drafts)
@@ -468,14 +481,21 @@ export class WorkspaceController {
               source: draft.markdown,
               revision: draft.revision,
             };
-        } else
-          for (const [key, intent] of this.captureIntents)
-            if (gone(key) || removed.includes(intent.id))
-              this.captureIntents.delete(key);
+        }
+        const pendingCaptures = this.state.pendingCaptures.filter(
+          (c) => !refresh?.replaced && !gone(c.draft.key) && !removed.has(c.id),
+        );
+        const paused = !!this.state.captureFailure;
+        const retiredHead =
+          pendingCaptures[0] !== this.state.pendingCaptures[0];
         this.snapshotEpoch = this.repo.viewEpoch;
         this.patch({
+          pendingCaptures,
+          ...(retiredHead
+            ? { captureFailure: null, error: '', status: 'Library updated' }
+            : {}),
           buffers,
-          purgedItemIds: removed,
+          purgedItemIds: [...removed],
           operation: 'navigation-reconcile',
           ...(refresh?.replaced
             ? {
@@ -497,6 +517,7 @@ export class WorkspaceController {
         });
         this.snapshot(s);
         this.pendingRemoteOrigin = undefined;
+        if (paused && retiredHead) this.scheduleWaiting(pendingCaptures);
         if (refresh?.replaced || gone(this.state.activeKey))
           this.context(composeKey(this.state.location));
         else {
@@ -647,7 +668,81 @@ export class WorkspaceController {
     return !this.disposed;
   }
 
-  private async checkpoint(retryReorder = false) {
+  private ownsCapture(capture: QueuedCapture) {
+    return (
+      this.snapshotEpoch === capture.epoch &&
+      this.repo.viewEpoch === capture.epoch &&
+      !this.pendingRemoteOrigin
+    );
+  }
+
+  private async readCapture(capture: QueuedCapture) {
+    if (!this.ownsCapture(capture))
+      throw new Error('The library changed before the note finished saving.');
+    const current =
+      capture.epoch != null && this.repo.readBoundWorkspace
+        ? await this.repo.readBoundWorkspace(capture.epoch)
+        : await this.repo.loadWorkspace();
+    if (!this.ownsCapture(capture))
+      throw new Error('The library changed before the note finished saving.');
+    return {
+      current,
+      existing: current.items.find(
+        (item) => item.id.toLowerCase() === capture.id.toLowerCase(),
+      ),
+    };
+  }
+
+  private async replayRequest(capture: QueuedCapture) {
+    const { current, existing } = await this.readCapture(capture);
+    const { epoch: _, ...request } = capture;
+    // Only an already committed child can follow its exact owner across scopes.
+    if (
+      existing &&
+      existing.id === capture.id &&
+      existing.parentId !== null &&
+      existing.parentId === request.location.itemId
+    ) {
+      request.location = {
+        ...request.location,
+        scope: effectiveScope(current.items, existing.parentId),
+      };
+    }
+    return { request, existing };
+  }
+
+  private acknowledgeCapture(saved: WorkspaceSnapshot) {
+    this.snapshot(saved, {
+      pendingCaptures: this.state.pendingCaptures.slice(1),
+      captureFailure: null,
+      status: this.dirty.size ? 'Unsaved' : 'Saved',
+      error: '',
+    });
+  }
+
+  // A navigation or close may resolve a lost reply, but must never submit
+  // an absent note or skip over a waiting note on the user's behalf.
+  private async reconcileFailedCapture() {
+    const failure = this.state.captureFailure;
+    if (!failure) return true;
+    if (failure.absent || this.state.pendingCaptures.length !== 1) return false;
+    const capture = this.state.pendingCaptures[0];
+    try {
+      const { request, existing } = await this.replayRequest(capture);
+      if (!existing) {
+        this.patch({ captureFailure: { ...failure, absent: true } });
+        return false;
+      }
+      const saved = await this.repo.captureItem(request);
+      if (!this.ownsCapture(capture)) return false;
+      this.acknowledgeCapture(saved);
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
+  private async checkpoint(retryReorder = false, correctionKey?: string) {
     do {
       if (!this.keyboardReorder && this.state.keyboardReorderError) {
         // The order conflict blocks the transition, but newer text still needs a checkpoint.
@@ -656,12 +751,25 @@ export class WorkspaceController {
       }
       if (!(await this.drainKeyboardReorder(false, retryReorder))) return false;
       if (!(await this.checkpointBuffers())) return false;
+      // A rejected note may belong to a composer we just left. Let the user
+      // reach its newer draft without retrying or replacing either source.
+      if (
+        correctionKey &&
+        this.state.captureFailure?.absent &&
+        this.state.pendingCaptures[0]?.draft.key === correctionKey &&
+        this.state.buffers[correctionKey]?.source
+      )
+        continue;
+      if (!(await this.reconcileFailedCapture())) return false;
     } while (this.dirty.size || this.keyboardReorder);
     return !this.state.keyboardReorderError;
   }
 
   flush() {
-    return this.run(() => this.checkpoint(true));
+    return this.run(
+      async () =>
+        (await this.checkpoint(true)) && !this.state.pendingCaptures.length,
+    );
   }
 
   stageKeyboardReorder(ids: readonly string[], direction: -1 | 1) {
@@ -671,7 +779,7 @@ export class WorkspaceController {
       !this.state.loaded ||
       this.state.query.trim() ||
       this.state.preview ||
-      this.saving ||
+      this.state.pendingCaptures.length ||
       this.state.operation ||
       this.pendingRemoteOrigin ||
       this.snapshotEpoch !== this.repo.viewEpoch
@@ -936,12 +1044,14 @@ export class WorkspaceController {
           )
         )
           throw new Error('This tree is unavailable.');
-        if (!(await this.checkpoint())) {
+        const leaving = from.scope !== to.scope || from.itemId !== to.itemId;
+        const correctionKey =
+          leaving && !reveal && key === composeKey(to) ? key : undefined;
+        if (!(await this.checkpoint(false, correctionKey))) {
           this.retryIntent = retry;
           this.patch({ mutationRetry: true });
           return false;
         }
-        const leaving = from.scope !== to.scope || from.itemId !== to.itemId;
         if (intent !== this.viewIntent) return false;
         // After checkpointing, own the structural transition before reconciliation can yield.
         this.patch({ operation: promoteDestination ? 'promote' : 'navigate' });
@@ -1201,30 +1311,36 @@ export class WorkspaceController {
   feedback(status: string, error = '') {
     this.patch({ status, error });
   }
-  didClearCaptureDraft(id: string) {
-    return this.clearedCaptureId === id;
-  }
   setQuery(query: string) {
     this.queryRevision++;
     this.patch({ query });
   }
   save(key = this.state.activeKey) {
+    return this.submit(key).saved;
+  }
+
+  submit(key: string): { capture?: CaptureItem; saved: Promise<boolean> } {
     const compose = composeOwner(key);
-    if (!compose) return this.finishEdit(key);
-    if (this.historyBlocksStructure()) return Promise.resolve(false);
-    if (this.saving) return this.saving;
-    const pending = this.captureIntents.get(key);
+    if (!compose) return { saved: this.finishEdit(key) };
+    if (this.historyBlocksStructure()) return { saved: Promise.resolve(false) };
     const buffer = this.state.buffers[key];
-    if (!this.state.loaded || (!pending && !buffer?.source.trim())) {
+    if (!this.state.loaded || !buffer?.source.trim()) {
+      if (!this.state.pendingCaptures.length)
+        this.patch({
+          error:
+            'Enter non-whitespace text before saving. Your draft is retained.',
+        });
+      return { saved: Promise.resolve(false) };
+    }
+    if (new TextEncoder().encode(buffer.source).length > MAX_SOURCE) {
       this.patch({
         error:
-          'Enter non-whitespace text before saving. Your draft is retained.',
+          'This note exceeds 1 MiB. Shorten it before saving. Your draft is retained.',
       });
-      return Promise.resolve(false);
+      return { saved: Promise.resolve(false) };
     }
-    // Reconcile the immutable creation request before accepting another capture
-    // from this composer, even when newer typing has changed or emptied its buffer.
-    const request: CaptureItem = pending ?? {
+    const capture: QueuedCapture = {
+      epoch: this.snapshotEpoch,
       id: crypto.randomUUID(),
       location:
         key === 'compose:trash'
@@ -1241,106 +1357,142 @@ export class WorkspaceController {
       markdown: buffer.source,
       draft: { key, revision: buffer.revision },
     };
-    const epoch = this.snapshotEpoch;
-    const ownsEpoch = () =>
-      this.snapshotEpoch === epoch && this.repo.viewEpoch === epoch;
-    const readCapturedWorkspace = () =>
-      epoch != null && this.repo.readBoundWorkspace
-        ? this.repo.readBoundWorkspace(epoch)
-        : this.repo.loadWorkspace();
-    const captureReplaced = () =>
-      new Error('The library changed before the note finished saving.');
-    this.clearedCaptureId = null;
-    this.saving = this.run(async () => {
-      if (!ownsEpoch()) {
-        this.error(captureReplaced(), 'capture-failed');
-        return false;
-      }
-      this.captureIntents.set(key, request);
-      this.patch({ operation: 'save', error: '', status: 'Saving…' });
-      try {
-        // A committed child can travel with its owner across scopes before a
-        // lost reply is retried. Reconcile only that existing exact child;
-        // an absent creation must retain its original destination contract.
-        const existing = this.state.snapshot.items.find(
-          (x) => x.id === request.id,
-        );
-        const replay =
-          existing &&
-          request.location.itemId !== null &&
-          existing.parentId === request.location.itemId
-            ? {
-                ...request,
-                location: {
-                  ...request.location,
-                  scope: effectiveScope(
-                    this.state.snapshot.items,
-                    existing.parentId!,
-                  ),
-                },
-              }
-            : request;
-        const known = this.reconciledCaptures.has(request.id);
-        const s = known
-          ? await readCapturedWorkspace()
-          : await this.repo.captureItem(replay);
-        if (!ownsEpoch()) {
-          this.error(captureReplaced(), 'capture-failed');
-          return false;
-        }
-        if (known && !s.items.some((x) => x.id === request.id))
-          throw new Error(
-            'The saved capture is unavailable. Your newer draft is retained.',
-          );
-        this.captureIntents.delete(key);
-        this.reconciledCaptures.delete(request.id);
-        this.snapshot(s, { pendingCapture: null });
-        if (this.state.buffers[key]?.revision === request.draft.revision) {
-          this.clearedCaptureId = request.id;
-          this.dirty.delete(key);
-          const buffers = { ...this.state.buffers };
-          // Advance the revision even when clearing to distinguish subsequent captures.
-          buffers[key] = {
-            source: '',
-            revision: request.draft.revision + 1,
-          };
-          this.patch({ buffers });
-          if (this.state.activeKey === key)
-            this.context(composeKey(this.state.location));
-          this.patch({ status: 'Saved', error: '' });
-        } else this.patch({ status: 'Unsaved' });
-        return true;
-      } catch (e) {
-        // A successful authoritative read can prove this creation never committed.
-        // Otherwise keep its immutable request: generic failure codes alone do not
-        // distinguish a rejected write from a committed write with a lost reply.
-        if (!isReplacedLibrary(e) && ownsEpoch()) {
-          try {
-            const current = await readCapturedWorkspace();
-            if (
-              ownsEpoch() &&
-              !current.items.some(
-                (item) => item.id.toLowerCase() === request.id.toLowerCase(),
-              )
-            )
-              this.captureIntents.delete(key);
-          } catch {
-            // Unavailable reconciliation leaves the original request retryable.
-          }
-        }
-        this.error(e, 'capture-failed');
-        return false;
-      } finally {
-        this.patch({ operation: null });
-      }
-    }).finally(() => {
-      this.saving = null;
-      if (this.state.pendingCapture?.id === request.id)
-        this.patch({ pendingCapture: null });
+    // Hand off the source before yielding. No acknowledgment may write back
+    // into this next revision, even if it contains identical Markdown.
+    const fresh = { source: '', revision: buffer.revision + 1 };
+    this.dirty.delete(key);
+    // The first write uses the ordinary repository journal. Protect waiting
+    // submissions separately, even if an earlier save has stalled or failed.
+    const protection = this.state.pendingCaptures.length
+      ? this.protectCapture(capture)
+      : null;
+    const scheduled = this.run(async () => {
+      if (protection) await protection;
+      return this.writeCapture(capture);
     });
-    this.patch({ pendingCapture: request });
-    return this.saving;
+    this.patch({
+      pendingCaptures: [...this.state.pendingCaptures, capture],
+      buffers: { ...this.state.buffers, [key]: fresh },
+      ...(this.state.activeKey === key ? fresh : {}),
+    });
+    return { capture, saved: scheduled };
   }
+
+  private async protectCapture(capture: QueuedCapture) {
+    if (!this.ownsCapture(capture) || !this.repo.protectCapture) return false;
+    try {
+      await this.repo.protectCapture(capture);
+      return true;
+    } catch {
+      // Local storage may be unavailable or full. Keep the visible card and
+      // allow the ordinary capture transaction to run or report its error.
+      return false;
+    }
+  }
+
+  private scheduleWaiting(waiting: readonly QueuedCapture[]) {
+    for (const capture of waiting)
+      void this.run(() => this.writeCapture(capture));
+  }
+
+  private async writeCapture(capture: QueuedCapture, replay = false) {
+    if (this.state.captureFailure || this.state.pendingCaptures[0] !== capture)
+      return false;
+    const { epoch: _, ...original } = capture;
+    this.patch({ operation: 'save', status: 'Saving…', error: '' });
+    try {
+      if (!this.ownsCapture(capture))
+        throw new Error('The library changed before the note finished saving.');
+      const request = replay
+        ? (await this.replayRequest(capture)).request
+        : original;
+      const saved = await this.repo.captureItem(request);
+      if (!this.ownsCapture(capture))
+        throw new Error('The library changed before the note finished saving.');
+      this.acknowledgeCapture(saved);
+      return true;
+    } catch (e) {
+      // Only an authoritative read against the original library can release
+      // the exact request for correction after a potentially lost reply.
+      let absent = false;
+      if (!isReplacedLibrary(e) && this.ownsCapture(capture)) {
+        try {
+          absent = !(await this.readCapture(capture)).existing;
+        } catch {
+          /* Keep the exact request for Retry. */
+        }
+      }
+      const protectedSource = await this.protectCapture(capture);
+      const message = errorMessage(e) || 'The note could not be saved.';
+      this.patch({
+        captureFailure: { message, absent },
+        error: message,
+        status: 'Needs retry',
+        outcome: 'capture-failed',
+      });
+      // Keep the ordinary recovery checkpoint when this is the only input.
+      // Never replace a newer draft or claim this saved the note.
+      const { key, revision } = capture.draft;
+      if (
+        !protectedSource &&
+        absent &&
+        this.state.buffers[key]?.revision === revision + 1
+      ) {
+        try {
+          this.snapshot(
+            await this.repo.checkpointDraft(key, capture.markdown, revision),
+          );
+        } catch {
+          /* The failed card remains available in memory. */
+        }
+      }
+      return false;
+    } finally {
+      this.patch({ operation: null });
+    }
+  }
+
+  retryCaptures() {
+    const failure = this.state.captureFailure;
+    if (!failure) return Promise.resolve(false);
+    const batch = this.state.pendingCaptures;
+    return this.run(async () => {
+      if (this.state.captureFailure !== failure) return false;
+      this.patch({ captureFailure: null, error: '', status: 'Saving…' });
+      for (const capture of batch) {
+        if (!this.state.pendingCaptures.includes(capture)) continue;
+        if (
+          !(await this.writeCapture(
+            capture,
+            capture === batch[0] && !failure.absent,
+          ))
+        )
+          return false;
+      }
+      return true;
+    });
+  }
+
+  returnFailedCapture() {
+    const [failed, ...waiting] = this.state.pendingCaptures;
+    if (
+      !failed ||
+      !this.state.captureFailure?.absent ||
+      this.state.operation ||
+      this.sourceFor(failed.draft.key) !== ''
+    )
+      return false;
+    this.editContext(failed.draft.key, failed.markdown);
+    this.patch({
+      pendingCaptures: waiting,
+      captureFailure: null,
+      error: '',
+      status: 'Unsaved',
+    });
+    this.scheduleWaiting(waiting);
+    return true;
+  }
+
   // Continuing the same active edit supersedes an older blur-owned exit.
   retainEdit(key: string) {
     if (this.state.activeKey === key && !composeOwner(key))
@@ -1661,11 +1813,6 @@ export class WorkspaceController {
           Object.entries(this.state.buffers).filter(([key]) => !gone(key)),
         );
         for (const key of this.dirty) if (gone(key)) this.dirty.delete(key);
-        for (const [key, pending] of this.captureIntents)
-          if (gone(key) || removed.has(pending.id)) {
-            this.captureIntents.delete(key);
-            this.reconciledCaptures.delete(pending.id);
-          }
         for (const [id, pending] of this.childIntents)
           if (
             removed.has(id) ||
@@ -1893,40 +2040,11 @@ export class WorkspaceController {
     loadWorkspace = () => this.repo.loadWorkspace(),
   ): Promise<boolean> {
     if (ownsView?.() === false) return false;
-    if (
-      !this.captureIntents.size &&
-      ![...this.childIntents.keys()].some((id) => id !== skipChild)
-    )
+    if (![...this.childIntents.keys()].some((id) => id !== skipChild))
       return true;
     try {
       let current = await loadWorkspace();
       if (ownsView?.() === false) return false;
-      for (const [key, request] of this.captureIntents) {
-        const existing = current.items.find(
-          (x) => x.id.toLowerCase() === request.id.toLowerCase(),
-        );
-        if (existing) {
-          if (!this.reconciledCaptures.has(request.id)) {
-            const replay =
-              existing.parentId === request.location.itemId &&
-              existing.parentId !== null
-                ? {
-                    ...request,
-                    location: {
-                      ...request.location,
-                      scope: effectiveScope(current.items, existing.parentId),
-                    },
-                  }
-                : request;
-            current = await this.repo.captureItem(replay);
-            if (ownsView?.() === false) return false;
-            this.reconciledCaptures.add(request.id);
-          }
-        } else {
-          this.captureIntents.delete(key);
-          this.reconciledCaptures.delete(request.id);
-        }
-      }
       for (const [id, request] of this.childIntents) {
         if (id === skipChild) continue;
         if (
@@ -2484,8 +2602,6 @@ export class WorkspaceController {
           this.viewIntent++;
           this.creationIntent = null;
           this.childIntents.clear();
-          this.captureIntents.clear();
-          this.reconciledCaptures.clear();
           this.uncertainPurgeRetries.clear();
           this.patch({ purgedItemIds: [] });
           this.retryIntent = null;

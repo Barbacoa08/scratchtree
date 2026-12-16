@@ -318,7 +318,7 @@ it('an uncertain capture is reconciled before moving it and its pending Save can
   const child = r.snapshot.items.find((x) => x.id !== id(1) && x.id !== id(2))!;
   c.editSource('newer draft');
   expect(await c.moveItems(c.captureMove([child.id], at(2), 0))).toBe(true);
-  expect(await c.save()).toBe(true);
+  expect(c.state.pendingCaptures).toHaveLength(0);
   expect(
     r.snapshot.items.filter((x) => x.markdown === 'original'),
   ).toHaveLength(1);

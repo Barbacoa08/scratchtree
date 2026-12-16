@@ -1,3 +1,4 @@
+import { retainRawBuffers, readRawBuffers } from '../../src/lib/sync/recovery';
 import { WorkspaceController } from '../../src/lib/workspace/controller';
 import { digest } from '../../src/lib/sync/intents';
 import { ScratchtreeDatabase } from '../../src/lib/sync/database';
@@ -91,6 +92,158 @@ export async function run(scenario: string) {
         (await db.pending.count()) === 1 && (await db.witnesses.count()) === 1,
         'durable pending and witness',
       );
+    } else if (scenario === 'queued-capture-purge') {
+      const c = new WorkspaceController(repo);
+      await c.start();
+      const original = repo.captureItem.bind(repo);
+      repo.captureItem = async (request) => {
+        await original(request);
+        throw Error('Lost capture reply');
+      };
+      c.editSource('purged');
+      const first = c.save();
+      c.editSource('waiting');
+      const second = c.save();
+      await Promise.all([first, second]);
+      repo.captureItem = original;
+      const peer = new DexieRepository(
+        new ScratchtreeDatabase({ name }),
+        files,
+      );
+      const [removed] = (await peer.loadWorkspace()).items;
+      await peer.deleteItem(removed.id);
+      await peer.purgeItem({
+        id: removed.id,
+        location: trash,
+        expectedSubtreeIds: [removed.id],
+      });
+      peer.close();
+      assert(await c.refreshFromRepository(), 'adopt peer purge');
+      assert(await c.flush(), 'waiting note resumes after peer purge');
+      assert(
+        c.state.snapshot.items.length === 1 &&
+          c.state.snapshot.items[0].markdown === 'waiting',
+        'only the waiting note survives',
+      );
+      c.dispose();
+    } else if (scenario === 'queued-capture-reopen') {
+      const c = new WorkspaceController(repo);
+      await c.start();
+      const original = repo.captureItem.bind(repo);
+      repo.captureItem = async () => {
+        throw Error('write rejected before journal');
+      };
+      c.editSource('failed');
+      const first = c.save();
+      c.editSource('waiting');
+      const second = c.save();
+      c.editSource('fresh');
+      await Promise.all([first, second]);
+      assert(!(await c.flush()), 'failed queue refuses close');
+      const peer = new DexieRepository(
+        new ScratchtreeDatabase({ name }),
+        files,
+      );
+      const reopened = await peer.loadWorkspace();
+      assert(
+        !reopened.items.length && reopened.drafts[0].markdown === 'fresh',
+        'new draft remains independent',
+      );
+      await peer.exportBackup();
+      const backup = validateCloudBackup(written!);
+      assert(!('code' in backup), 'valid recovery export');
+      for (const capture of c.state.pendingCaptures)
+        assert(
+          backup.device.recovery.some(
+            (r) =>
+              r.kind === 'source' &&
+              r.itemId === capture.id &&
+              r.markdown === capture.markdown,
+          ),
+          'missing queued source ' + capture.markdown,
+        );
+      peer.close();
+      repo.captureItem = original;
+      assert(await c.retryCaptures(), 'retry both');
+      assert(
+        (await db.recovery.count()) === 2,
+        'one source per capture through journal admission',
+      );
+      c.dispose();
+    } else if (scenario === 'queued-capture-recovery') {
+      const controller = new WorkspaceController(repo);
+      await controller.start();
+      const epoch = await repo.getEpoch();
+      const other = new DexieRepository(
+        new ScratchtreeDatabase({ name }),
+        files,
+      );
+      await other.loadWorkspace();
+      read = encodeCloudBackup({
+        library: { items: [], purgedIds: [] },
+        device: { drafts: [], undoDeleteIds: [], recovery: [] },
+      });
+      const preview = await other.previewRestore();
+      assert(preview, 'new library preview');
+      await other.confirmRestore(preview.token, true);
+      other.close();
+      controller.editSource('first');
+      const first = controller.save();
+      controller.editSource('second');
+      const second = controller.save();
+      controller.editSource('latest');
+      assert(!(await first) && !(await second), 'old requests refused');
+      assert(await controller.refreshFromRepository(), 'new library adopted');
+      assert(
+        !controller.state.pendingCaptures.length && !controller.state.source,
+        'old input leaves the new composer',
+      );
+      assert(
+        !(await controller.retryCaptures()),
+        'cannot replay into replacement',
+      );
+      controller.dispose();
+      const retiredSources = async () =>
+        (await db.recovery.toArray()).flatMap((x) =>
+          x.originEpoch === epoch && x.kind !== 'library' ? [x.markdown] : [],
+        );
+      const retained = await retiredSources();
+      for (const value of ['first', 'second', 'latest'])
+        assert(
+          retained.filter((x) => x === value).length === 1,
+          'expected one retired input ' + value,
+        );
+      await retainRawBuffers(
+        db,
+        [
+          {
+            key: 'compose',
+            markdown: 'queued A',
+            revision: 6,
+            captureId: id(1),
+          },
+          {
+            key: 'compose',
+            markdown: 'queued B',
+            revision: 8,
+            captureId: id(2),
+          },
+          { key: 'compose', markdown: 'next draft', revision: 10 },
+        ],
+        epoch,
+      );
+      assert(
+        (await readRawBuffers(db)).length === 3,
+        'raw recovery preserves the whole queue',
+      );
+      const reopened = await repo.loadWorkspace();
+      assert(
+        !reopened.items.length && !reopened.drafts.length,
+        'retired captures never become active',
+      );
+      const recovered = await retiredSources();
+      for (const value of ['queued A', 'queued B', 'next draft'])
+        assert(recovered.includes(value), 'missing raw input ' + value);
     } else if (scenario === 'workspace-history') {
       for (const position of [1, 2, 3, 4]) await capture(position);
       await repo.promoteItem(id(4));

@@ -87,6 +87,7 @@ export interface MoveItems {
 }
 /** Captured dirty input; origin fences repeats after a remote epoch was adopted. */
 export interface RemoteBuffer {
+  captureId?: string;
   key: string;
   markdown: string;
   revision: number;
@@ -120,6 +121,8 @@ export interface Repository {
     markdown: string,
     draft: DraftAck,
   ): Promise<WorkspaceSnapshot>;
+  /** Retain submitted source independently of the writable composer draft. */
+  protectCapture?(request: CaptureItem): Promise<void>;
   captureItem(request: CaptureItem): Promise<WorkspaceSnapshot>;
   createChildTree(request: CreateChildTree): Promise<WorkspaceSnapshot>;
   promoteItem(id: string): Promise<WorkspaceSnapshot>;

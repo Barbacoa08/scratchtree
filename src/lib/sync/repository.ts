@@ -562,6 +562,7 @@ export class DexieRepository implements Repository {
       const owner = composeOwner(input.key),
         id = owner ? owner.ownerId : input.key;
       if (
+        !input.captureId &&
         input.epoch === current.epoch &&
         (id === null || current.snapshot.items.some((item) => item.id === id))
       ) {
@@ -669,7 +670,7 @@ export class DexieRepository implements Repository {
       for (const marker of markers) await this.db.device.put(marker);
       await this.local(current);
       for (const input of rawInputs)
-        await this.db.device.delete(rawBufferKey(input.epoch, input.key));
+        await this.db.device.delete(rawBufferKey(input));
       return current;
     });
     this.boundEpoch = state.epoch;
@@ -761,13 +762,20 @@ export class DexieRepository implements Repository {
         throw error;
       }
       const currentIds = new Set(state.snapshot.items.map((item) => item.id));
+      const removed = new Set(
+        (marker?.snapshot.items ?? [])
+          .filter((item) => !currentIds.has(item.id))
+          .map((item) => item.id),
+      );
+      // A peer can advance the shared marker past a commit and its purge
+      // before this composer receives the original save acknowledgment.
+      const pending = new Set(captured.map((buffer) => buffer.captureId));
+      for (const id of state.purgedIds) if (pending.has(id)) removed.add(id);
       return {
         workspace: state.snapshot,
         originEpoch,
         replaced: originEpoch !== state.epoch,
-        removedIds: (marker?.snapshot.items ?? [])
-          .filter((item) => !currentIds.has(item.id))
-          .map((item) => item.id),
+        removedIds: [...removed],
       };
     });
   }
@@ -949,7 +957,8 @@ export class DexieRepository implements Repository {
         record.reason === 'unknown' &&
         record.originEpoch === state.epoch &&
         record.itemId === source.itemId &&
-        provisional.has(record.markdown),
+        (provisional.has(record.markdown) ||
+          (record.id === source.itemId && record.markdown === source.markdown)),
     );
     if (existing) return Object.assign(existing, source, { recordedAt });
     const record: RecoveryRecord = {
@@ -1015,11 +1024,26 @@ export class DexieRepository implements Repository {
   }
   private async retainRejectedDraft(
     state: State,
-    input: { key: string; markdown: string; revision: number },
+    input: RemoteBuffer,
     recordedAt: number,
     markers?: DeviceRow[],
   ) {
-    const key = `draft-recovery:${canonicalJson([state.epoch, input.key])}`;
+    // A queued capture may already have a durable source from before the
+    // refresh. Keep that record instead of archiving its Markdown twice.
+    if (
+      input.captureId &&
+      state.recovery.some(
+        (r) =>
+          r.kind === 'source' &&
+          r.originEpoch === state.epoch &&
+          r.itemId === input.captureId &&
+          r.markdown === input.markdown,
+      )
+    )
+      return;
+    const identity = [state.epoch, input.key];
+    if (input.captureId) identity.push(input.captureId);
+    const key = `draft-recovery:${canonicalJson(identity)}`;
     const marker = (await this.db.device.get(key))?.value as
       { id?: unknown; revision?: unknown } | undefined;
     const existing =
@@ -1712,6 +1736,45 @@ export class DexieRepository implements Repository {
   saveItemSource(id: string, markdown: string, draft: DraftAck) {
     return this.mutate({ kind: 'saveItemSource', id, markdown, draft }).then(
       (x) => x.workspace,
+    );
+  }
+  // Use the same device-only source recovery that ordinary capture admission
+  // takes over. Never create a shared command or acknowledge a draft here.
+  protectCapture({ id, markdown }: CaptureItem) {
+    const epoch = this.requireEpoch();
+    return this.serial(() =>
+      this.db.transaction('rw', this.tables(), async () => {
+        if (
+          this.boundEpoch !== epoch ||
+          (await this.db.libraries.get(this.libraryId))?.epoch !== epoch
+        )
+          throw replaced();
+        const state = await this.read(epoch);
+        if (
+          state.snapshot.items.some(
+            (item) => item.id === id && item.markdown === markdown,
+          ) ||
+          state.recovery.some(
+            (r) =>
+              r.kind === 'source' &&
+              r.originEpoch === epoch &&
+              r.itemId === id &&
+              r.markdown === markdown,
+          )
+        )
+          return;
+        const record: RecoveryRecord = {
+          id,
+          itemId: id,
+          markdown,
+          kind: 'source',
+          originEpoch: epoch,
+          recordedAt: Date.now(),
+          reason: 'unknown',
+        };
+        this.encode({ ...state, recovery: [...state.recovery, record] });
+        await this.db.recovery.add(record);
+      }),
     );
   }
   captureItem(request: CaptureItem) {

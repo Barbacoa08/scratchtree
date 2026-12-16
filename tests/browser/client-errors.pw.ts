@@ -90,7 +90,10 @@ test('ordinary repository save rejection keeps input in the workspace without fa
   await page.goto(url);
   await expect(capture(page)).toBeVisible();
   await typeCapture(page, 'Retained synthetic capture');
-  await expect(capture(page)).toHaveText('Retained synthetic capture');
+  await expect(page.locator('.failed-capture')).toContainText(
+    'Retained synthetic capture',
+  );
+  await expect(capture(page)).toHaveText('');
   await expect(page.getByRole('button', { name: 'Reload view' })).toHaveCount(
     0,
   );
