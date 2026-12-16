@@ -133,7 +133,70 @@ async function remoteHarness(db: ScratchtreeDatabase, repo: DexieRepository) {
     },
   };
 }
-export async function run(scenario: string) {
+async function checkConfirmationDeadline(
+  db: ScratchtreeDatabase,
+  repo: DexieRepository,
+  hang: 'fetch' | 'body',
+  advanceClock: (ms: number) => Promise<void>,
+) {
+  const deadlineMs = 100;
+  let enter!: (signal: AbortSignal) => void;
+  const entered = new Promise<AbortSignal>((resolve) => (enter = resolve));
+  let observed: AbortSignal | undefined;
+  const stall = <T>(signal: AbortSignal) => {
+    observed = signal;
+    enter(signal);
+    return new Promise<T>(() => {});
+  };
+  const queue = serial();
+  const engine = new SyncEngine({
+    db,
+    repository: repo,
+    files,
+    serialize: queue,
+    onInvalidation: () => {},
+    turnTimeoutMs: deadlineMs,
+    fetch: async (_input, init) => {
+      const signal = init?.signal;
+      assert(signal, 'confirmation fetch receives its abort signal');
+      if (hang === 'fetch') return stall<Response>(signal);
+      const response = new Response('{}');
+      response.json = () => stall(signal);
+      return response;
+    },
+  });
+  try {
+    const pendingIds = await db.pending.toCollection().primaryKeys();
+    assert(pendingIds.length > 0, 'deadline case starts with pending work');
+    const retry = engine.retry();
+    const lifecycle = queue(async () => observed?.aborted === true);
+    const signal = await Promise.race([
+      entered,
+      retry.then(() => {
+        throw new Error(`confirmation returned before entering hung ${hang}`);
+      }),
+    ]);
+    await advanceClock(deadlineMs - 1);
+    assert(!signal.aborted, `${hang} is still hung before the deadline`);
+    await advanceClock(1);
+    assert(
+      await lifecycle,
+      `deadline aborted hung ${hang} before lifecycle work`,
+    );
+    await retry;
+    assert(
+      JSON.stringify(await db.pending.toCollection().primaryKeys()) ===
+        JSON.stringify(pendingIds),
+      `hung ${hang} retains the same pending IDs`,
+    );
+  } finally {
+    engine.close();
+  }
+}
+export async function run(
+  scenario: string,
+  advanceConfirmationClock?: (ms: number) => Promise<void>,
+) {
   const name = 'task3-' + crypto.randomUUID(),
     db = new ScratchtreeDatabase({ name }),
     repo = new DexieRepository(db, files);
@@ -1179,15 +1242,13 @@ export async function run(scenario: string) {
       );
     } else if (
       scenario === 'engine-confirmation' ||
-      scenario === 'engine-bounds'
+      scenario === 'engine-bounds' ||
+      scenario === 'engine-fetch-deadline' ||
+      scenario === 'engine-body-deadline'
     ) {
       if (scenario === 'engine-bounds')
         for (let i = 0; i < 18; i++)
           await repo.setItemColor(id, i % 2 ? 'red' : 'blue');
-      const pointer = await db.libraries.get(repo.libraryId);
-      const notes = await db.notes.toArray(),
-        orders = await db.orders.toArray(),
-        purges = await db.purges.toArray();
       let offline = false,
         invalidExpiration = false,
         fetches = 0;
@@ -1206,6 +1267,26 @@ export async function run(scenario: string) {
           },
         },
       });
+      if (
+        scenario === 'engine-fetch-deadline' ||
+        scenario === 'engine-body-deadline'
+      ) {
+        assert(
+          advanceConfirmationClock,
+          'deadline case requires a paused clock',
+        );
+        await checkConfirmationDeadline(
+          db,
+          repo,
+          scenario === 'engine-fetch-deadline' ? 'fetch' : 'body',
+          advanceConfirmationClock,
+        );
+        return 'ok';
+      }
+      const pointer = await db.libraries.get(repo.libraryId);
+      const notes = await db.notes.toArray(),
+        orders = await db.orders.toArray(),
+        purges = await db.purges.toArray();
       const fetcher: typeof fetch = async (input) => {
         fetches++;
         if (offline) throw new Error('offline');
@@ -1243,66 +1324,31 @@ export async function run(scenario: string) {
         serialize: queue,
         onInvalidation: () => {},
         fetch: fetcher,
-        turnTimeoutMs: scenario === 'engine-bounds' ? 100 : undefined,
       });
       if (scenario === 'engine-bounds') {
-        const before = await db.pending.count();
+        const appliedCount = async () =>
+          (await db.pending.toArray()).filter((row) => row.localApplied).length;
+        const before = await appliedCount();
+        assert(
+          before > 8,
+          'batch case starts with more than eight applied intents',
+        );
         const retry = engine.retry();
         const lifecycle = queue(async () => {
+          const after = await appliedCount();
           assert(
-            (await db.pending.count()) < before,
+            after < before,
             'bounded turn makes real confirmation progress',
           );
           assert(
-            (await db.pending.count()) >= before - 8,
+            after >= before - 8,
             'lifecycle receives queue after bounded intent batch',
           );
         });
         await lifecycle;
         await retry;
         engine.close();
-        const hung = new SyncEngine({
-          db,
-          repository: repo,
-          files,
-          serialize: queue,
-          onInvalidation: () => {},
-          turnTimeoutMs: 50,
-          fetch: async () => new Promise<Response>(() => {}),
-        });
         const retained = await db.pending.count();
-        const blocked = hung.retry();
-        const started = performance.now();
-        await queue(async () => {});
-        await blocked;
-        assert(
-          performance.now() - started < 1000,
-          'hung HTTP/body does not starve lifecycle queue',
-        );
-        assert(
-          (await db.pending.count()) === retained,
-          'timed-out turn never prunes exact pending',
-        );
-        hung.close();
-        const bodyHung = new SyncEngine({
-          db,
-          repository: repo,
-          files,
-          serialize: queue,
-          onInvalidation: () => {},
-          turnTimeoutMs: 100,
-          fetch: async () => {
-            const response = new Response('{}');
-            response.json = () => new Promise(() => {});
-            return response;
-          },
-        });
-        await bodyHung.retry();
-        assert(
-          (await db.pending.count()) === retained,
-          'hung JSON body retains exact pending',
-        );
-        bodyHung.close();
         let attempts = 0;
         const unknown = new SyncEngine({
           db,
@@ -1335,7 +1381,6 @@ export async function run(scenario: string) {
           files,
           serialize: queue,
           onInvalidation: () => {},
-          turnTimeoutMs: 1000,
           fetch: async (_input, init) => {
             observed = init?.signal ?? undefined;
             entered();

@@ -42,6 +42,8 @@ for (const scenario of [
   'overflow-input',
   'device-tables',
   'engine-bounds',
+  'engine-fetch-deadline',
+  'engine-body-deadline',
   'fix1-latest',
   'fix1-baseline',
   'fix1-neutral',
@@ -49,6 +51,17 @@ for (const scenario of [
   'fix2-mixed-unrelated',
 ])
   test(`confirmation real IndexedDB: ${scenario}`, async ({ page }) => {
+    const checksDeadline =
+      scenario === 'engine-fetch-deadline' ||
+      scenario === 'engine-body-deadline';
+    if (checksDeadline) {
+      const start = Date.UTC(2026, 0, 1);
+      await page.clock.install({ time: start });
+      await page.clock.pauseAt(start + 60_000);
+      await page.exposeFunction('advanceConfirmationClock', (ms: number) =>
+        page.clock.runFor(ms),
+      );
+    }
     await page.goto('/?fixture');
     await expect(async () => {
       await page.evaluate(async () => {
@@ -57,7 +70,7 @@ for (const scenario of [
       });
     }).toPass();
     const result = await page.evaluate(
-      async ({ fixture, scenario }) => {
+      async ({ fixture, scenario, checksDeadline }) => {
         const code = fixture.replaceAll(
           '../../src/',
           `${location.origin}/src/`,
@@ -66,12 +79,18 @@ for (const scenario of [
         const url = URL.createObjectURL(blob);
         try {
           const m = await import(/* @vite-ignore */ url);
-          return await m.run(scenario);
+          const { advanceConfirmationClock } = window as typeof window & {
+            advanceConfirmationClock?: (ms: number) => Promise<void>;
+          };
+          return await m.run(
+            scenario,
+            checksDeadline ? advanceConfirmationClock : undefined,
+          );
         } finally {
           URL.revokeObjectURL(url);
         }
       },
-      { fixture, scenario },
+      { fixture, scenario, checksDeadline },
     );
     expect(result).toBe('ok');
   });
