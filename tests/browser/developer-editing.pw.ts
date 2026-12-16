@@ -286,11 +286,9 @@ for (const large of [false, true])
     await page.setViewportSize(
       large ? { width: 800, height: 600 } : { width: 1440, height: 900 },
     );
-    await seed(page, [
-      '[short](https://example.com/' + 'long-source/'.repeat(90) + ')',
-      'neighbor',
-      'line\n\n'.repeat(90),
-    ]);
+    const longLink =
+      '[short](https://example.com/' + 'long-source/'.repeat(90) + ')';
+    await seed(page, [longLink, 'neighbor', 'line\n\n'.repeat(90)]);
     if (large)
       await page.addStyleTag({ content: ':root{font-size:24px!important}' });
     const first = page.getByRole('article', { name: 'Saved note' }).first(),
@@ -300,6 +298,24 @@ for (const large of [false, true])
     await page.keyboard.press('e');
     await expect(inline(page)).toBeFocused();
     expect(await body.boundingBox()).toEqual(before);
+    if (!large) {
+      await inline(page).press('ControlOrMeta+End');
+      await page.keyboard.insertText(' ');
+      await expect
+        .poll(async () => (await body.boundingBox())!.height)
+        .toBeGreaterThan(before!.height + 20);
+      await inline(page).press('Backspace');
+      await expect(inline(page)).toHaveText(longLink);
+      const slotOffsetFromCenter = () =>
+        first.evaluate((card) => {
+          const box = card.getBoundingClientRect();
+          const slot = card
+            .querySelector('.item-slot')!
+            .getBoundingClientRect();
+          return box.top + box.height / 2 - (slot.top + slot.height / 2);
+        });
+      await expect.poll(slotOffsetFromCenter).toBeGreaterThan(5);
+    }
     await inline(page).press('ControlOrMeta+End');
     await page.keyboard.insertText('\nnew line\n'.repeat(8));
     await expect

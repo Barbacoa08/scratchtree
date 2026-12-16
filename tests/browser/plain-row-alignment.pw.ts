@@ -1,20 +1,22 @@
 import { expect, test, type Locator } from '@playwright/test';
 
-async function geometry(card: Locator, inlineCode = false) {
-  return card.evaluate((node, inlineCode) => {
+async function geometry(
+  card: Locator,
+  selector = '.cm-content .cm-line, .note-rendered p',
+) {
+  return card.evaluate((node, selector) => {
     const cardBox = node.getBoundingClientRect();
-    const line = node.querySelector(
-      inlineCode
-        ? '.cm-content .cm-code, .note-rendered code'
-        : '.cm-content .cm-line, .note-rendered p',
-    )!;
+    const line = node.querySelector(selector)!;
     const text = document
       .createTreeWalker(line, NodeFilter.SHOW_TEXT)
-      .nextNode()!;
-    const range = document.createRange();
-    range.setStart(text, 0);
-    range.setEnd(text, 1);
-    const glyph = range.getBoundingClientRect();
+      .nextNode();
+    let glyph = line.getBoundingClientRect();
+    if (text) {
+      const range = document.createRange();
+      range.setStart(text, 0);
+      range.setEnd(text, 1);
+      glyph = range.getBoundingClientRect();
+    }
     const center = (rect: DOMRect) => (rect.top + rect.bottom) / 2;
     const slot = node.querySelector('.item-slot')!.getBoundingClientRect();
     const metadata = node.querySelector('.note-meta')!.getBoundingClientRect();
@@ -25,7 +27,7 @@ async function geometry(card: Locator, inlineCode = false) {
       metadata: center(metadata) - cardBox.top,
       height: cardBox.height,
     };
-  }, inlineCode);
+  }, selector);
 }
 
 for (const kind of ['note', 'tree'] as const) {
@@ -153,6 +155,7 @@ test('standalone one-line inline code centers in notes, trees, and the editor', 
   await page.goto('/?fixture');
   await page.getByRole('textbox', { name: 'New note Markdown' }).waitFor();
   const markdown = '\x60asdf fdsa\x60';
+  const inlineCode = '.cm-content .cm-code, .note-rendered code';
   await page.evaluate(async (markdown) => {
     const fixture = (window as any).__test;
     fixture.seed({
@@ -171,11 +174,11 @@ test('standalone one-line inline code centers in notes, trees, and the editor', 
   expect(mixed.metadata - mixed.line).toBeGreaterThan(1);
   for (const card of [cards.nth(0), cards.nth(1)]) {
     const offset = async () => {
-      const g = await geometry(card, true);
+      const g = await geometry(card, inlineCode);
       return Math.abs(g.line - g.metadata);
     };
     await expect.poll(offset).toBeLessThan(1);
-    const saved = await geometry(card, true);
+    const saved = await geometry(card, inlineCode);
     await card.locator('.note-body').click();
     await page.keyboard.press('e');
     const editor = card.getByRole('textbox', { name: 'Edit Markdown' });
@@ -183,12 +186,12 @@ test('standalone one-line inline code centers in notes, trees, and the editor', 
     await expect(editor.locator('.cm-code')).toBeVisible();
     await expect.poll(offset).toBeLessThan(1);
     expect(
-      Math.abs((await geometry(card, true)).line - saved.line),
+      Math.abs((await geometry(card, inlineCode)).line - saved.line),
     ).toBeLessThan(0.75);
-    expect((await geometry(card, true)).height).toEqual(saved.height);
+    expect((await geometry(card, inlineCode)).height).toEqual(saved.height);
     await page.keyboard.insertText(' '.repeat(350));
     await expect
-      .poll(async () => (await geometry(card, true)).height)
+      .poll(async () => (await geometry(card, inlineCode)).height)
       .toBeGreaterThan(saved.height + 20);
     await editor.fill(markdown);
     await expect.poll(offset).toBeLessThan(1);
@@ -321,3 +324,111 @@ test('six numbered whitespace rows collapse to one fully visible code row', asyn
   ).toBeVisible();
   await expect(collapsed.locator('.code-line')).toHaveCount(6);
 });
+
+for (const [label, markdown, selector] of [
+  ['Markdown rule', '---', 'hr'],
+  ['standalone link', '[Reference](https://example.invalid/reference)', 'a'],
+] as const) {
+  test(
+    label + ' centers in notes and trees through editing',
+    async ({ page }) => {
+      await page.setViewportSize({ width: 1100, height: 840 });
+      await page.goto('/?fixture');
+      await page.getByRole('textbox', { name: 'New note Markdown' }).waitFor();
+      await page.evaluate(async (markdown) => {
+        const fixture = (window as any).__test;
+        fixture.seed({
+          items: [
+            { id: crypto.randomUUID(), markdown },
+            { id: crypto.randomUUID(), kind: 'tree', markdown },
+            {
+              id: crypto.randomUUID(),
+              markdown: markdown + '\n\nAnother paragraph',
+            },
+            ...(markdown.startsWith('[')
+              ? [
+                  { id: crypto.randomUUID(), markdown: 'Read ' + markdown },
+                  {
+                    id: crypto.randomUUID(),
+                    markdown: markdown.replace(
+                      'Reference',
+                      'Long label '.repeat(20).trimEnd(),
+                    ),
+                  },
+                ]
+              : []),
+          ],
+          drafts: [],
+          undoDeleteIds: [],
+        });
+        await fixture.controller.start();
+      }, markdown);
+
+      const cards = page.locator('.note-card');
+      const savedPosition = (card: Locator) =>
+        geometry(card, '.note-rendered ' + selector);
+      const mixed = cards.nth(2);
+      await expect(mixed.locator('.note-rendered ' + selector)).toBeVisible();
+      const before = await savedPosition(mixed);
+      expect(before.line).toBeLessThan(before.height / 2 - 2);
+      for (const card of [cards.nth(0), cards.nth(1)]) {
+        await expect(card.locator('.note-rendered ' + selector)).toBeVisible();
+        const centered = async () => {
+          const g = await savedPosition(card);
+          return Math.max(
+            Math.abs(g.line - g.height / 2),
+            Math.abs(g.line - g.metadata),
+            Math.abs(g.line - g.slot),
+          );
+        };
+        await expect.poll(centered).toBeLessThan(1);
+        const saved = await savedPosition(card);
+        if (selector === 'a')
+          await expect(
+            card.getByRole('link', { name: 'Reference' }),
+          ).toHaveAttribute('href', 'https://example.invalid/reference');
+        await card.locator('.note-body').click({ position: { x: 150, y: 7 } });
+        await page.keyboard.press('e');
+        const editor = card.getByRole('textbox', { name: 'Edit Markdown' });
+        await expect(editor).toBeFocused();
+        await expect(editor).toHaveText(markdown);
+        await expect
+          .poll(async () => Math.abs((await geometry(card)).line - saved.line))
+          .toBeLessThan(1);
+        expect((await geometry(card)).height).toBe(saved.height);
+        if (selector === 'a') {
+          const longLink = markdown.replace(
+            '/reference',
+            '/' + 'a'.repeat(240),
+          );
+          await editor.fill(longLink);
+          await expect
+            .poll(async () => (await geometry(card)).height)
+            .toBeGreaterThan(saved.height + 20);
+          await expect
+            .poll(async () => (await geometry(card)).line)
+            .toBeLessThan(saved.line - 1);
+          await editor.fill(markdown);
+          await expect
+            .poll(async () =>
+              Math.abs((await geometry(card)).line - saved.line),
+            )
+            .toBeLessThan(1);
+        }
+        await editor.press('Escape');
+        await expect(editor).toHaveCount(0);
+        await expect.poll(centered).toBeLessThan(1);
+        expect(await savedPosition(card)).toEqual(saved);
+      }
+      expect(await savedPosition(mixed)).toEqual(before);
+      if (selector === 'a') {
+        const sameLine = await geometry(cards.nth(3));
+        expect(sameLine.metadata - sameLine.line).toBeGreaterThan(1);
+        const wrapped = await savedPosition(cards.nth(4));
+        expect(wrapped.height).toBeGreaterThan(sameLine.height + 20);
+        expect(wrapped.line).toBeLessThan(wrapped.height / 2 - 2);
+        expect(Math.abs(wrapped.slot - wrapped.line)).toBeLessThan(1);
+      }
+    },
+  );
+}

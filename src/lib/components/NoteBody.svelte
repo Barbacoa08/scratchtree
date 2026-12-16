@@ -4,7 +4,7 @@
   import MarkdownEditor from './MarkdownEditor.svelte';
   import MarkdownView from './MarkdownView.svelte';
   import {
-    isTextOrCodeParagraph,
+    singleRowCardSource,
     prepareMarkdownContext,
   } from '../domain/markdown';
   import {
@@ -67,10 +67,11 @@
   let overflow = $state(false);
   let singleRow = $state(false);
   let singleEditRowHeight = $state<number>();
-  let canCenter = $derived(
-    alignSingleRow && isTextOrCodeParagraph(editing ? source : markdown),
+  let alignedSource = $derived(
+    alignSingleRow
+      ? singleRowCardSource(editing ? source : markdown)
+      : undefined,
   );
-  let centerSingleRow = $derived(canCenter && singleRow);
   let showOriginal = $state(false);
   let titleProbe = $state<HTMLDivElement>();
   let firstLineWrapped = $state(false);
@@ -108,6 +109,18 @@
   let firstLineOffset = $state(0);
   let changed = $state(false);
   let entrySource = $state('');
+  let entryRenderedRows = $state(0);
+  // A short saved label may hide a wrapping URL. Keep the saved footprint
+  // until the edit session changes the source.
+  let centerSingleRow = $derived(
+    alignedSource !== undefined &&
+      (singleRow ||
+        (editing &&
+          !changed &&
+          source === entrySource &&
+          (alignedSource === 'rule' ||
+            (alignedSource === 'link' && entryRenderedRows === 1)))),
+  );
   let wasEditing = false;
   let savedOverflow = false;
   let savedBaseline = $state(0);
@@ -177,7 +190,7 @@
       firstLineHeight = first.height;
       firstLineOffset = first.offset;
       const rows = content ? countRenderedRows(content) : 0;
-      singleRow = rows === 1;
+      singleRow = rows === 1 || alignedSource === 'rule';
       overflow = rows > 5;
       if (!overflow && expanded) onexpand(false);
       // Match the text slice even before its collapse transform has settled.
@@ -198,7 +211,7 @@
       );
     } else if (editing) {
       let editRowHeight: number | undefined;
-      if (canCenter && editLine instanceof HTMLElement) {
+      if (alignedSource && editLine instanceof HTMLElement) {
         const lineBounds = editLine.getBoundingClientRect();
         // Include wrapped whitespace even if the editor currently clips it.
         if (countRenderedRows(editLine, 2, lineBounds) === 1)
@@ -259,7 +272,9 @@
       // It never uses the taller raw editor source as the entry footprint.
       const minimum = parseFloat(getComputedStyle(body).minHeight);
       const rendered = node!.querySelector<HTMLElement>('.markdown-view');
-      savedOverflow = !!rendered && countRenderedRows(rendered) > 5;
+      const rows = rendered ? countRenderedRows(rendered) : 0;
+      entryRenderedRows = rows;
+      savedOverflow = rows > 5;
       firstLineHeight = firstPreviewLine(node!).height;
       savedBaseline =
         savedOverflow && !expanded

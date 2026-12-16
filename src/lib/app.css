@@ -865,6 +865,12 @@ kbd {
     inset-block: 0;
     margin-block: auto;
   }
+  .note-body.center-single-row:has(
+      > .note-rendered > .markdown-view > hr:only-child
+    ) {
+    display: grid;
+    align-content: center;
+  }
   .note-body.center-single-row.body-editing {
     height: var(--editor-single-row-height, var(--editor-body-height));
   }
