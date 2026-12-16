@@ -284,8 +284,8 @@ it('capture retries a lost acknowledgment with the same identity instead of dupl
   c.editSource('single intent');
   expect(await c.save()).toBe(false);
   const id = r.snapshot.items[0].id;
-  expect(c.state.source).toBe('single intent');
-  expect(await c.save()).toBe(true);
+  expect(c.state.pendingCaptures[0].markdown).toBe('single intent');
+  expect(await c.retryCaptures()).toBe(true);
   expect(r.snapshot.items).toHaveLength(1);
   expect(r.snapshot.items[0].id).toBe(id);
   expect(c.state.source).toBe('');
@@ -415,8 +415,8 @@ for (const later of ['single intent!', 'single intent', ''])
       c.editSource('temporary changed source');
       c.editSource(later);
       const revision = c.state.revision;
+      expect(await c.retryCaptures()).toBe(true);
       await c.flush();
-      expect(await c.save()).toBe(true);
       expect(r.snapshot.items).toEqual([original]);
       expect(c.state.buffers.compose).toEqual({ source: later, revision });
       expect(c.state.source).toBe(later);
@@ -428,7 +428,7 @@ for (const later of ['single intent!', 'single intent', ''])
       c.dispose();
     }
   });
-it('retains an unresolved Home capture while another composer captures, then reconciles Home without duplicating or clearing newer source', async () => {
+it('reconciles a lost Root acknowledgment before another composer captures without clearing newer source', async () => {
   class LostAck extends MemoryRepository {
     lost = true;
     override async captureItem(
@@ -456,7 +456,7 @@ it('retains an unresolved Home capture while another composer captures, then rec
     c.editSource('Other capture');
     expect(await c.save()).toBe(true);
     await c.openTree(null);
-    expect(await c.save()).toBe(true);
+    expect(c.state.pendingCaptures).toHaveLength(0);
     expect(r.snapshot.items.filter((x) => x.kind === 'note')).toHaveLength(2);
     expect(r.snapshot.items.find((x) => x.id === original.id)).toEqual(
       original,
@@ -482,6 +482,7 @@ it('recovers from definitively rejected oversized capture after editing to valid
     c.editSource('x'.repeat(1024 * 1024 + 1));
     expect(await c.save()).toBe(false);
     expect(r.snapshot.items).toHaveLength(0);
+    expect(c.returnFailedCapture()).toBe(true);
     c.editSource('valid replacement');
     expect(await c.save()).toBe(true);
     expect(r.snapshot.items).toHaveLength(1);
@@ -518,6 +519,7 @@ it('recovers from definitively rejected complete-envelope capacity after reducin
     c.editSource('y'.repeat(4096));
     expect(await c.save()).toBe(false);
     expect(r.snapshot).toEqual(before);
+    expect(c.returnFailedCapture()).toBe(true);
     c.editSource('valid reduced source');
     expect(await c.save()).toBe(true);
     expect(r.snapshot.items).toHaveLength(10);
@@ -561,7 +563,7 @@ it('retains an uncertain capture when post-failure reconciliation cannot read, t
     const original = structuredClone(r.snapshot.items[0]);
     c.editSource('newer source');
     r.unreadable = false;
-    expect(await c.save()).toBe(true);
+    expect(await c.retryCaptures()).toBe(true);
     expect(r.snapshot.items).toEqual([original]);
     expect(c.state.source).toBe('newer source');
   } finally {

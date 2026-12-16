@@ -562,6 +562,7 @@ export class DexieRepository implements Repository {
       const owner = composeOwner(input.key),
         id = owner ? owner.ownerId : input.key;
       if (
+        !input.captureId &&
         input.epoch === current.epoch &&
         (id === null || current.snapshot.items.some((item) => item.id === id))
       ) {
@@ -669,7 +670,7 @@ export class DexieRepository implements Repository {
       for (const marker of markers) await this.db.device.put(marker);
       await this.local(current);
       for (const input of rawInputs)
-        await this.db.device.delete(rawBufferKey(input.epoch, input.key));
+        await this.db.device.delete(rawBufferKey(input));
       return current;
     });
     this.boundEpoch = state.epoch;
@@ -1015,11 +1016,13 @@ export class DexieRepository implements Repository {
   }
   private async retainRejectedDraft(
     state: State,
-    input: { key: string; markdown: string; revision: number },
+    input: RemoteBuffer,
     recordedAt: number,
     markers?: DeviceRow[],
   ) {
-    const key = `draft-recovery:${canonicalJson([state.epoch, input.key])}`;
+    const identity = [state.epoch, input.key];
+    if (input.captureId) identity.push(input.captureId);
+    const key = `draft-recovery:${canonicalJson(identity)}`;
     const marker = (await this.db.device.get(key))?.value as
       { id?: unknown; revision?: unknown } | undefined;
     const existing =

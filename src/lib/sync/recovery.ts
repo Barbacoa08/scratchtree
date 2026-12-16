@@ -1,3 +1,4 @@
+import { uuid } from '../domain/validation';
 import { groupRowId, groupWritesOverlap } from './group-metadata';
 import { snapshotOf } from './detached';
 import { readArchive, type ArchivedIntent } from './detached';
@@ -456,6 +457,7 @@ export async function* recoveryChunks(
 }
 
 export interface RawBuffer {
+  captureId?: string;
   epoch: string;
   key: string;
   markdown: string;
@@ -463,15 +465,19 @@ export interface RawBuffer {
   recordedAt: number;
 }
 export const RAW_BUFFER_PREFIX = 'raw-buffer:';
-export const rawBufferKey = (epoch: string, key: string) =>
-  RAW_BUFFER_PREFIX + canonicalJson([epoch, key]);
+export const rawBufferKey = ({ epoch, key, captureId }: RawBuffer) =>
+  RAW_BUFFER_PREFIX +
+  canonicalJson(captureId ? [epoch, key, captureId] : [epoch, key]);
 function validateRawBuffer(value: unknown): asserts value is RawBuffer {
   if (!value || typeof value !== 'object' || Array.isArray(value))
     throw new Error('Invalid raw recovery input.');
   const row = value as RawBuffer;
   if (
+    ('captureId' in row && !uuid(row.captureId)) ||
     Object.keys(row).sort().join(',') !==
-      'epoch,key,markdown,recordedAt,revision' ||
+      (row.captureId
+        ? 'captureId,epoch,key,markdown,recordedAt,revision'
+        : 'epoch,key,markdown,recordedAt,revision') ||
     !Number.isSafeInteger(row.revision) ||
     row.revision < 0
   )
@@ -504,7 +510,7 @@ export async function readRawBuffers(
     .toArray();
   return rows.map((row) => {
     validateRawBuffer(row.value);
-    if (row.key !== rawBufferKey(row.value.epoch, row.value.key))
+    if (row.key !== rawBufferKey(row.value))
       throw new Error('Invalid raw recovery identity.');
     return row.value;
   });
@@ -518,19 +524,18 @@ export async function retainRawBuffers(
   if (!inputs.length) return;
   await db.transaction('rw', db.device, async () => {
     const current = await readRawBuffers(db),
-      next = new Map(
-        current.map((row) => [rawBufferKey(row.epoch, row.key), row]),
-      );
+      next = new Map(current.map((row) => [rawBufferKey(row), row]));
     for (const input of inputs) {
       const candidate: RawBuffer = {
         epoch: input.originEpoch ?? originEpoch,
+        ...(input.captureId && { captureId: input.captureId }),
         key: input.key,
         markdown: input.markdown,
         revision: input.revision,
         recordedAt: Date.now(),
       };
       validateRawBuffer(candidate);
-      const key = rawBufferKey(candidate.epoch, candidate.key),
+      const key = rawBufferKey(candidate),
         old = next.get(key);
       if (!old || old.revision < candidate.revision) next.set(key, candidate);
     }
@@ -544,7 +549,7 @@ export async function retainRawBuffers(
       );
     for (const row of next.values())
       await db.device.put({
-        key: rawBufferKey(row.epoch, row.key),
+        key: rawBufferKey(row),
         value: row,
       });
   });

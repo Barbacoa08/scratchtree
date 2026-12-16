@@ -199,8 +199,11 @@ describe('keyboard reorder debounce', () => {
     await reading.promise;
     const staged = tap(-1);
     release.resolve();
-    expect(await navigation).toBe(true);
+    expect(await navigation).toBe(false);
     expect(staged).toBeNull();
+    expect(controller.returnFailedCapture()).toBe(true);
+    expect(await controller.openLocation(destination)).toBe(true);
+    expect(repo.snapshot.drafts[0].markdown).toBe('uncertain capture');
     expect(controller.state.location).toEqual(destination);
     expect(controller.state.keyboardOrder).toBeNull();
     await vi.advanceTimersByTimeAsync(1_000);

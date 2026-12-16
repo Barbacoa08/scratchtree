@@ -1,3 +1,4 @@
+import { retainRawBuffers, readRawBuffers } from '../../src/lib/sync/recovery';
 import { WorkspaceController } from '../../src/lib/workspace/controller';
 import { digest } from '../../src/lib/sync/intents';
 import { ScratchtreeDatabase } from '../../src/lib/sync/database';
@@ -91,6 +92,77 @@ export async function run(scenario: string) {
         (await db.pending.count()) === 1 && (await db.witnesses.count()) === 1,
         'durable pending and witness',
       );
+    } else if (scenario === 'queued-capture-recovery') {
+      const controller = new WorkspaceController(repo);
+      await controller.start();
+      const epoch = await repo.getEpoch();
+      const other = new DexieRepository(
+        new ScratchtreeDatabase({ name }),
+        files,
+      );
+      await other.loadWorkspace();
+      read = encodeCloudBackup({
+        library: { items: [], purgedIds: [] },
+        device: { drafts: [], undoDeleteIds: [], recovery: [] },
+      });
+      const preview = await other.previewRestore();
+      assert(preview, 'new library preview');
+      await other.confirmRestore(preview.token, true);
+      other.close();
+      controller.editSource('first');
+      const first = controller.save();
+      controller.editSource('second');
+      const second = controller.save();
+      controller.editSource('latest');
+      assert(!(await first) && !(await second), 'old requests refused');
+      assert(await controller.refreshFromRepository(), 'new library adopted');
+      assert(
+        !controller.state.pendingCaptures.length && !controller.state.source,
+        'old input leaves the new composer',
+      );
+      assert(
+        !(await controller.retryCaptures()),
+        'cannot replay into replacement',
+      );
+      controller.dispose();
+      const drafts = async () =>
+        (await db.recovery.toArray())
+          .filter((x) => x.kind === 'draft')
+          .map((x) => x.markdown);
+      const retained = await drafts();
+      for (const value of ['first', 'second', 'latest'])
+        assert(retained.includes(value), 'missing retired input ' + value);
+      await retainRawBuffers(
+        db,
+        [
+          {
+            key: 'compose',
+            markdown: 'queued A',
+            revision: 6,
+            captureId: id(1),
+          },
+          {
+            key: 'compose',
+            markdown: 'queued B',
+            revision: 8,
+            captureId: id(2),
+          },
+          { key: 'compose', markdown: 'next draft', revision: 10 },
+        ],
+        epoch,
+      );
+      assert(
+        (await readRawBuffers(db)).length === 3,
+        'raw recovery preserves the whole queue',
+      );
+      const reopened = await repo.loadWorkspace();
+      assert(
+        !reopened.items.length && !reopened.drafts.length,
+        'retired captures never become active',
+      );
+      const recovered = await drafts();
+      for (const value of ['queued A', 'queued B', 'next draft'])
+        assert(recovered.includes(value), 'missing raw input ' + value);
     } else if (scenario === 'workspace-history') {
       for (const position of [1, 2, 3, 4]) await capture(position);
       await repo.promoteItem(id(4));

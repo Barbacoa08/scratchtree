@@ -87,6 +87,7 @@ export interface MoveItems {
 }
 /** Captured dirty input; origin fences repeats after a remote epoch was adopted. */
 export interface RemoteBuffer {
+  captureId?: string;
   key: string;
   markdown: string;
   revision: number;

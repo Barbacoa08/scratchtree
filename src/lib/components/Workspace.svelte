@@ -510,6 +510,7 @@
   let retryLoad = $state<HTMLButtonElement>();
   const editorAttention = $derived(
     !!(
+      viewState.captureFailure ||
       viewState.error ||
       viewState.keyboardReorderError ||
       viewState.completionRetry ||
@@ -672,10 +673,14 @@
       syncRecoveryOpen = open;
     });
   }
-  let composerEpochs = $state<Record<string, number>>({});
   let workspaceEpoch = $state(0);
   let captureKey = $derived(composeKey(viewState.location));
-  const pendingCaptureHint = 'Submit again when this save finishes';
+  const failedCapture = $derived(
+    viewState.captureFailure ? viewState.pendingCaptures[0] : undefined,
+  );
+  const savingCapture = $derived(
+    !failedCapture && viewState.pendingCaptures.length > 0,
+  );
   const sameLocation = (a: Location, b: Location) =>
     a.scope === b.scope && a.itemId === b.itemId;
   let metadataView = $derived(
@@ -780,22 +785,27 @@
       : visibleNotes,
   );
   let streamEntries = $derived.by(() => {
-    const capture = viewState.pendingCapture;
-    // A newly saved note takes the last sibling slot. Keep this projection
-    // separate from the saved entries used for selection, search, and actions.
-    return capture &&
-      !viewState.query.trim() &&
-      sameLocation(capture.location, viewState.location) &&
-      !shownEntries.some((item) => item.id === capture.id)
-      ? [
-          ...shownEntries,
-          {
-            id: capture.id,
-            markdown: capture.markdown,
-            pending: true,
-          } satisfies PendingNote,
-        ]
-      : shownEntries;
+    if (viewState.query.trim() || !viewState.pendingCaptures.length)
+      return shownEntries;
+    // Pending cards follow the saved siblings and never participate in selection.
+    const savedIds = new Set(shownEntries.map((item) => item.id));
+    const pending: PendingNote[] = viewState.pendingCaptures
+      .filter(
+        (c) =>
+          sameLocation(c.location, viewState.location) && !savedIds.has(c.id),
+      )
+      .map((c) => ({
+        id: c.id,
+        markdown: c.markdown,
+        pending: true,
+        status:
+          c.id === failedCapture?.id
+            ? 'failed'
+            : c.id === viewState.pendingCaptures[0].id
+              ? 'saving'
+              : 'waiting',
+      }));
+    return [...shownEntries, ...pending];
   });
   $effect(() => {
     void metadataView;
@@ -1122,7 +1132,6 @@
         editorStates = new Map();
         editHeights = {};
         expandedNotes = {};
-        composerEpochs = {};
         selectedEditingContext = null;
         paletteRetry = null;
         undoRetry = null;
@@ -1217,12 +1226,6 @@
         );
         expandedNotes = Object.fromEntries(
           Object.entries(expandedNotes).filter(([id]) => !removed.has(id)),
-        );
-        composerEpochs = Object.fromEntries(
-          Object.entries(composerEpochs).filter(
-            ([key]) =>
-              !removed.has(key.startsWith('compose:') ? key.slice(8) : key),
-          ),
         );
         if (selectedEditingContext && removed.has(selectedEditingContext.id))
           selectedEditingContext = null;
@@ -1436,17 +1439,14 @@
   }
   async function submit(key: string) {
     const compose = composeOwner(key);
-    if (blocked || (compose && controller.state.pendingCapture)) return;
+    if (blocked) return;
+    if (compose) composer?.focus();
     const request = interaction;
     const epoch = workspaceEpoch;
     const focus = observeSubmissionFocus();
     try {
-      const retryingCapture = compose && viewState.outcome === 'capture-failed';
-      const attempt = controller.save(key);
-      const saved = retryingCapture
-        ? followRetry(attempt, 'Note saved.')
-        : attempt;
-      const capture = compose ? controller.state.pendingCapture : null;
+      const { capture, saved } = controller.submit(key);
+      if (capture) composer?.startDraft();
       let preview:
         | {
             viewport: HTMLElement;
@@ -1477,14 +1477,6 @@
       }
       if (!(await saved) || disposed || epoch !== workspaceEpoch) return;
       if (capture) {
-        if (
-          controller.didClearCaptureDraft(capture.id) &&
-          controller.state.buffers[key]?.revision === capture.draft.revision + 1
-        )
-          composerEpochs = {
-            ...composerEpochs,
-            [key]: (composerEpochs[key] ?? 0) + 1,
-          };
         if (
           request === interaction &&
           sameLocation(controller.state.location, capture.location) &&
@@ -2741,12 +2733,12 @@
   <p
     class:sr-only={!settling &&
       (compact ||
-        (!viewState.pendingCapture &&
+        (!savingCapture &&
           !orderUnsaved &&
           ['Ready', 'Saved', 'Draft saved'].includes(viewState.status)))}
     role="status"
     aria-live={!settling &&
-    !viewState.pendingCapture &&
+    !savingCapture &&
     !orderUnsaved &&
     (viewState.status === viewState.moveConfirmation?.message ||
       viewState.status === viewState.groupFeedback?.message)
@@ -2761,15 +2753,19 @@
       {/if}
     {:else if compact && editorAttention}
       <!-- The delayed alert owns actionable errors. -->
-    {:else if viewState.pendingCapture}
-      Saving note… <span class="sr-only">{pendingCaptureHint}.</span>
+    {:else if failedCapture}
+      Saving paused
+    {:else if savingCapture}
+      {viewState.pendingCaptures.length === 1
+        ? 'Saving note…'
+        : 'Saving ' + viewState.pendingCaptures.length + ' notes…'}
     {:else if orderUnsaved}
       Order unsaved
     {:else}
       {viewState.status}
     {/if}
   </p>
-  {#if !compact && viewState.moveConfirmation && (viewState.status !== viewState.moveConfirmation.message || viewState.pendingCapture || orderUnsaved)}
+  {#if !compact && viewState.moveConfirmation && (viewState.status !== viewState.moveConfirmation.message || savingCapture || orderUnsaved)}
     <p>Last move: {viewState.moveConfirmation.message}</p>
   {/if}
 {/snippet}
@@ -2810,8 +2806,28 @@
       />{/if}
     {#if !sync || compact}{@render activity(compact)}{/if}
     {#if !compact || compactSince !== null}
-      <p role="alert">{viewState.keyboardReorderError || viewState.error}</p>
-      {#if paletteRetry && viewState.mutationRetry && paletteRetry.epoch === workspaceEpoch && paletteRetry.identity === displayedRetry}
+      <p role="alert">
+        {viewState.captureFailure?.message ||
+          viewState.keyboardReorderError ||
+          viewState.error}
+      </p>
+      {#if failedCapture && viewState.captureFailure}
+        <button
+          disabled={blocked || !!viewState.operation}
+          onclick={() =>
+            void retryFromPanel(() =>
+              followRetry(controller.retryCaptures(), 'Note saved.'),
+            )}>Retry save</button
+        >
+        {#if viewState.captureFailure.absent && captureKey === failedCapture.draft.key && !viewState.buffers[captureKey]?.source}
+          <button
+            disabled={blocked || !!viewState.operation}
+            onclick={() => {
+              if (controller.returnFailedCapture()) composer?.focus();
+            }}>Return to composer</button
+          >
+        {/if}
+      {:else if paletteRetry && viewState.mutationRetry && paletteRetry.epoch === workspaceEpoch && paletteRetry.identity === displayedRetry}
         <p role="status">
           Retry color: {paletteRetry.color
             ? paletteRetry.color[0].toUpperCase() + paletteRetry.color.slice(1)
@@ -2842,7 +2858,7 @@
           disabled={blocked}
           onclick={() => void retryAction()}>Retry action</button
         >
-      {:else if viewState.error}
+      {:else if viewState.error && !failedCapture}
         {#if !compact || viewState.outcome !== 'capture-failed'}
           <button
             disabled={blocked}
@@ -3286,7 +3302,6 @@
             <button
               onclick={() => submit(captureKey)}
               disabled={blocked}
-              aria-disabled={viewState.pendingCapture !== null}
               aria-label="Save note"
               title={captureFenced ? 'Save note' : 'Save note (Enter)'}
               >➤</button
@@ -3295,11 +3310,7 @@
           <MarkdownEditor
             bind:this={composer}
             label="New note Markdown"
-            contextKey={captureKey +
-              ':workspace:' +
-              workspaceEpoch +
-              ':epoch:' +
-              (composerEpochs[captureKey] ?? 0)}
+            contextKey={captureKey}
             states={editorStates}
             source={viewState.buffers[captureKey]?.source ?? ''}
             readOnly={editorReadOnly}
@@ -3311,10 +3322,7 @@
             oncontext={(fenced) => (captureFenced = fenced)}
           />
           <p class="hint">
-            {#if viewState.pendingCapture}
-              {#if captureFenced}Enter adds a code line ·
-              {/if}{pendingCaptureHint}
-            {:else if captureFenced}
+            {#if captureFenced}
               Enter adds a code line · Move outside code to save
             {:else}
               <span
@@ -3637,7 +3645,6 @@
               workspaceEpoch++;
               navigation.reset(controller.state.location);
               historyRevision++;
-              composerEpochs = {};
               setSelected('');
               await tick();
               editorStates.clear();

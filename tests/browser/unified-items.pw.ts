@@ -296,11 +296,9 @@ test('capture previews the submitted source while an older write holds the queue
   await expect(pending).toBeVisible();
   await expect(pending.locator('strong')).toHaveText('source');
   await expect(stream(page).getByRole('article')).toHaveCount(1);
-  await expect(page.getByRole('status')).toHaveText(
-    'Saving note… Submit again when this save finishes.',
-  );
+  await expect(page.getByRole('status')).toHaveText('Saving note…');
   await expect(capture(page)).toBeFocused();
-  await expect(capture(page)).toHaveText('first **source**');
+  await expect(capture(page)).toHaveText('');
   await expect(stream(page).locator('[data-entry-id]')).toHaveCount(1);
   await expect(stream(page).locator(':scope > :last-child')).toHaveClass(
     /pending-capture/,
@@ -310,9 +308,9 @@ test('capture previews the submitted source while an older write holds the queue
   await capture(page).press('Enter');
   await capture(page).fill('newer draft');
   await expect(pending).toContainText('first source');
-  await expect(page.locator('.composer .hint')).toContainText(
-    'Submit again when this save finishes',
-  );
+  await expect(
+    page.getByRole('button', { name: 'Save note', exact: true }),
+  ).toBeEnabled();
   await page.evaluate(() => {
     const t = (window as any).__test;
     t.releaseCheckpoint();
@@ -532,7 +530,7 @@ for (const later of ['later source', 'original source'])
     const revision = await page.evaluate(
       () => (window as any).__test.controller.state.buffers.compose.revision,
     );
-    await capture(page).press('Enter');
+    await page.getByRole('button', { name: 'Retry save', exact: true }).click();
     await page.evaluate(() => (window as any).__test.controller.flush());
     await expect(capture(page)).toHaveText(later);
     const actual = await page.evaluate(() => {
@@ -574,6 +572,7 @@ test('known absent capture after precommit capacity rejection accepts corrected 
   expect(
     await page.evaluate(() => (window as any).__test.repo.snapshot.items),
   ).toHaveLength(0);
+  await page.getByRole('button', { name: 'Return to composer' }).click();
   await expect(capture(page)).toHaveText('rejected capture source');
   await capture(page).fill('corrected capture source');
   await capture(page).press('Enter');
@@ -583,4 +582,78 @@ test('known absent capture after precommit capacity rejection accepts corrected 
   );
   expect(items).toHaveLength(1);
   expect(items[0].markdown).toBe('corrected capture source');
+});
+
+test('consecutive submissions hand the next key a fresh composer before any acknowledgment', async ({
+  page,
+}) => {
+  await seed(page, []);
+  await page.evaluate(() => (window as any).__test.delay());
+  const field = capture(page);
+  await field.click();
+  await page.keyboard.type('Alpha');
+  await page.keyboard.press('Enter');
+  await page.keyboard.press('x');
+  expect(await field.textContent()).toBe('x');
+  await page.keyboard.press('ControlOrMeta+z');
+  await expect(field).toHaveText('');
+  await page.keyboard.press('ControlOrMeta+z');
+  await expect(field).toHaveText('');
+  await page.keyboard.type('Beta');
+  await page.keyboard.press('Enter');
+  await page.keyboard.press('Enter');
+  await page.keyboard.type('Gamma');
+  await page.getByRole('button', { name: 'Save note', exact: true }).click();
+  await expect(field).toBeFocused();
+  await page.keyboard.type('next');
+  const pending = stream(page).locator('.pending-capture');
+  await expect(pending).toHaveCount(3);
+  await expect(pending).toContainText(['Alpha', 'Beta', 'Gamma']);
+  await page.evaluate(() => (window as any).__test.release());
+  await expect(pending).toHaveCount(0);
+  await expect(field).toHaveText('next');
+  await expect(field).toBeFocused();
+  await page.evaluate(() => (window as any).__test.controller.flush());
+  const snapshot = await page.evaluate(
+    () => (window as any).__test.repo.snapshot,
+  );
+  expect(snapshot.items.map((n: { markdown: string }) => n.markdown)).toEqual([
+    'Alpha',
+    'Beta',
+    'Gamma',
+  ]);
+  expect(snapshot.drafts).toMatchObject([{ markdown: 'next' }]);
+});
+
+test('failed capture pauses its successors and retry never submits the next draft', async ({
+  page,
+}) => {
+  await seed(page, []);
+  await page.evaluate(() => {
+    const t = (window as any).__test;
+    t.delay();
+    t.repo.fail = 'save';
+  });
+  await capture(page).click();
+  for (const source of ['first', 'second']) {
+    await page.keyboard.type(source);
+    await page.keyboard.press('Enter');
+  }
+  await page.keyboard.type('third');
+  await page.evaluate(() => (window as any).__test.release());
+  await expect(page.locator('.failed-capture')).toContainText('first');
+  await expect(page.locator('.pending-capture').last()).toContainText(
+    'Waiting',
+  );
+  await expect(capture(page)).toHaveText('third');
+  await expect(
+    page.getByRole('button', { name: 'Return to composer' }),
+  ).toHaveCount(0);
+  await page.evaluate(() => ((window as any).__test.repo.fail = null));
+  await page.getByRole('button', { name: 'Retry save', exact: true }).click();
+  await expect(stream(page).locator('[data-entry-id]')).toContainText([
+    'first',
+    'second',
+  ]);
+  await expect(capture(page)).toHaveText('third');
 });

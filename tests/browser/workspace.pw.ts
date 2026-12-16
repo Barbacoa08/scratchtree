@@ -138,7 +138,8 @@ test('initial read failure offers retry, then save failure retains source and su
   });
   await page.getByRole('button', { name: /^Save note/ }).click();
   await expect(page.getByRole('alert')).toContainText('failure');
-  await expect(edit(page)).toHaveText('retry source');
+  await expect(page.locator('.failed-capture')).toContainText('retry source');
+  await expect(edit(page)).toHaveText('');
   await page.evaluate(() => {
     (window as any).__test.repo.fail = null;
   });

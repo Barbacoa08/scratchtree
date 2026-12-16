@@ -97,9 +97,9 @@ it('save retry and rapid repeated submission create exactly one note', async () 
   c.editSource('one');
   repo.fail = 'save';
   expect(await c.save()).toBe(false);
-  expect(c.state.source).toBe('one');
+  expect(c.state.pendingCaptures[0].markdown).toBe('one');
   repo.fail = null;
-  await Promise.all([c.save(), c.save()]);
+  await Promise.all([c.retryCaptures(), c.retryCaptures()]);
   expect(repo.snapshot.items.filter((x) => x.kind === 'note')).toHaveLength(1);
   c.dispose();
 });
@@ -122,7 +122,7 @@ it.each(['idle', 'command'])(
       expect(repo.snapshot.items).toHaveLength(0);
       expect(c.state.error).toBe(failure);
       repo.fail = null;
-      expect(await c.save()).toBe(true);
+      expect(await c.retryCaptures()).toBe(true);
       expect(c.state.error).toBe('');
       expect(repo.snapshot.items).toHaveLength(1);
     } finally {
@@ -170,7 +170,7 @@ it('a queued capture cannot write after its library binding changes', async () =
   await checkpoint;
   expect(await saving).toBe(false);
   expect(repo.snapshot.items).toEqual([]);
-  expect(c.state.source).toBe('keep this exact draft');
+  expect(c.state.pendingCaptures[0].markdown).toBe('keep this exact draft');
   c.dispose();
 });
 
@@ -220,7 +220,7 @@ it('a failed capture reconciles against its bound epoch without adopting another
   expect(await c.save()).toBe(false);
   expect(boundReads).toEqual(['original']);
   expect(afterFailureReads).toBe(0);
-  expect(c.state.source).toBe('uncertain exact source');
+  expect(c.state.pendingCaptures[0].markdown).toBe('uncertain exact source');
   c.dispose();
 });
 
@@ -318,7 +318,7 @@ it('note selection waits for the latest save and restores that source on return'
   }
 });
 
-it('capture clears only after success and stays in compose; whitespace is retained without a save', async () => {
+it('capture clears on submission and stays in compose; whitespace is retained without a save', async () => {
   const repo = new MemoryRepository();
   const c = new WorkspaceController(repo);
   await c.start();
@@ -593,6 +593,40 @@ it('saving a capture draft retains its source without submitting a note', async 
       { key: 'compose', markdown: 'unfinished Markdown **' },
     ]);
     expect(c.state.source).toBe('unfinished Markdown **');
+  } finally {
+    c.dispose();
+  }
+});
+
+it('keeps failed and waiting captures separate from the new draft and blocks flush until retry', async () => {
+  const repo = new MemoryRepository(),
+    c = new WorkspaceController(repo);
+  try {
+    await c.start();
+    repo.fail = 'save';
+    c.editSource('first');
+    const first = c.save();
+    expect(c.state.source).toBe('');
+    c.editSource('second');
+    const second = c.save();
+    c.editSource('draft');
+    expect(await first).toBe(false);
+    expect(await second).toBe(false);
+    expect(await c.flush()).toBe(false);
+    expect(repo.snapshot.items).toHaveLength(0);
+    expect(repo.snapshot.drafts[0].markdown).toBe('draft');
+    expect(c.state.pendingCaptures.map((x) => x.markdown)).toEqual([
+      'first',
+      'second',
+    ]);
+    repo.fail = null;
+    expect(await c.retryCaptures()).toBe(true);
+    expect(repo.snapshot.items.map((x) => x.markdown)).toEqual([
+      'first',
+      'second',
+    ]);
+    expect(c.state.source).toBe('draft');
+    expect(repo.snapshot.drafts[0].markdown).toBe('draft');
   } finally {
     c.dispose();
   }

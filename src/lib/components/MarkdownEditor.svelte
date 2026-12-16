@@ -283,6 +283,15 @@
     });
     view.contentDOM.setAttribute('aria-readonly', String(disabled));
   });
+  // Submission starts a different document, including a fresh Undo history.
+  export function startDraft() {
+    if (!view) return;
+    currentStates?.delete(currentKey);
+    view.setState(makeEditorState(''));
+    reportContext(view.state);
+    measure(view);
+    view.focus();
+  }
   export function focus(options?: { end?: boolean }) {
     if (view && options?.end)
       view.dispatch({

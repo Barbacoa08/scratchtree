@@ -60,7 +60,7 @@ for (const direction of ['delete', 'restore'])
     else await c.restoreItem(root);
     await c.openTree(root);
     c.editSource('newer draft');
-    expect(await c.save()).toBe(true);
+    expect(c.state.pendingCaptures).toHaveLength(0);
     expect(r.snapshot.items.filter((x) => x.id !== root)).toEqual([child]);
     expect(c.state.source).toBe('newer draft');
     c.dispose();

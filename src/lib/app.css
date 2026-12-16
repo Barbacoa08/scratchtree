@@ -589,6 +589,9 @@ kbd {
   border-style: dashed;
   border-color: var(--composer-border);
 }
+.note-card.failed-capture {
+  border-color: var(--error-border);
+}
 .composer {
   position: relative;
   flex: none;

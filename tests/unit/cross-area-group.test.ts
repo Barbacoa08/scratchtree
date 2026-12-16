@@ -407,7 +407,7 @@ it('Undo reconciles a known lost creation acknowledgment before rejecting stale 
   expect(requests).toEqual([capturedId, capturedId]);
   expect(c.state.snapshot.items.some((x) => x.id === capturedId)).toBe(true);
   expect(repo.snapshot.undoDeleteIds).toEqual([id(1)]);
-  expect(await c.save()).toBe(true);
+  expect(c.state.pendingCaptures).toHaveLength(0);
   expect(repo.snapshot.items.filter((x) => x.id === capturedId)).toHaveLength(
     1,
   );

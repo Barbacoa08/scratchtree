@@ -104,7 +104,10 @@ test('a failed local capture keeps the source and never announces success during
   ).not.toContainText('Needs retry');
   await page.clock.runFor(1);
   await expect(panel(page).getByRole('alert')).toContainText('failure');
-  await expect(composer(page)).toHaveText('Review the checklist');
+  await expect(page.locator('.failed-capture')).toContainText(
+    'Review the checklist',
+  );
+  await expect(composer(page)).toHaveText('');
   await page.evaluate(() => {
     const t = (window as any).__test;
     t.repo.fail = null;
@@ -282,22 +285,13 @@ test('marking an existing note done cannot acknowledge a failed capture', async 
   });
   await page.clock.runFor(500);
   await expect(panel(page).getByRole('alert')).toContainText('failure');
-  await page.evaluate(() => {
-    const t = (window as any).__test;
-    const update = t.repo.setItemDone.bind(t.repo);
-    t.repo.setItemDone = async (...args: unknown[]) => {
-      await new Promise<void>((resolve) => (t.finishUpdate = resolve));
-      return update(...args);
-    };
-    t.update = t.controller.setNoteDone(t.repo.snapshot.items[0].id, true);
-  });
-  await expect(panel(page)).not.toContainText('Saving');
-  await page.evaluate(async () => {
-    const t = (window as any).__test;
-    t.finishUpdate();
-    await t.update;
-  });
-  await expect(panel(page)).toContainText('close automatically');
+  expect(
+    await page.evaluate(() => {
+      const t = (window as any).__test;
+      return t.controller.setNoteDone(t.repo.snapshot.items[0].id, true);
+    }),
+  ).toBe(false);
+  await expect(panel(page).getByRole('alert')).toContainText('failure');
   await expect(panel(page)).not.toContainText(/complete|saved/i);
 });
 
