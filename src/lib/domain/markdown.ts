@@ -28,27 +28,31 @@ const parser = new MarkdownIt({
   breaks: true,
 });
 /** Source eligible for compact card alignment when it fits on one row. */
-export function isSingleRowCardSource(source: string): boolean {
-  if (!source.trim() || /[\r\n]/.test(source)) return false;
+export function singleRowCardSource(
+  source: string,
+): 'paragraph' | 'link' | 'rule' | undefined {
+  if (!source.trim() || /[\r\n]/.test(source)) return;
   const tokens = parser.parse(source, {});
-  if (tokens.length === 1) return tokens[0].type === 'hr';
-  if (tokens.length !== 3 || tokens[0].type !== 'paragraph_open') return false;
+  if (tokens.length === 1 && tokens[0].type === 'hr') return 'rule';
+  if (tokens.length !== 3 || tokens[0].type !== 'paragraph_open') return;
 
   const inline = tokens[1];
   const children = inline.children ?? [];
   const first = children[0];
-  if (children.length === 1)
-    return (
-      first.type === 'code_inline' ||
-      (first.type === 'text' && first.content === inline.content)
-    );
+  if (
+    children.length === 1 &&
+    (first.type === 'code_inline' ||
+      (first.type === 'text' && first.content === inline.content))
+  )
+    return 'paragraph';
 
-  return (
+  if (
     first?.type === 'link_open' &&
     children.findIndex((child) => child.type === 'link_close') ===
       children.length - 1 &&
     externalUrl(String(first.attrGet('href') ?? '')) !== null
-  );
+  )
+    return 'link';
 }
 
 const escape = parser.utils.escapeHtml;
