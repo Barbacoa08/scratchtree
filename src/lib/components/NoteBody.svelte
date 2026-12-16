@@ -4,7 +4,7 @@
   import MarkdownEditor from './MarkdownEditor.svelte';
   import MarkdownView from './MarkdownView.svelte';
   import {
-    isTextOrCodeParagraph,
+    isSingleRowCardSource,
     prepareMarkdownContext,
   } from '../domain/markdown';
   import {
@@ -68,7 +68,7 @@
   let singleRow = $state(false);
   let singleEditRowHeight = $state<number>();
   let canCenter = $derived(
-    alignSingleRow && isTextOrCodeParagraph(editing ? source : markdown),
+    alignSingleRow && isSingleRowCardSource(editing ? source : markdown),
   );
   let centerSingleRow = $derived(canCenter && singleRow);
   let showOriginal = $state(false);
@@ -177,7 +177,10 @@
       firstLineHeight = first.height;
       firstLineOffset = first.offset;
       const rows = content ? countRenderedRows(content) : 0;
-      singleRow = rows === 1;
+      singleRow =
+        rows === 1 ||
+        (canCenter &&
+          content?.firstElementChild?.matches('hr:only-child') === true);
       overflow = rows > 5;
       if (!overflow && expanded) onexpand(false);
       // Match the text slice even before its collapse transform has settled.

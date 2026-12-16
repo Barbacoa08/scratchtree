@@ -27,18 +27,27 @@ const parser = new MarkdownIt({
   typographer: false,
   breaks: true,
 });
-/** A single-line paragraph of plain text or one standalone inline code span. */
-export function isTextOrCodeParagraph(source: string): boolean {
+/** Source eligible for compact card alignment when it fits on one row. */
+export function isSingleRowCardSource(source: string): boolean {
   if (!source.trim() || /[\r\n]/.test(source)) return false;
   const tokens = parser.parse(source, {});
+  if (tokens.length === 1) return tokens[0].type === 'hr';
+  if (tokens.length !== 3 || tokens[0].type !== 'paragraph_open') return false;
+
   const inline = tokens[1];
-  const content = inline?.children?.[0];
+  const children = inline.children ?? [];
+  const first = children[0];
+  if (children.length === 1)
+    return (
+      first.type === 'code_inline' ||
+      (first.type === 'text' && first.content === inline.content)
+    );
+
   return (
-    tokens.length === 3 &&
-    tokens[0].type === 'paragraph_open' &&
-    inline.children?.length === 1 &&
-    (content?.type === 'code_inline' ||
-      (content?.type === 'text' && content.content === inline.content))
+    first?.type === 'link_open' &&
+    children.findIndex((child) => child.type === 'link_close') ===
+      children.length - 1 &&
+    externalUrl(String(first.attrGet('href') ?? '')) !== null
   );
 }
 
