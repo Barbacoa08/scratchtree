@@ -26,6 +26,7 @@ import {
 } from '../domain/workspace-history';
 import {
   emptyWorkspace,
+  MAX_SOURCE,
   type WorkspaceSnapshot,
   type Location,
   type ColorToken,
@@ -486,6 +487,7 @@ export class WorkspaceController {
           (c) =>
             !refresh?.replaced && !gone(c.draft.key) && !removed.includes(c.id),
         );
+        const paused = !!this.state.captureFailure;
         const retiredHead =
           pendingCaptures[0] !== this.state.pendingCaptures[0];
         this.snapshotEpoch = this.repo.viewEpoch;
@@ -517,6 +519,7 @@ export class WorkspaceController {
         });
         this.snapshot(s);
         this.pendingRemoteOrigin = undefined;
+        if (paused && retiredHead) this.scheduleWaiting(pendingCaptures);
         if (refresh?.replaced || gone(this.state.activeKey))
           this.context(composeKey(this.state.location));
         else {
@@ -692,6 +695,33 @@ export class WorkspaceController {
     };
   }
 
+  private async replayRequest(capture: QueuedCapture) {
+    const { current, existing } = await this.readCapture(capture);
+    const { epoch: _, ...request } = capture;
+    // Only an already committed child can follow its exact owner across scopes.
+    if (
+      existing &&
+      existing.id === capture.id &&
+      existing.parentId !== null &&
+      existing.parentId === request.location.itemId
+    ) {
+      request.location = {
+        ...request.location,
+        scope: effectiveScope(current.items, existing.parentId),
+      };
+    }
+    return { request, existing };
+  }
+
+  private acknowledgeCapture(saved: WorkspaceSnapshot) {
+    this.snapshot(saved, {
+      pendingCaptures: this.state.pendingCaptures.slice(1),
+      captureFailure: null,
+      status: this.dirty.size ? 'Unsaved' : 'Saved',
+      error: '',
+    });
+  }
+
   // A navigation or close may resolve a lost reply, but must never submit
   // an absent note or skip over a waiting note on the user's behalf.
   private async reconcileFailedCapture() {
@@ -700,28 +730,14 @@ export class WorkspaceController {
     if (failure.absent || this.state.pendingCaptures.length !== 1) return false;
     const capture = this.state.pendingCaptures[0];
     try {
-      const { current, existing } = await this.readCapture(capture);
+      const { request, existing } = await this.replayRequest(capture);
       if (!existing) {
         this.patch({ captureFailure: { ...failure, absent: true } });
         return false;
       }
-      const { epoch: _, ...request } = capture;
-      if (
-        existing.parentId !== null &&
-        existing.parentId === request.location.itemId
-      )
-        request.location = {
-          ...request.location,
-          scope: effectiveScope(current.items, existing.parentId),
-        };
       const saved = await this.repo.captureItem(request);
       if (!this.ownsCapture(capture)) return false;
-      this.snapshot(saved, {
-        pendingCaptures: this.state.pendingCaptures.slice(1),
-        captureFailure: null,
-        status: 'Saved',
-        error: '',
-      });
+      this.acknowledgeCapture(saved);
       return true;
     } catch {
       return false;
@@ -1307,6 +1323,13 @@ export class WorkspaceController {
         });
       return { saved: Promise.resolve(false) };
     }
+    if (new TextEncoder().encode(buffer.source).length > MAX_SOURCE) {
+      this.patch({
+        error:
+          'This note exceeds 1 MiB. Shorten it before saving. Your draft is retained.',
+      });
+      return { saved: Promise.resolve(false) };
+    }
     const capture: QueuedCapture = {
       epoch: this.snapshotEpoch,
       id: crypto.randomUUID(),
@@ -1329,7 +1352,15 @@ export class WorkspaceController {
     // into this next revision, even if it contains identical Markdown.
     const fresh = { source: '', revision: buffer.revision + 1 };
     this.dirty.delete(key);
-    const scheduled = this.run(() => this.writeCapture(capture));
+    // The first write uses the ordinary repository journal. Protect waiting
+    // submissions separately, even if an earlier save has stalled or failed.
+    const protection = this.state.pendingCaptures.length
+      ? this.protectCapture(capture)
+      : null;
+    const scheduled = this.run(async () => {
+      if (protection) await protection;
+      return this.writeCapture(capture);
+    });
     this.patch({
       pendingCaptures: [...this.state.pendingCaptures, capture],
       buffers: { ...this.state.buffers, [key]: fresh },
@@ -1338,22 +1369,38 @@ export class WorkspaceController {
     return { capture, saved: scheduled };
   }
 
-  private async writeCapture(capture: QueuedCapture) {
+  private async protectCapture(capture: QueuedCapture) {
+    if (!this.ownsCapture(capture) || !this.repo.protectCapture) return false;
+    try {
+      await this.repo.protectCapture(capture);
+      return true;
+    } catch {
+      // Local storage may be unavailable or full. Keep the visible card and
+      // allow the ordinary capture transaction to run or report its error.
+      return false;
+    }
+  }
+
+  private scheduleWaiting(waiting: readonly QueuedCapture[]) {
+    for (const capture of waiting)
+      void this.run(() => this.writeCapture(capture));
+  }
+
+  private async writeCapture(capture: QueuedCapture, replay = false) {
     if (this.state.captureFailure || this.state.pendingCaptures[0] !== capture)
       return false;
-    const { epoch: _, ...request } = capture;
+    const { epoch: _, ...original } = capture;
     this.patch({ operation: 'save', status: 'Saving…', error: '' });
     try {
       if (!this.ownsCapture(capture))
         throw new Error('The library changed before the note finished saving.');
+      const request = replay
+        ? (await this.replayRequest(capture)).request
+        : original;
       const saved = await this.repo.captureItem(request);
       if (!this.ownsCapture(capture))
         throw new Error('The library changed before the note finished saving.');
-      this.snapshot(saved, {
-        pendingCaptures: this.state.pendingCaptures.slice(1),
-        status: this.dirty.size ? 'Unsaved' : 'Saved',
-        error: '',
-      });
+      this.acknowledgeCapture(saved);
       return true;
     } catch (e) {
       // Only an authoritative read against the original library can release
@@ -1366,6 +1413,7 @@ export class WorkspaceController {
           /* Keep the exact request for Retry. */
         }
       }
+      const protectedSource = await this.protectCapture(capture);
       const message = errorMessage(e) || 'The note could not be saved.';
       this.patch({
         captureFailure: { message, absent },
@@ -1375,11 +1423,15 @@ export class WorkspaceController {
       });
       // Keep the ordinary recovery checkpoint when this is the only input.
       // Never replace a newer draft or claim this saved the note.
-      const { key, revision } = request.draft;
-      if (absent && this.state.buffers[key]?.revision === revision + 1) {
+      const { key, revision } = capture.draft;
+      if (
+        !protectedSource &&
+        absent &&
+        this.state.buffers[key]?.revision === revision + 1
+      ) {
         try {
           this.snapshot(
-            await this.repo.checkpointDraft(key, request.markdown, revision),
+            await this.repo.checkpointDraft(key, capture.markdown, revision),
           );
         } catch {
           /* The failed card remains available in memory. */
@@ -1399,7 +1451,14 @@ export class WorkspaceController {
       if (this.state.captureFailure !== failure) return false;
       this.patch({ captureFailure: null, error: '', status: 'Saving…' });
       for (const capture of batch) {
-        if (!(await this.writeCapture(capture))) return false;
+        if (!this.state.pendingCaptures.includes(capture)) continue;
+        if (
+          !(await this.writeCapture(
+            capture,
+            capture === batch[0] && !failure.absent,
+          ))
+        )
+          return false;
       }
       return true;
     });
@@ -1421,8 +1480,7 @@ export class WorkspaceController {
       error: '',
       status: 'Unsaved',
     });
-    for (const capture of waiting)
-      void this.run(() => this.writeCapture(capture));
+    this.scheduleWaiting(waiting);
     return true;
   }
 

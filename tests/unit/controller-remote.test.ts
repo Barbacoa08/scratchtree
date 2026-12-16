@@ -170,3 +170,42 @@ it('a replacement first discovered in a later preservation pass fences subsequen
   expect(repo.snapshot.items[0].color).toBe(null);
   c.dispose();
 });
+
+it('retires a purged lost reply without stranding or recreating its waiting successor', async () => {
+  const repo = new MemoryRepository();
+  const c = new WorkspaceController(repo);
+  try {
+    await c.start();
+    const capture = repo.captureItem.bind(repo);
+    let lose = true;
+    repo.captureItem = async (request) => {
+      const result = await capture(request);
+      if (lose) {
+        lose = false;
+        throw Error('lost reply');
+      }
+      return result;
+    };
+    c.editSource('removed');
+    const first = c.save();
+    c.editSource('survivor');
+    const second = c.save();
+    await Promise.all([first, second]);
+    const removed = repo.snapshot.items[0].id;
+    repo.snapshot.items = [];
+    Object.assign(repo, {
+      refreshFromRemote: async () => ({
+        workspace: structuredClone(repo.snapshot),
+        removedIds: [removed],
+        originEpoch: 'original',
+        replaced: false,
+      }),
+    });
+    expect(await c.refreshFromRepository()).toBe(true);
+    expect(await c.flush()).toBe(true);
+    expect(repo.snapshot.items.map((n) => n.markdown)).toEqual(['survivor']);
+    expect(c.state.pendingCaptures).toHaveLength(0);
+  } finally {
+    c.dispose();
+  }
+});

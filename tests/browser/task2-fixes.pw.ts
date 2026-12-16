@@ -30,7 +30,7 @@ for (const mode of ['capture', 'inline'] as const) {
     await editor.press('Enter');
     await editor.press('x');
     await editor.press('y');
-    const expected = mode === 'inline' ? 'capture editxy' : 'capturexy';
+    const expected = mode === 'inline' ? 'capture editxy' : 'xy';
     await expect(editor).toHaveText(expected);
     await expect(editor).toHaveAttribute('contenteditable', 'true');
     if (mode === 'inline') {

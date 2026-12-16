@@ -259,6 +259,7 @@ export class PersistentSession {
       checkpointDraft: (...a) => call('checkpointDraft', ...a),
       discardDraft: (...a) => call('discardDraft', ...a),
       saveItemSource: (...a) => call('saveItemSource', ...a),
+      protectCapture: (request) => call('protectCapture', request),
       captureItem: (...a) => call('captureItem', ...a),
       createChildTree: (...a) => call('createChildTree', ...a),
       promoteItem: (...a) => call('promoteItem', ...a),

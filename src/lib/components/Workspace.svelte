@@ -2711,6 +2711,11 @@
   }
   async function retryClose() {
     try {
+      if (
+        controller.state.captureFailure &&
+        !(await controller.retryCaptures())
+      )
+        return;
       if (await controller.flush()) await finishClose();
     } catch {
       showCloseFailure();
@@ -2819,7 +2824,7 @@
               followRetry(controller.retryCaptures(), 'Note saved.'),
             )}>Retry save</button
         >
-        {#if viewState.captureFailure.absent && captureKey === failedCapture.draft.key && !viewState.buffers[captureKey]?.source}
+        {#if viewState.captureFailure.absent && !viewState.buffers[failedCapture.draft.key]?.source}
           <button
             disabled={blocked || !!viewState.operation}
             onclick={() => {

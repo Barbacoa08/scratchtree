@@ -16,6 +16,7 @@ const fixture = ts.transpileModule(
 const cases = [
   'durability',
   'queued-capture-recovery',
+  'queued-capture-reopen',
   'commands',
   'stale-search-reveal',
   'stale-search-destination',

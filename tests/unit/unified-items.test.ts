@@ -482,7 +482,8 @@ it('recovers from definitively rejected oversized capture after editing to valid
     c.editSource('x'.repeat(1024 * 1024 + 1));
     expect(await c.save()).toBe(false);
     expect(r.snapshot.items).toHaveLength(0);
-    expect(c.returnFailedCapture()).toBe(true);
+    expect(c.state.source).toBe('x'.repeat(1024 * 1024 + 1));
+    expect(c.state.pendingCaptures).toHaveLength(0);
     c.editSource('valid replacement');
     expect(await c.save()).toBe(true);
     expect(r.snapshot.items).toHaveLength(1);

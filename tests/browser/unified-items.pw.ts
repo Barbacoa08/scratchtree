@@ -657,3 +657,35 @@ test('failed capture pauses its successors and retry never submits the next draf
   ]);
   await expect(capture(page)).toHaveText('third');
 });
+
+test('a rejected submission after an earlier navigation can return to its original composer', async ({
+  page,
+}) => {
+  await seed(page, []);
+  await capture(page).fill('root source');
+  await page.evaluate(() => {
+    const t = (window as any).__test;
+    t.delayCheckpoint();
+    t.repo.fail = 'save';
+    void t.controller.openLocation({ scope: 'trash', itemId: null });
+  });
+  await expect
+    .poll(() =>
+      page.evaluate(() => (window as any).__test.repo.checkpointCalls),
+    )
+    .toBe(1);
+  await capture(page).press('Enter');
+  await page.evaluate(() => (window as any).__test.releaseCheckpoint());
+  await expect(page.getByRole('alert')).toContainText('failure');
+  await capture(page).fill('trash draft');
+  await page
+    .getByRole('button', { name: 'Return to composer' })
+    .click({ timeout: 2000 });
+  await expect(capture(page)).toHaveText('trash draft');
+  await page.evaluate(async () => {
+    const t = (window as any).__test;
+    t.repo.fail = null;
+    await t.controller.openTree(null);
+  });
+  await expect(capture(page)).toHaveText('root source');
+});

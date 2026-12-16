@@ -92,6 +92,50 @@ export async function run(scenario: string) {
         (await db.pending.count()) === 1 && (await db.witnesses.count()) === 1,
         'durable pending and witness',
       );
+    } else if (scenario === 'queued-capture-reopen') {
+      const c = new WorkspaceController(repo);
+      await c.start();
+      const original = repo.captureItem.bind(repo);
+      repo.captureItem = async () => {
+        throw Error('write rejected before journal');
+      };
+      c.editSource('failed');
+      const first = c.save();
+      c.editSource('waiting');
+      const second = c.save();
+      c.editSource('fresh');
+      await Promise.all([first, second]);
+      assert(!(await c.flush()), 'failed queue refuses close');
+      const peer = new DexieRepository(
+        new ScratchtreeDatabase({ name }),
+        files,
+      );
+      const reopened = await peer.loadWorkspace();
+      assert(
+        !reopened.items.length && reopened.drafts[0].markdown === 'fresh',
+        'new draft remains independent',
+      );
+      await peer.exportBackup();
+      const backup = validateCloudBackup(written!);
+      assert(!('code' in backup), 'valid recovery export');
+      for (const capture of c.state.pendingCaptures)
+        assert(
+          backup.device.recovery.some(
+            (r) =>
+              r.kind === 'source' &&
+              r.itemId === capture.id &&
+              r.markdown === capture.markdown,
+          ),
+          'missing queued source ' + capture.markdown,
+        );
+      peer.close();
+      repo.captureItem = original;
+      assert(await c.retryCaptures(), 'retry both');
+      assert(
+        (await db.recovery.count()) === 2,
+        'one source per capture through journal admission',
+      );
+      c.dispose();
     } else if (scenario === 'queued-capture-recovery') {
       const controller = new WorkspaceController(repo);
       await controller.start();

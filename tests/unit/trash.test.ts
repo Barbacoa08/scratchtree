@@ -65,3 +65,43 @@ for (const direction of ['delete', 'restore'])
     expect(c.state.source).toBe('newer draft');
     c.dispose();
   });
+
+it('Retry follows an already committed child across scopes but never retargets the queued sibling', async () => {
+  const repo = new MemoryRepository();
+  await repo.createChildTree({
+    id: root,
+    parent: { scope: 'live', itemId: null },
+  });
+  const capture = repo.captureItem.bind(repo);
+  let lost = true;
+  repo.captureItem = async (request) => {
+    const saved = await capture(request);
+    if (lost) {
+      lost = false;
+      throw Error('lost reply');
+    }
+    return saved;
+  };
+  const c = new WorkspaceController(repo);
+  try {
+    await c.start();
+    await c.openTree(root);
+    c.editSource('first');
+    const first = c.save();
+    c.editSource('second');
+    const second = c.save();
+    expect(await first).toBe(false);
+    expect(await second).toBe(false);
+    const original = repo.snapshot.items.find((x) => x.parentId === root)!;
+    await repo.deleteItem(root);
+    expect(await c.retryCaptures()).toBe(false);
+    expect(c.state.pendingCaptures.map((x) => x.markdown)).toEqual(['second']);
+    expect(repo.snapshot.items.filter((x) => x.parentId === root)).toEqual([
+      original,
+    ]);
+    expect(c.returnFailedCapture()).toBe(true);
+    expect(c.state.source).toBe('second');
+  } finally {
+    c.dispose();
+  }
+});
