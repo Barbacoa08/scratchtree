@@ -196,7 +196,8 @@ test('routine editor activity only appears in Sync details and keeps its geometr
   expect(await disclosure.boundingBox()).toEqual(summary);
   const activity = status.locator('.sync-detail-activity');
   await activity.focus();
-  await activity.press('ArrowDown');
+  // WebKit can release a zero-duration keypress before scrolling starts.
+  await activity.press('ArrowDown', { delay: 80 });
   await expect
     .poll(() => activity.evaluate((node) => node.scrollTop))
     .toBeGreaterThan(0);

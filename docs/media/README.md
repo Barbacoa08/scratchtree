@@ -12,6 +12,10 @@ The workspace captures show the Scratchtree 0.2.6 browser fixture with an isolat
 - [Move search with one result](move-search-one.png), [three results](move-search-three.png), and [many results](move-search-fifty.png) show the destination list. [No matching destinations](move-search-zero.png) shows the empty state.
 - [Move confirmation](move-confirmation.png) shows the destination toast with Details closed. The [move](workspace-history-moved.png) and [Undo](workspace-history-undone.png) captures show note placement before and after reversing a move. These are feature captures, and sidebar controls can differ from the current editor.
 
+## Compact editor status
+
+The [sync warning](compact-sync-attention.png) and [completion](compact-sync-complete.png) show the same lower-right panel with Details closed. Both Chromium captures use synthetic notes and simulated server confirmation in the 0.4.9 development build.
+
 ## Favorites and groups
 
 The [workspace view](favorites-groups-workspace.png) shows the Favorites and groups rail alongside Details. The [note context menu](favorites-groups-menu.png) shows the actions available on a selected note. Both screenshots use synthetic notes in the browser fixture.

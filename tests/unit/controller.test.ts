@@ -1,4 +1,4 @@
-import { describe, it, expect } from 'vitest';
+import { describe, it, expect, vi } from 'vitest';
 import { WorkspaceController } from '../../src/lib/workspace/controller';
 import { MemoryRepository } from '../fixtures/memory';
 const tick = () => new Promise((r) => setTimeout(r, 0));
@@ -103,6 +103,58 @@ it('save retry and rapid repeated submission create exactly one note', async () 
   expect(repo.snapshot.items.filter((x) => x.kind === 'note')).toHaveLength(1);
   c.dispose();
 });
+it.each(['idle', 'command'])(
+  'a %s draft checkpoint cannot dismiss a failed note submission',
+  async (trigger) => {
+    vi.useFakeTimers();
+    const repo = new MemoryRepository();
+    const c = new WorkspaceController(repo);
+    try {
+      await c.start();
+      c.editSource('keep this draft');
+      repo.fail = 'save';
+      expect(await c.save()).toBe(false);
+      const failure = c.state.error;
+      expect(failure).toContain('failure');
+      if (trigger === 'idle') await vi.advanceTimersByTimeAsync(500);
+      else await c.flush();
+      expect(repo.snapshot.drafts[0].markdown).toBe('keep this draft');
+      expect(repo.snapshot.items).toHaveLength(0);
+      expect(c.state.error).toBe(failure);
+      repo.fail = null;
+      expect(await c.save()).toBe(true);
+      expect(c.state.error).toBe('');
+      expect(repo.snapshot.items).toHaveLength(1);
+    } finally {
+      c.dispose();
+      vi.useRealTimers();
+    }
+  },
+);
+
+it('a newer idle checkpoint clears the older checkpoint failure', async () => {
+  vi.useFakeTimers();
+  const repo = new MemoryRepository();
+  const c = new WorkspaceController(repo);
+  try {
+    await c.start();
+    let release!: () => void;
+    repo.delayCheckpoint = new Promise<void>((resolve) => (release = resolve));
+    repo.failCheckpointCall = 1;
+    c.editSource('first');
+    await vi.advanceTimersByTimeAsync(300);
+    c.editSource('second');
+    await vi.advanceTimersByTimeAsync(300);
+    release();
+    await vi.advanceTimersByTimeAsync(1);
+    expect(repo.snapshot.drafts[0].markdown).toBe('second');
+    expect(c.state.error).toBe('');
+  } finally {
+    c.dispose();
+    vi.useRealTimers();
+  }
+});
+
 it('a queued capture cannot write after its library binding changes', async () => {
   const repo = Object.assign(new MemoryRepository(), { viewEpoch: 'original' });
   const c = new WorkspaceController(repo);

@@ -1396,12 +1396,22 @@ kbd {
   margin-top: 0;
   padding: 0.75rem 1rem;
 }
+/* Let the last note scroll above the panel, even with enlarged text. */
+.workspace:has(.workspace-feedback.compact:not(.sr-only)) .note-stream {
+  scroll-padding-bottom: 25dvh;
+}
+.workspace:has(.workspace-feedback.compact:not(.sr-only)) .note-stream::after {
+  content: '';
+  display: block;
+  height: 25dvh;
+}
 .workspace-feedback.compact:not(.sr-only) {
   position: absolute;
   z-index: 4;
+  /* Keep the composer and Save note clear without shifting the stream. */
   right: 0.5rem;
-  bottom: 0.5rem;
-  width: min(22rem, calc(100% - 16rem));
+  bottom: min(calc(var(--composer-height) + 1rem), calc(100% - 25dvh));
+  width: min(22rem, calc(100% - var(--workspace-sidebar-width) - 0.75rem));
   max-height: 25dvh;
   margin: 0;
   padding: 0.75rem;
@@ -1413,6 +1423,9 @@ kbd {
 .workspace {
   position: relative;
 }
+.workspace-feedback.passive {
+  pointer-events: none;
+}
 .workspace-feedback p {
   overflow-wrap: anywhere;
 }
@@ -1420,16 +1433,8 @@ kbd {
   color: var(--error-text);
 }
 @media (max-width: 1050px) {
-  .workspace-feedback.compact:not(.sr-only) {
-    width: min(22rem, calc(100% - min(12rem, 192px) - 0.75rem));
-  }
   .sidebar {
     padding-inline: 0.5rem;
-  }
-}
-@media (max-width: 650px) {
-  .workspace-feedback.compact:not(.sr-only) {
-    width: min(22rem, calc(100% - 8.75rem));
   }
 }
 

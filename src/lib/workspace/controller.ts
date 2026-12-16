@@ -161,6 +161,7 @@ export interface ViewState {
   operation: WorkspaceOperation | null;
   status: string;
   error: string;
+  outcome: 'saved' | 'draft' | 'capture-failed' | 'checkpoint-failed' | null;
   preview: RestorePreview | null;
   completionRetry: CompletionIntent | null;
 }
@@ -192,6 +193,7 @@ export class WorkspaceController {
     loaded: false,
     operation: null,
     status: 'Loading…',
+    outcome: null,
     error: '',
     preview: null,
     completionRetry: null,
@@ -257,6 +259,13 @@ export class WorkspaceController {
     if (this.disposed) return;
     const previous = this.state;
     const next = { ...previous, ...p };
+    // A new status cannot inherit the preceding operation's acknowledgment.
+    if (
+      p.status !== undefined ||
+      p.error !== undefined ||
+      p.keyboardReorderError !== undefined
+    )
+      next.outcome = p.outcome ?? null;
     const replaced = next.cacheGeneration !== previous.cacheGeneration;
     if (replaced) {
       this.sidebarSearch = new ScopedNoteSearch();
@@ -279,10 +288,13 @@ export class WorkspaceController {
     this.state = next;
     for (const fn of this.listeners) fn(this.state);
   }
-  private error(e: unknown) {
+  private error(
+    e: unknown,
+    outcome: 'capture-failed' | 'checkpoint-failed' | null = null,
+  ) {
     const safe =
       errorMessage(e) || 'The local operation failed. Your input is retained.';
-    this.patch({ error: safe, status: 'Needs retry' });
+    this.patch({ error: safe, status: 'Needs retry', outcome });
   }
   private run<T>(fn: () => Promise<T>, allowReplacement = false): Promise<T> {
     const generation = this.state.cacheGeneration;
@@ -581,7 +593,13 @@ export class WorkspaceController {
             throw new Error(
               'This note is unavailable. Your source is retained.',
             );
-          this.patch({ status: 'Saving…' });
+          this.patch({
+            status: 'Saving…',
+            outcome:
+              this.state.outcome === 'checkpoint-failed'
+                ? 'checkpoint-failed'
+                : null,
+          });
           const saved = await this.repo.saveItemSource(key, source, {
             key,
             revision,
@@ -591,8 +609,12 @@ export class WorkspaceController {
         }
         if (this.state.buffers[key]?.revision === revision) {
           this.dirty.delete(key);
+          // A draft checkpoint protects input but never acknowledges a failed submission.
+          const draft = !!composeOwner(key);
+          if (draft && this.state.outcome === 'capture-failed') continue;
           this.patch({
-            status: composeOwner(key) ? 'Draft saved' : 'Saved',
+            status: draft ? 'Draft saved' : 'Saved',
+            outcome: draft ? 'draft' : 'saved',
             error: '',
           });
         }
@@ -618,7 +640,7 @@ export class WorkspaceController {
             /* Visible source remains in the buffer for retry. */
           }
         }
-        if (ownsView?.() !== false) this.error(e);
+        if (ownsView?.() !== false) this.error(e, 'checkpoint-failed');
         return false;
       }
     }
@@ -1231,7 +1253,7 @@ export class WorkspaceController {
     this.clearedCaptureId = null;
     this.saving = this.run(async () => {
       if (!ownsEpoch()) {
-        this.error(captureReplaced());
+        this.error(captureReplaced(), 'capture-failed');
         return false;
       }
       this.captureIntents.set(key, request);
@@ -1263,7 +1285,7 @@ export class WorkspaceController {
           ? await readCapturedWorkspace()
           : await this.repo.captureItem(replay);
         if (!ownsEpoch()) {
-          this.error(captureReplaced());
+          this.error(captureReplaced(), 'capture-failed');
           return false;
         }
         if (known && !s.items.some((x) => x.id === request.id))
@@ -1306,7 +1328,7 @@ export class WorkspaceController {
             // Unavailable reconciliation leaves the original request retryable.
           }
         }
-        this.error(e);
+        this.error(e, 'capture-failed');
         return false;
       } finally {
         this.patch({ operation: null });
@@ -2217,6 +2239,14 @@ export class WorkspaceController {
         ids,
       ),
       saved,
+    );
+  }
+
+  // A checkpoint can fail before a history write takes the structural lock.
+  isHistoryRetry(direction: HistoryRequest['direction']) {
+    return (
+      this.historyRetry?.direction === direction &&
+      this.historyRetry.run === this.pendingMutationRetry
     );
   }
 

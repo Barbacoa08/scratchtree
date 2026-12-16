@@ -291,6 +291,7 @@
       captureRetry = { identity, epoch: workspaceEpoch, interaction: request };
   }
   let composer = $state<MarkdownEditor>();
+  let composerHeight = $state(0);
   let noteBodies = $state<Record<string, ItemCard | undefined>>({});
   let captureFenced = $state(false);
   let inlineFenced = $state(false);
@@ -454,7 +455,7 @@
       groupPicker.retry !== controller.mutationRetryIdentity
     )
       return;
-    void runGroupChoice(() => controller.retryMutation());
+    void runGroupChoice(() => followRetry(controller.retryMutation()));
   }
   function shiftGroup(id: string, direction: -1 | 1) {
     const before = noteGroups.map((g) => g.id),
@@ -507,6 +508,129 @@
   let detailsRail = $state<HTMLElement>();
   let detailsPane = $state<HTMLElement>();
   let retryLoad = $state<HTMLButtonElement>();
+  const editorAttention = $derived(
+    !!(
+      viewState.error ||
+      viewState.keyboardReorderError ||
+      viewState.completionRetry ||
+      viewState.mutationRetry
+    ),
+  );
+  const compactRequested = $derived(!!compactSync || editorAttention);
+  let compactSince = $state<number | null>(null);
+  let followingSync = $state(false);
+  let followingSave = $state(false);
+  let panelRetry = $state.raw<Promise<boolean> | null>(null);
+  let closingNote = $state('');
+
+  // Time continuous demand, not individual messages. A recovery interaction
+  // already open in Details must survive a responsive collapse in place.
+  $effect.pre(() => {
+    if (detailsOpen || !viewState.loaded) {
+      compactSince = null;
+      return;
+    }
+    if (!compactRequested || compactSince !== null) return;
+    const reveal = () => {
+      compactSince = performance.now();
+    };
+    if (
+      syncActionActive ||
+      syncRecoveryOpen ||
+      recoveryModal ||
+      detailsPane
+        ?.querySelector('.workspace-feedback')
+        ?.contains(document.activeElement)
+    ) {
+      reveal();
+      return;
+    }
+    const timer = setTimeout(reveal, 500);
+    return () => clearTimeout(timer);
+  });
+
+  // Stop following each retry independently. An unrelated save or background
+  // sync must not extend a notification that is already closing.
+  const syncPending = $derived(followingSync && syncState.state === 'syncing');
+  const progress = $derived(
+    syncPending ? 'Syncing' : panelRetry ? 'Saving…' : null,
+  );
+
+  // Only the operation started for this notification can acknowledge it.
+  // This includes navigation, which does not produce a saved-note status.
+  async function followRetry(
+    attempt: Promise<boolean>,
+    message = 'Work complete.',
+  ) {
+    if (compactSince === null || !editorAttention) return attempt;
+    panelRetry = attempt;
+    try {
+      const ok = await attempt;
+      if (ok && panelRetry === attempt && !editorAttention)
+        closingNote = message;
+      return ok;
+    } finally {
+      if (panelRetry === attempt) panelRetry = null;
+    }
+  }
+
+  $effect.pre(() => {
+    if (compactSince === null) {
+      followingSync = false;
+      followingSave = false;
+      panelRetry = null;
+      closingNote = '';
+      return;
+    }
+    if (syncState.state === 'needs-sync') {
+      followingSync = true;
+      closingNote = '';
+    } else if (followingSync && !syncPending) {
+      followingSync = false;
+      closingNote = syncState.state === 'up-to-date' ? 'Sync complete.' : '';
+    }
+    if (editorAttention) {
+      followingSave =
+        !viewState.mutationRetry &&
+        !viewState.completionRetry &&
+        !viewState.keyboardReorderError &&
+        viewState.outcome === 'checkpoint-failed';
+      closingNote = '';
+    } else if (followingSave) {
+      if (viewState.outcome === 'saved') closingNote = 'Save complete.';
+      if (viewState.outcome === 'draft') closingNote = 'Draft saved.';
+      followingSave = false;
+    }
+  });
+
+  $effect(() => {
+    if (compactSince === null || compactRequested || progress) return;
+    // Leave time to read a late completion even after a long retry.
+    const remaining = 3000 - (performance.now() - compactSince);
+    const timer = setTimeout(
+      () => {
+        compactSince = null;
+      },
+      Math.max(remaining, 2000),
+    );
+    return () => clearTimeout(timer);
+  });
+
+  async function retryFromPanel(action: () => Promise<boolean> | void) {
+    const focus = observeSubmissionFocus();
+    try {
+      await action();
+      await tick();
+      if (
+        !detailsOpen &&
+        focus.mayRestore() &&
+        document.activeElement === document.body
+      )
+        stream?.focus();
+    } finally {
+      focus.stop();
+    }
+  }
   function focusDetailsFromSync() {
     if (
       detailsPane
@@ -1317,7 +1441,11 @@
     const epoch = workspaceEpoch;
     const focus = observeSubmissionFocus();
     try {
-      const saved = controller.save(key);
+      const retryingCapture = compose && viewState.outcome === 'capture-failed';
+      const attempt = controller.save(key);
+      const saved = retryingCapture
+        ? followRetry(attempt, 'Note saved.')
+        : attempt;
       const capture = compose ? controller.state.pendingCapture : null;
       let preview:
         | {
@@ -1573,7 +1701,7 @@
     const query = controller.state.query;
     retryingKeyboardReorder = true;
     try {
-      if (!(await controller.flush())) return;
+      if (!(await followRetry(controller.flush()))) return;
       await tick();
       if (
         interaction === intent &&
@@ -1623,7 +1751,7 @@
         palette.pending = true;
         palette.error = '';
       }
-      const ok = await controller.retryMutation();
+      const ok = await followRetry(controller.retryMutation());
       if (reveal && searchRevealRetry === reveal) {
         const identity = controller.commandRetryIdentity;
         searchRevealRetry = !ok && identity ? { ...reveal, identity } : null;
@@ -1743,9 +1871,10 @@
       request = ++interaction,
       focus = observeSubmissionFocus();
     try {
-      const ok = await (direction === 'undo'
-        ? controller.undoRemove()
-        : controller.redo());
+      const retrying = controller.isHistoryRetry(direction);
+      const attempt =
+        direction === 'undo' ? controller.undoRemove() : controller.redo();
+      const ok = await (retrying ? followRetry(attempt) : attempt);
       if (!ok && epoch === workspaceEpoch && controller.commandRetryIdentity)
         undoRetry = {
           identity: controller.commandRetryIdentity,
@@ -2606,22 +2735,33 @@
 
 <svelte:window onkeydown={commands} />
 {#snippet activity(compact: boolean)}
+  {@const settling = compact && compactSince !== null && !compactRequested}
   {@const orderUnsaved =
     keyboardOrder && !viewState.query.trim() && !viewState.keyboardReorderError}
   <p
-    class:sr-only={compact ||
-      (!viewState.pendingCapture &&
-        !orderUnsaved &&
-        ['Ready', 'Saved', 'Draft saved'].includes(viewState.status))}
+    class:sr-only={!settling &&
+      (compact ||
+        (!viewState.pendingCapture &&
+          !orderUnsaved &&
+          ['Ready', 'Saved', 'Draft saved'].includes(viewState.status)))}
     role="status"
-    aria-live={!viewState.pendingCapture &&
+    aria-live={!settling &&
+    !viewState.pendingCapture &&
     !orderUnsaved &&
     (viewState.status === viewState.moveConfirmation?.message ||
       viewState.status === viewState.groupFeedback?.message)
       ? 'off'
       : 'polite'}
   >
-    {#if viewState.pendingCapture}
+    {#if settling}
+      {#if progress}{progress}
+      {:else}
+        {#if closingNote}<strong>{closingNote}</strong>{' '}{/if}This
+        notification will close automatically.
+      {/if}
+    {:else if compact && editorAttention}
+      <!-- The delayed alert owns actionable errors. -->
+    {:else if viewState.pendingCapture}
       Saving note… <span class="sr-only">{pendingCaptureHint}.</span>
     {:else if orderUnsaved}
       Order unsaved
@@ -2637,13 +2777,10 @@
 {#snippet feedback(compact: boolean)}
   <section
     class="workspace-feedback"
+    style:--composer-height={compact ? composerHeight + 'px' : undefined}
     class:compact
-    class:sr-only={compact &&
-      !viewState.error &&
-      !viewState.keyboardReorderError &&
-      !viewState.completionRetry &&
-      !viewState.mutationRetry &&
-      !compactSync}
+    class:sr-only={compact && compactSince === null}
+    class:passive={compact && !compactRequested}
     aria-label="Editor status"
   >
     <h2 class:sr-only={compact}><Icon name="info" /> Status</h2>
@@ -2656,7 +2793,7 @@
               ? 'Notes and drafts on this device.'
               : 'Notes and drafts on this Mac.'}
       </p>{/if}
-    {#if sync && (!compact || compactSync)}<SyncStatus
+    {#if sync && (!compact || (compactSince !== null && compactSync))}<SyncStatus
         {sync}
         browserBackup={!!browserBackup}
         activity={compact ? undefined : syncActivity}
@@ -2672,39 +2809,51 @@
         onrestorefocus={() => detailsToggle?.focus()}
       />{/if}
     {#if !sync || compact}{@render activity(compact)}{/if}
-    <p role="alert">{viewState.keyboardReorderError || viewState.error}</p>
-    {#if paletteRetry && viewState.mutationRetry && paletteRetry.epoch === workspaceEpoch && paletteRetry.identity === displayedRetry}
-      <p role="status">
-        Retry color: {paletteRetry.color
-          ? paletteRetry.color[0].toUpperCase() + paletteRetry.color.slice(1)
-          : 'Reset'} for {paletteRetry.label}.
-      </p>
-    {/if}
-    {#if viewState.keyboardReorderError}
-      {#if keyboardOrder}<button
-          disabled={operationBlocked}
-          aria-disabled={retryingKeyboardReorder}
-          onclick={() => void retryKeyboardReorder()}>Retry reorder</button
+    {#if !compact || compactSince !== null}
+      <p role="alert">{viewState.keyboardReorderError || viewState.error}</p>
+      {#if paletteRetry && viewState.mutationRetry && paletteRetry.epoch === workspaceEpoch && paletteRetry.identity === displayedRetry}
+        <p role="status">
+          Retry color: {paletteRetry.color
+            ? paletteRetry.color[0].toUpperCase() + paletteRetry.color.slice(1)
+            : 'Reset'} for {paletteRetry.label}.
+        </p>
+      {/if}
+      {#if viewState.keyboardReorderError}
+        {#if keyboardOrder}<button
+            disabled={operationBlocked}
+            aria-disabled={retryingKeyboardReorder}
+            onclick={() => void retryKeyboardReorder()}>Retry reorder</button
+          >
+        {:else}<button
+            disabled={operationBlocked}
+            onclick={() =>
+              void retryFromPanel(() =>
+                controller.dismissKeyboardReorderConflict(),
+              )}>Dismiss reorder conflict</button
+          >{/if}
+      {:else if viewState.completionRetry}<button
+          disabled={blocked}
+          onclick={() =>
+            void retryFromPanel(() =>
+              followRetry(controller.retryCompletion()),
+            )}>Retry completion</button
         >
-      {:else}<button
-          disabled={operationBlocked}
-          onclick={() => controller.dismissKeyboardReorderConflict()}
-          >Dismiss reorder conflict</button
+      {:else if viewState.mutationRetry}<button
+          disabled={blocked}
+          onclick={() => void retryAction()}>Retry action</button
+        >
+      {:else if viewState.error}
+        {#if !compact || viewState.outcome !== 'capture-failed'}
+          <button
+            disabled={blocked}
+            onclick={() => void retryFromPanel(() => controller.flush())}
+            >Retry saving changes</button
+          >
+        {/if}
+        <button disabled={blocked} onclick={() => submit(viewState.activeKey)}
+          >Retry save</button
         >{/if}
-    {:else if viewState.completionRetry}<button
-        disabled={blocked}
-        onclick={() => controller.retryCompletion()}>Retry completion</button
-      >
-    {:else if viewState.mutationRetry}<button
-        disabled={blocked}
-        onclick={() => void retryAction()}>Retry action</button
-      >
-    {:else if viewState.error}<button
-        disabled={blocked}
-        onclick={() => controller.flush()}>Retry saving changes</button
-      ><button disabled={blocked} onclick={() => submit(viewState.activeKey)}
-        >Retry save</button
-      >{/if}
+    {/if}
   </section>
 {/snippet}
 <main
@@ -3128,7 +3277,11 @@
                 : 'Capture your first note below.'}
             </p>{/if}
         </section>
-        <section class="composer" aria-label="Capture note">
+        <section
+          class="composer"
+          aria-label="Capture note"
+          bind:offsetHeight={composerHeight}
+        >
           <div class="composer-toolbar">
             <button
               onclick={() => submit(captureKey)}
