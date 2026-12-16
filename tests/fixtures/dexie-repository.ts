@@ -92,6 +92,40 @@ export async function run(scenario: string) {
         (await db.pending.count()) === 1 && (await db.witnesses.count()) === 1,
         'durable pending and witness',
       );
+    } else if (scenario === 'queued-capture-purge') {
+      const c = new WorkspaceController(repo);
+      await c.start();
+      const original = repo.captureItem.bind(repo);
+      repo.captureItem = async (request) => {
+        await original(request);
+        throw Error('Lost capture reply');
+      };
+      c.editSource('purged');
+      const first = c.save();
+      c.editSource('waiting');
+      const second = c.save();
+      await Promise.all([first, second]);
+      repo.captureItem = original;
+      const peer = new DexieRepository(
+        new ScratchtreeDatabase({ name }),
+        files,
+      );
+      const [removed] = (await peer.loadWorkspace()).items;
+      await peer.deleteItem(removed.id);
+      await peer.purgeItem({
+        id: removed.id,
+        location: trash,
+        expectedSubtreeIds: [removed.id],
+      });
+      peer.close();
+      assert(await c.refreshFromRepository(), 'adopt peer purge');
+      assert(await c.flush(), 'waiting note resumes after peer purge');
+      assert(
+        c.state.snapshot.items.length === 1 &&
+          c.state.snapshot.items[0].markdown === 'waiting',
+        'only the waiting note survives',
+      );
+      c.dispose();
     } else if (scenario === 'queued-capture-reopen') {
       const c = new WorkspaceController(repo);
       await c.start();
@@ -169,13 +203,16 @@ export async function run(scenario: string) {
         'cannot replay into replacement',
       );
       controller.dispose();
-      const drafts = async () =>
-        (await db.recovery.toArray())
-          .filter((x) => x.kind === 'draft')
-          .map((x) => x.markdown);
-      const retained = await drafts();
+      const retiredSources = async () =>
+        (await db.recovery.toArray()).flatMap((x) =>
+          x.originEpoch === epoch && x.kind !== 'library' ? [x.markdown] : [],
+        );
+      const retained = await retiredSources();
       for (const value of ['first', 'second', 'latest'])
-        assert(retained.includes(value), 'missing retired input ' + value);
+        assert(
+          retained.filter((x) => x === value).length === 1,
+          'expected one retired input ' + value,
+        );
       await retainRawBuffers(
         db,
         [
@@ -204,7 +241,7 @@ export async function run(scenario: string) {
         !reopened.items.length && !reopened.drafts.length,
         'retired captures never become active',
       );
-      const recovered = await drafts();
+      const recovered = await retiredSources();
       for (const value of ['queued A', 'queued B', 'next draft'])
         assert(recovered.includes(value), 'missing raw input ' + value);
     } else if (scenario === 'workspace-history') {

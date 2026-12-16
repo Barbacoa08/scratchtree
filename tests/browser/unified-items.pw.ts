@@ -689,3 +689,47 @@ test('a rejected submission after an earlier navigation can return to its origin
   });
   await expect(capture(page)).toHaveText('root source');
 });
+
+test('a rejected capture can reveal its occupied composer without overwriting either draft', async ({
+  page,
+}) => {
+  await seed(page, []);
+  await capture(page).fill('rejected');
+  await page.evaluate(() => {
+    const t = (window as any).__test;
+    t.delayCheckpoint();
+    t.repo.fail = 'save';
+    void t.controller.openLocation({ scope: 'trash', itemId: null });
+  });
+  await expect
+    .poll(() =>
+      page.evaluate(() => (window as any).__test.repo.checkpointCalls),
+    )
+    .toBe(1);
+  await capture(page).press('Enter');
+  await page.keyboard.type('newer');
+  await page.evaluate(() => (window as any).__test.releaseCheckpoint());
+  await expect(page.getByRole('alert')).toContainText('failure');
+  await capture(page).fill('trash draft');
+  await page
+    .getByRole('button', { name: 'Go to composer' })
+    .click({ timeout: 2500 });
+  await expect(capture(page)).toHaveText('newer');
+  await expect(page.locator('.failed-capture')).toContainText('rejected');
+  await expect(
+    page.getByRole('button', { name: 'Return to composer' }),
+  ).toHaveCount(0);
+  await page.evaluate(() => ((window as any).__test.repo.fail = null));
+  await page.getByRole('button', { name: 'Retry save', exact: true }).click();
+  await expect(stream(page).locator('[data-entry-id]')).toContainText(
+    'rejected',
+  );
+  await expect(capture(page)).toHaveText('newer');
+  await page.evaluate(() =>
+    (window as any).__test.controller.openLocation({
+      scope: 'trash',
+      itemId: null,
+    }),
+  );
+  await expect(capture(page)).toHaveText('trash draft');
+});

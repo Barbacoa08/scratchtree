@@ -762,13 +762,20 @@ export class DexieRepository implements Repository {
         throw error;
       }
       const currentIds = new Set(state.snapshot.items.map((item) => item.id));
+      const removed = new Set(
+        (marker?.snapshot.items ?? [])
+          .filter((item) => !currentIds.has(item.id))
+          .map((item) => item.id),
+      );
+      // A peer can advance the shared marker past a commit and its purge
+      // before this composer receives the original save acknowledgment.
+      const pending = new Set(captured.map((buffer) => buffer.captureId));
+      for (const id of state.purgedIds) if (pending.has(id)) removed.add(id);
       return {
         workspace: state.snapshot,
         originEpoch,
         replaced: originEpoch !== state.epoch,
-        removedIds: (marker?.snapshot.items ?? [])
-          .filter((item) => !currentIds.has(item.id))
-          .map((item) => item.id),
+        removedIds: [...removed],
       };
     });
   }

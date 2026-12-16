@@ -995,7 +995,8 @@
         await tick();
         scrollSelection();
         if (focus.mayRestore()) {
-          if (selected) stream?.focus();
+          if (selected && failedCapture?.draft.key !== captureKey)
+            stream?.focus();
           else composer?.focus();
         }
         return true;
@@ -2831,6 +2832,14 @@
               if (controller.returnFailedCapture()) composer?.focus();
             }}>Return to composer</button
           >
+        {:else if viewState.captureFailure.absent && failedCapture.draft.key !== captureKey}
+          {@const destination = failedCapture.location}
+          <button
+            disabled={blocked || !!viewState.operation}
+            onclick={() =>
+              void openTree(destination.itemId, undefined, destination.scope)}
+            >Go to composer</button
+          >
         {/if}
       {:else if paletteRetry && viewState.mutationRetry && paletteRetry.epoch === workspaceEpoch && paletteRetry.identity === displayedRetry}
         <p role="status">
@@ -3651,8 +3660,8 @@
               navigation.reset(controller.state.location);
               historyRevision++;
               setSelected('');
+              editorStates = new Map();
               await tick();
-              editorStates.clear();
               selection.clear();
               composer?.focus();
             }

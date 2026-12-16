@@ -449,13 +449,12 @@ export class WorkspaceController {
         const draftsByKey = new Map(
           s.drafts.map((draft) => [draft.key, draft]),
         );
-        const removed = refresh?.replaced
-          ? prior.items.map((x) => x.id)
-          : (refresh?.removedIds ??
-            prior.items.filter((x) => !itemsById.has(x.id)).map((x) => x.id));
+        const removed = new Set(refresh?.removedIds);
+        for (const { id } of prior.items)
+          if (refresh?.replaced || !itemsById.has(id)) removed.add(id);
         const gone = (key: string) =>
-          removed.includes(key) ||
-          (key.startsWith('compose:') && removed.includes(key.slice(8)));
+          removed.has(key) ||
+          (key.startsWith('compose:') && removed.has(key.slice(8)));
         const buffers = { ...this.state.buffers };
         for (const key of Object.keys(buffers)) {
           if (refresh?.replaced || gone(key)) {
@@ -484,8 +483,7 @@ export class WorkspaceController {
             };
         }
         const pendingCaptures = this.state.pendingCaptures.filter(
-          (c) =>
-            !refresh?.replaced && !gone(c.draft.key) && !removed.includes(c.id),
+          (c) => !refresh?.replaced && !gone(c.draft.key) && !removed.has(c.id),
         );
         const paused = !!this.state.captureFailure;
         const retiredHead =
@@ -497,7 +495,7 @@ export class WorkspaceController {
             ? { captureFailure: null, error: '', status: 'Library updated' }
             : {}),
           buffers,
-          purgedItemIds: removed,
+          purgedItemIds: [...removed],
           operation: 'navigation-reconcile',
           ...(refresh?.replaced
             ? {
@@ -744,7 +742,7 @@ export class WorkspaceController {
     }
   }
 
-  private async checkpoint(retryReorder = false) {
+  private async checkpoint(retryReorder = false, correctionKey?: string) {
     do {
       if (!this.keyboardReorder && this.state.keyboardReorderError) {
         // The order conflict blocks the transition, but newer text still needs a checkpoint.
@@ -753,9 +751,18 @@ export class WorkspaceController {
       }
       if (!(await this.drainKeyboardReorder(false, retryReorder))) return false;
       if (!(await this.checkpointBuffers())) return false;
+      // A rejected note may belong to a composer we just left. Let the user
+      // reach its newer draft without retrying or replacing either source.
+      if (
+        correctionKey &&
+        this.state.captureFailure?.absent &&
+        this.state.pendingCaptures[0]?.draft.key === correctionKey &&
+        this.state.buffers[correctionKey]?.source
+      )
+        continue;
       if (!(await this.reconcileFailedCapture())) return false;
     } while (this.dirty.size || this.keyboardReorder);
-    return !this.state.keyboardReorderError && !this.state.captureFailure;
+    return !this.state.keyboardReorderError;
   }
 
   flush() {
@@ -1037,12 +1044,14 @@ export class WorkspaceController {
           )
         )
           throw new Error('This tree is unavailable.');
-        if (!(await this.checkpoint())) {
+        const leaving = from.scope !== to.scope || from.itemId !== to.itemId;
+        const correctionKey =
+          leaving && !reveal && key === composeKey(to) ? key : undefined;
+        if (!(await this.checkpoint(false, correctionKey))) {
           this.retryIntent = retry;
           this.patch({ mutationRetry: true });
           return false;
         }
-        const leaving = from.scope !== to.scope || from.itemId !== to.itemId;
         if (intent !== this.viewIntent) return false;
         // After checkpointing, own the structural transition before reconciliation can yield.
         this.patch({ operation: promoteDestination ? 'promote' : 'navigate' });
