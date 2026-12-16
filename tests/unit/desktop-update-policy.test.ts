@@ -41,9 +41,8 @@ describe('the desktop update schedule', () => {
   });
 });
 
-it('ignores a native alpha grant result for a displaced account', async () => {
+it('checks once on sync attachment and rejects stale alpha sessions', async () => {
   let observe!: (access: DesktopUpdateAccess) => void;
-  const requests = new Map<string, (eligible: boolean) => void>();
   const checks: AutomaticDesktopUpdate[] = [];
   const schedule = observeMacAutomaticUpdates(
     (listener) => {
@@ -51,21 +50,23 @@ it('ignores a native alpha grant result for a displaced account', async () => {
       listener(null);
       return () => {};
     },
-    (account) => new Promise((resolve) => requests.set(account, resolve)),
     async () => {},
     (check) => checks.push(check),
   );
-  expect(checks).toHaveLength(0);
-  observe({ account: 'older' });
-  const old = checks[0].verify();
-  observe({ account: 'current' });
-  const current = checks[1].verify();
-  requests.get('older')!(true);
-  expect(await old).toBe(false);
-  requests.get('current')!(true);
-  expect(await current).toBe(true);
-  schedule.stop();
-  expect(await checks[1].verify()).toBe(false);
+  try {
+    expect(checks).toHaveLength(0);
+    observe({ mode: 'alpha', account: 'older' });
+    observe({ mode: 'alpha', account: 'older' });
+    expect(checks).toHaveLength(1);
+    observe({ mode: 'alpha', account: 'current' });
+    expect(checks).toHaveLength(2);
+    expect(await checks[0].verify()).toBe(false);
+    expect(await checks[1].verify()).toBe(true);
+    observe(null);
+    expect(await checks[1].verify()).toBe(false);
+  } finally {
+    schedule.stop();
+  }
 });
 
 describe('the Mac billing update schedule', () => {
@@ -84,28 +85,25 @@ describe('the Mac billing update schedule', () => {
     const checks: AutomaticDesktopUpdate[] = [];
     const refresh = vi.fn(async () => {
       if (rejectStatus) throw new Error('account service unreachable');
-      publish(account ? { account, paidUntil } : null);
+      publish(account ? { mode: 'billing', account, paidUntil } : null);
     });
-    const legacyGrant = vi.fn(async () => true);
     const schedule = observeMacAutomaticUpdates(
       (listener) => {
         publish = listener;
-        publish({ account: 'buyer', paidUntil: null });
+        publish({ mode: 'billing', account: 'buyer', paidUntil: null });
         return () => {};
       },
-      legacyGrant,
       refresh,
       (check) => checks.push(check),
     );
     return {
       checks,
       schedule,
-      legacyGrant,
       refresh,
       purchase: (until = now + 300_000) => (paidUntil = until),
       setCoverage(until: number | null) {
         paidUntil = until;
-        publish({ account: 'buyer', paidUntil });
+        publish({ mode: 'billing', account: 'buyer', paidUntil });
       },
       disconnect() {
         account = null;
@@ -113,7 +111,7 @@ describe('the Mac billing update schedule', () => {
       },
       reconnect() {
         account = 'buyer';
-        publish({ account, paidUntil });
+        publish({ mode: 'billing', account, paidUntil });
       },
       offline: () => (rejectStatus = true),
     };
@@ -134,7 +132,6 @@ describe('the Mac billing update schedule', () => {
     await vi.advanceTimersByTimeAsync(120_000);
     expect(scope.checks).toHaveLength(2);
     expect(await scope.checks[1].verify()).toBe(true);
-    expect(scope.legacyGrant).not.toHaveBeenCalled();
     scope.schedule.stop();
   });
 
@@ -202,7 +199,7 @@ it('starts no updater account work when the native update channel is absent', as
     const refresh = vi.fn(async () => {});
     const observeAccess = vi.fn(
       (listener: (access: DesktopUpdateAccess) => void) => {
-        listener({ account: 'buyer', paidUntil: Infinity });
+        listener({ mode: 'billing', account: 'buyer', paidUntil: Infinity });
         return () => {};
       },
     );
@@ -217,6 +214,39 @@ it('starts no updater account work when the native update channel is absent', as
     expect(request).not.toHaveBeenCalled();
     schedule.stop();
   } finally {
+    vi.useRealTimers();
+  }
+});
+
+it('checks for a synced alpha account on startup and the hour without per-device approval', async () => {
+  vi.useFakeTimers();
+  vi.setSystemTime(new Date(2026, 11, 15, 9, 58));
+  const native = vi.mocked(invoke).mockReset();
+  native.mockImplementation(async (command) => {
+    if (command === 'desktop_update_channel_available') return true;
+    throw Error('Unexpected native command: ' + command);
+  });
+  const refreshBilling = vi.fn(async () => {});
+  const discover = vi.fn();
+  const updates = macDesktopUpdates((listener) => {
+    listener({ mode: 'alpha', account: 'alpha' });
+    return () => {};
+  }, refreshBilling);
+  const schedule = updates.observeAutomatic!(async (check) => {
+    if (await check.verify().catch(() => false)) discover();
+  });
+  try {
+    await vi.advanceTimersByTimeAsync(0);
+    expect(discover).toHaveBeenCalledTimes(1);
+    await vi.advanceTimersByTimeAsync(119_999);
+    expect(discover).toHaveBeenCalledTimes(1);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(discover).toHaveBeenCalledTimes(2);
+    expect(native).toHaveBeenCalledTimes(1);
+    expect(refreshBilling).not.toHaveBeenCalled();
+  } finally {
+    schedule.stop();
+    native.mockReset();
     vi.useRealTimers();
   }
 });

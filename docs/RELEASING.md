@@ -279,7 +279,9 @@ On Mac, **Review update** opens a confirmation dialog with any available release
 
 #### Private alpha automatic checks
 
-Before billing, the configured Mac app uses an optional `updater-alpha-grant.json` in its Tauri app config directory. For the Mac release identity, the path is `~/Library/Application Support/tech.barbajoe.scratchtree/updater-alpha-grant.json`. It contains exactly `version` (number `1`) and `account` (the 64 lowercase hexadecimal characters returned by `libraryIdForUser` for the exact Dexie user ID). That derivation is the lowercase SHA-256 of the UTF-8 encoding of `JSON.stringify(['scratchtree-library', userId])`. Use the already approved operator's account binding. Keep the real value in the authorized device’s config and out of tracked files, fixtures, and release artifacts. Restart Scratchtree after provisioning the grant. The app rechecks it before each automatic request and before accepting its result. Remove the file to revoke automatic checks. The first billing-enabled release removes grant support and uses the active paid entitlement already consumed by sync.
+In private alpha builds without billing, check automatically for every signed-in account with sync enabled on that Mac. Verify a cold start, sync activation after startup, and the next local clock hour without any device grant. Closing and reopening the window keeps the workspace alive. Quit and relaunch to test a cold start. Sign-out and local recovery must stop automatic checks. Billing-enabled builds require verified paid or lifetime coverage with sync enabled.
+
+Users on 0.4.8 without prior device setup need to use **Check for Updates…** or the DMG once to get this change. Verify automatic discovery from the updated build with a newer offer.
 
 ### Arch Preview handoff
 

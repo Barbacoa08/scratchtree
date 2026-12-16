@@ -84,8 +84,6 @@ export function macDesktopUpdates(
           if (available !== true || stopped) return;
           schedule = observeMacAutomaticUpdates(
             observeAccess,
-            (account) =>
-              invoke<boolean>('desktop_update_alpha_eligible', { account }),
             refreshBilling,
             listener,
           );

@@ -36,11 +36,10 @@ export function scheduleDesktopUpdates(
   };
 }
 
-export type DesktopUpdateAccess = {
-  account: string;
-  // Omitted for the legacy alpha grant, null for ineligible billing coverage.
-  paidUntil?: number | null;
-} | null;
+export type DesktopUpdateAccess =
+  | { mode: 'alpha'; account: string; paidUntil?: never }
+  | { mode: 'billing'; account: string; paidUntil: number | null }
+  | null;
 
 export type AutomaticDesktopUpdate = {
   current(): boolean;
@@ -50,13 +49,12 @@ export type DesktopUpdateSchedule = ReturnType<typeof scheduleDesktopUpdates>;
 
 export function observeMacAutomaticUpdates(
   observeAccess: Observe<DesktopUpdateAccess>,
-  checkAlphaGrant: (account: string) => Promise<boolean>,
   refreshBilling: (account: string) => Promise<void>,
   check: (stillAllowed: AutomaticDesktopUpdate) => void,
 ): DesktopUpdateSchedule {
   type Scope = {
     account: string;
-    billed: boolean;
+    mode: 'alpha' | 'billing';
     paidUntil?: number | null;
     admission: number;
     schedule?: DesktopUpdateSchedule;
@@ -75,17 +73,14 @@ export function observeMacAutomaticUpdates(
       scope === active && admission === scope.admission;
     const current = () =>
       ownsAdmission() &&
-      (!scope.billed || (!scope.refreshing && covered(scope)));
+      (scope.mode === 'alpha' ||
+        (scope.mode === 'billing' && !scope.refreshing && covered(scope)));
     check({
       current,
       async verify() {
         if (!ownsAdmission()) return false;
-        if (scope.billed) {
-          await scope.refreshing;
-          return current();
-        }
-        const allowed = await checkAlphaGrant(scope.account);
-        return allowed && current();
+        if (scope.mode === 'billing') await scope.refreshing;
+        return current();
       },
     });
   }
@@ -117,11 +112,10 @@ export function observeMacAutomaticUpdates(
 
   const unsubscribe = observeAccess((access) => {
     if (stopped) return;
-    const billed = access?.paidUntil !== undefined;
     if (
       active &&
       access?.account === active.account &&
-      billed === active.billed
+      access.mode === active.mode
     ) {
       const before = covered(active);
       active.paidUntil = access.paidUntil;
@@ -137,22 +131,22 @@ export function observeMacAutomaticUpdates(
     if (!access) return;
     const scope: Scope = {
       account: access.account,
-      billed,
+      mode: access.mode,
       paidUntil: access.paidUntil,
       admission: 0,
       checkAfterRefresh: false,
     };
     active = scope;
     scope.schedule = scheduleDesktopUpdates(() => {
-      if (scope.billed) refresh(scope, true);
-      else request(scope);
+      if (scope.mode === 'alpha') request(scope);
+      else if (scope.mode === 'billing') refresh(scope, true);
     });
   });
 
   return {
     resume() {
       active?.schedule?.resume();
-      if (active?.billed) refresh(active, false);
+      if (active?.mode === 'billing') refresh(active, false);
     },
     stop() {
       stopped = true;

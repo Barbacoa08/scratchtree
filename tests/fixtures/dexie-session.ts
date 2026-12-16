@@ -468,7 +468,6 @@ export async function run(which: string) {
         const firstUpdaterRefresh = latch();
         const schedule = observeMacAutomaticUpdates(
           (listener) => s.observeDesktopUpdateAccess(listener),
-          async () => false,
           (account) =>
             s
               .refreshDesktopUpdateAccess(account)
@@ -670,6 +669,9 @@ export async function run(which: string) {
       recovering = true;
       s = await open();
       observe();
+      const stopUpdates = s.observeDesktopUpdateAccess((access) =>
+        assert(access === null, 'local recovery must stay manual-only'),
+      );
       assert(
         (await load()).items.length === 0,
         'recovery starts separate from original local notes',
@@ -685,6 +687,7 @@ export async function run(which: string) {
       s.auth.dismiss();
       for (let i = 0; i < 30; i++)
         await new Promise((resolve) => setTimeout(resolve, 0));
+      stopUpdates();
       assert(
         JSON.stringify(await remote.notes.toArray()) === before,
         'original cached source retained through recovery cancellation',
@@ -1008,7 +1011,7 @@ export async function run(which: string) {
     if (which === 'transport-retry') {
       const accounts: (string | null)[] = [];
       const stop = s.observeDesktopUpdateAccess((access) =>
-        accounts.push(access?.account ?? null),
+        accounts.push(access?.mode === 'alpha' ? access.account : null),
       );
       assert(
         accounts.length === 1 && accounts[0] === null,
@@ -1469,7 +1472,9 @@ export async function run(which: string) {
       s = await open();
       const states: { value: SyncState; enabled: boolean }[] = [];
       let enabled = false;
-      s.observeDesktopUpdateAccess((access) => (enabled = access !== null));
+      s.observeDesktopUpdateAccess(
+        (access) => (enabled = access?.mode === 'alpha'),
+      );
       s.sync.subscribe((value) => {
         states.push({ value, enabled });
         if (value.state === 'needs-sync') needsSync.release();
