@@ -60,6 +60,7 @@ async function remoteHarness(db: ScratchtreeDatabase, repo: DexieRepository) {
   let before: (() => Promise<void | Response>) | null = null,
     beforeExact: (() => Promise<void>) | null = null,
     clock = Date.now(),
+    failCollection = false,
     collections = 0;
   const fetcher: typeof fetch = async (input) => {
     if (before) {
@@ -76,7 +77,13 @@ async function remoteHarness(db: ScratchtreeDatabase, repo: DexieRepository) {
       beforeExact = null;
       await hook();
     }
-    if (['notes', 'orders', 'purges'].includes(table) && !key) collections++;
+    if (['notes', 'orders', 'purges'].includes(table) && !key) {
+      if (failCollection) {
+        failCollection = false;
+        throw new TypeError('Network connection lost during library read');
+      }
+      collections++;
+    }
     let value: unknown;
     if (table === 'libraries')
       value =
@@ -114,10 +121,14 @@ async function remoteHarness(db: ScratchtreeDatabase, repo: DexieRepository) {
   return {
     server,
     engine,
+    queue,
     async drain() {
       // Let an automatic turn finish and enqueue its coalesced follow-up.
       await queue(async () => {});
       await queue(async () => {});
+    },
+    failNextCollection() {
+      failCollection = true;
     },
     get collections() {
       return collections;
@@ -140,7 +151,7 @@ async function remoteHarness(db: ScratchtreeDatabase, repo: DexieRepository) {
     },
   };
 }
-async function checkBackgroundConfirmation(
+async function checkConnectivity(
   db: ScratchtreeDatabase,
   repo: DexieRepository,
   scenario: string,
@@ -148,18 +159,22 @@ async function checkBackgroundConfirmation(
 ) {
   const h = await remoteHarness(db, repo);
   const idle = { subscribe: () => ({ unsubscribe() {} }) };
-  let socketChanged!: () => void;
+  let socket!: (status: string) => void;
   Object.assign(db.cloud, {
     events: { syncComplete: idle },
     syncState: idle,
     webSocketStatus: {
-      subscribe(listener: () => void) {
-        socketChanged = listener;
+      subscribe(listener: typeof socket) {
+        socket = listener;
         return { unsubscribe() {} };
       },
     },
   });
   let focused = true;
+  Object.defineProperty(document, 'hidden', {
+    configurable: true,
+    value: false,
+  });
   Object.defineProperty(document, 'hasFocus', {
     configurable: true,
     value: () => focused,
@@ -168,9 +183,15 @@ async function checkBackgroundConfirmation(
     focused = true;
     window.dispatchEvent(new Event('focus'));
   };
+  const online = () => window.dispatchEvent(new Event('online'));
+  const fail = async () => {
+    throw new TypeError('Network connection lost');
+  };
+  const edit = () =>
+    repo.saveItemSource(id, 'new edit', { key: id, revision: 1 });
   try {
-    h.engine.start();
     await h.engine.retry();
+    h.engine.start();
     await h.drain();
     const confirmed = h.state.lastConfirmed;
     assert(
@@ -180,86 +201,238 @@ async function checkBackgroundConfirmation(
     const states: string[] = [];
     h.engine.subscribe((s) => states.push(s.state));
     h.advance();
-    focused = scenario === 'engine-background-roundtrip';
-    const disconnect = async () => {
-      if (!focused) {
-        h.hook(disconnect);
-        throw new TypeError('Network connection lost');
-      }
-    };
-    h.hook(async () => {
-      if (scenario === 'engine-background-change')
-        await repo.saveItemSource(id, 'new edit', { key: id, revision: 1 });
-      if (scenario === 'engine-background-timeout') {
-        assert(advanceClock, 'paused clock required');
-        h.hook(disconnect);
+    const expectOffline = () =>
+      assert(
+        states.at(-1) === 'offline' &&
+          !states.includes('needs-sync') &&
+          h.state.lastConfirmed === confirmed,
+        'connection loss alone preserves the previous confirmation without warning',
+      );
+    if (scenario === 'stalled-view') {
+      assert(advanceClock, 'paused clock required');
+      const original = repo.assessView.bind(repo);
+      const entered = Promise.withResolvers<void>();
+      const pending =
+        Promise.withResolvers<Awaited<ReturnType<typeof original>>>();
+      h.hook(async () => {
+        repo.assessView = () => {
+          repo.assessView = original;
+          entered.resolve();
+          return ScratchtreeDatabase.Promise.resolve(pending.promise);
+        };
         await advanceClock(10000);
-        return;
+      });
+      socket('disconnected');
+      await entered.promise;
+      let released = false;
+      const drained = h.queue(async () => {
+        released = true;
+        return h.state.state;
+      });
+      await advanceClock(2000);
+      const bounded = released;
+      pending.resolve(await original());
+      const atBarrier = await drained;
+      assert(
+        bounded && atBarrier === 'needs-sync' && !states.includes('offline'),
+        'failed local verification releases the queue and cannot publish late Offline ' +
+          JSON.stringify({ bounded, atBarrier, states }),
+      );
+      return;
+    }
+    focused = !scenario.startsWith('background-');
+    h.hook(async () => {
+      switch (scenario) {
+        case 'remote-during-failure':
+          h.server.notes[0].markdown = 'Incoming while disconnecting';
+          h.server.notes[0].updatedAt++;
+          await db.notes.put(h.server.notes[0]);
+          h.hook(fail);
+          break;
+        case 'change':
+          await edit();
+          break;
+        case 'invalid':
+          return new Response('{');
+        case 'http':
+          return new Response(null, { status: 401 });
+        case 'cleanup':
+          h.hook(fail);
+          return;
+        case 'stream-loss':
+        case 'body':
+          return new Response(
+            new ReadableStream({
+              start(controller) {
+                if (scenario === 'stream-loss') {
+                  Object.defineProperty(navigator, 'onLine', {
+                    value: false,
+                    configurable: true,
+                  });
+                }
+                controller.error(new TypeError('Unreadable response body'));
+              },
+            }),
+          );
+        case 'late-body':
+        case 'overlap':
+        case 'socket':
+          return;
+        case 'background-inflight':
+          resume();
+          break;
+        case 'background-timeout': {
+          assert(advanceClock, 'paused clock required');
+          const disconnected = async () => {
+            if (!focused) {
+              h.hook(disconnected);
+              await fail();
+            }
+          };
+          h.hook(disconnected);
+          await advanceClock(10000);
+          return;
+        }
       }
-      if (scenario === 'engine-background-invalid') return new Response('{');
-      if (scenario === 'engine-background-body')
-        return new Response(
-          new ReadableStream({
-            start(controller) {
-              controller.error(new TypeError('Unreadable response body'));
-            },
-          }),
-        );
-      if (scenario === 'engine-background-roundtrip') {
-        focused = false;
-        window.dispatchEvent(new Event('blur'));
-        resume();
-      }
-      if (scenario === 'engine-background-inflight') resume();
-      throw new TypeError('Network connection lost');
+      return fail();
     });
-    if (scenario === 'engine-background-manual') await h.engine.retry();
-    else socketChanged();
+    if (scenario === 'manual') await h.engine.retry();
+    else socket('disconnected');
     await h.drain();
-    if (
-      [
-        'engine-background-change',
-        'engine-background-invalid',
-        'engine-background-body',
-        'engine-background-manual',
-      ].includes(scenario)
-    ) {
+
+    if (['change', 'invalid', 'body', 'http', 'manual'].includes(scenario)) {
       assert(
         states.includes('needs-sync'),
-        'changed notes, invalid responses, and explicit retries still warn',
+        'actual errors and manual retries still warn',
       );
-      if (scenario === 'engine-background-change')
+      if (scenario === 'change')
         assert(await db.pending.count(), 'unconfirmed edit retained');
       return;
     }
-    if (!focused) {
+    if (scenario === 'background-inflight') {
       assert(
-        h.state.state === 'syncing' && h.state.lastConfirmed === confirmed,
-        'an idle network failure waits quietly with the prior confirmation: ' +
-          JSON.stringify(states),
+        states.includes('offline'),
+        'interruption recognized even if focus returned first',
       );
-      if (scenario === 'engine-background-offline')
+    } else if (!['socket', 'overlap', 'late-body'].includes(scenario))
+      expectOffline();
+
+    switch (scenario) {
+      case 'closed': {
+        h.engine.close();
+        let attempted = false;
         h.hook(async () => {
-          throw new TypeError('Still offline');
+          attempted = true;
         });
-      resume();
-      await h.drain();
+        online();
+        resume();
+        await h.drain();
+        assert(!attempted, 'no retry after close');
+        return;
+      }
+      case 'pending':
+        h.hook(fail);
+        await edit();
+        socket('disconnected');
+        await h.drain();
+        assert(
+          states.includes('needs-sync') && (await db.pending.count()),
+          'new pending work requires attention',
+        );
+        return;
+      case 'incoming':
+      case 'overlap':
+      case 'late-body':
+      case 'delivery-timeout':
+      case 'socket':
+        h.server.notes[0].markdown = 'Edited on another Mac';
+        h.server.notes[0].updatedAt++;
+        states.length = 0;
+        if (scenario === 'late-body') {
+          h.hook(
+            async () =>
+              new Response(
+                new ReadableStream({
+                  start(controller) {
+                    window.dispatchEvent(new Event('offline'));
+                    online();
+                    controller.error(
+                      new TypeError('Old connection was interrupted'),
+                    );
+                  },
+                }),
+              ),
+          );
+          socket('disconnected');
+        } else if (scenario === 'overlap') {
+          // A socket reconnect supersedes the in-flight browser online check.
+          h.hook(async () => socket('connected'));
+          online();
+        } else socket('connected');
+        await h.drain();
+        assert(
+          states.at(-1) === 'syncing' &&
+            !states.includes('up-to-date') &&
+            !states.includes('needs-sync') &&
+            h.state.lastConfirmed === confirmed,
+          'a remote edit awaiting delivery cannot advance confirmation or flash a warning',
+        );
+        if (scenario === 'delivery-timeout') {
+          assert(advanceClock, 'paused clock required');
+          await advanceClock(10001);
+          await h.drain();
+          assert(
+            states.at(-1) === 'needs-sync' &&
+              h.state.lastConfirmed === confirmed,
+            'persistent mismatch needs retry',
+          );
+          return;
+        }
+        await db.notes.put(h.server.notes[0]);
+        socket('connected');
+        break;
+      case 'auto-retry':
+        assert(advanceClock, 'paused clock required');
+        await advanceClock(30001);
+        break;
+      case 'background-offline':
+        h.hook(fail);
+        resume();
+        await h.drain();
+        expectOffline();
+        online();
+        break;
+      case 'reconnect-drop':
+        h.failNextCollection();
+        online();
+        await h.drain();
+        expectOffline();
+        online();
+        break;
+      case 'stream-loss':
+        Reflect.deleteProperty(navigator, 'onLine');
+        online();
+        break;
+      case 'background-inflight':
+        break;
+      case 'foreground':
+        online();
+        break;
+      default:
+        resume();
     }
-    if (scenario === 'engine-background-offline')
-      assert(
-        states.at(-1) === 'needs-sync',
-        'failed foreground recheck needs attention',
-      );
-    else
-      assert(
-        !states.includes('needs-sync') &&
-          states.at(-1) === 'up-to-date' &&
-          h.state.lastConfirmed !== confirmed,
-        'focus confirms silently without a warning flash',
-      );
+    await h.drain();
+    assert(
+      !states.includes('needs-sync') &&
+        states.at(-1) === 'up-to-date' &&
+        h.state.lastConfirmed !== confirmed,
+      'only fresh matching data restores confirmation ' + states.join(', '),
+    );
   } finally {
     h.engine.close();
+    Reflect.deleteProperty(document, 'hidden');
     Reflect.deleteProperty(document, 'hasFocus');
+    if (scenario === 'stream-loss') Reflect.deleteProperty(navigator, 'onLine');
   }
 }
 async function checkConfirmationDeadline(
@@ -632,11 +805,11 @@ export async function run(
       }
       return 'ok';
     }
-    if (scenario.startsWith('engine-background-')) {
-      await checkBackgroundConfirmation(
+    if (scenario.startsWith('connectivity-')) {
+      await checkConnectivity(
         db,
         repo,
-        scenario,
+        scenario.slice('connectivity-'.length),
         advanceConfirmationClock,
       );
       return 'ok';

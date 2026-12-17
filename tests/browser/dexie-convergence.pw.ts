@@ -31,15 +31,29 @@ for (const scenario of [
   'history-confirmation-partial',
   'history-confirmation-unrelated',
   'engine-quiet-status',
-  'engine-background-resume',
-  'engine-background-inflight',
-  'engine-background-roundtrip',
-  'engine-background-body',
-  'engine-background-manual',
-  'engine-background-offline',
-  'engine-background-change',
-  'engine-background-invalid',
-  'engine-background-timeout',
+  'connectivity-foreground',
+  'connectivity-background-resume',
+  'connectivity-background-timeout',
+  'connectivity-background-inflight',
+  'connectivity-background-offline',
+  'connectivity-incoming',
+  'connectivity-delivery-timeout',
+  'connectivity-auto-retry',
+  'connectivity-pending',
+  'connectivity-reconnect-drop',
+  'connectivity-socket',
+  'connectivity-overlap',
+  'connectivity-late-body',
+  'connectivity-closed',
+  'connectivity-body',
+  'connectivity-stream-loss',
+  'connectivity-cleanup',
+  'connectivity-remote-during-failure',
+  'connectivity-stalled-view',
+  'connectivity-manual',
+  'connectivity-change',
+  'connectivity-invalid',
+  'connectivity-http',
   'confirmed-local-successors',
   'overlapping-group-memberships',
   'confirmed-source-during-capture',
@@ -61,7 +75,10 @@ for (const scenario of [
 ])
   test(`confirmation real IndexedDB: ${scenario}`, async ({ page }) => {
     const checksDeadline =
-      scenario === 'engine-background-timeout' ||
+      scenario === 'connectivity-background-timeout' ||
+      scenario === 'connectivity-auto-retry' ||
+      scenario === 'connectivity-stalled-view' ||
+      scenario === 'connectivity-delivery-timeout' ||
       scenario === 'engine-fetch-deadline' ||
       scenario === 'engine-body-deadline';
     if (checksDeadline) {
@@ -69,7 +86,11 @@ for (const scenario of [
       await page.clock.install({ time: start });
       await page.clock.pauseAt(start + 60_000);
       await page.exposeFunction('advanceConfirmationClock', (ms: number) =>
-        page.clock.runFor(ms),
+        // Jump directly to the retry without running unrelated Dexie timers
+        // against a simulated 30 seconds of IndexedDB latency.
+        scenario === 'connectivity-auto-retry'
+          ? page.clock.fastForward(ms)
+          : page.clock.runFor(ms),
       );
     }
     await page.goto('/?fixture');

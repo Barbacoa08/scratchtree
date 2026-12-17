@@ -32,7 +32,7 @@ export type AuthPort = {
   mergeNotes?(): Promise<void>;
 };
 export type SyncState = {
-  state: 'local-only' | 'needs-sync' | 'syncing' | 'up-to-date';
+  state: 'local-only' | 'offline' | 'needs-sync' | 'syncing' | 'up-to-date';
   lastConfirmed: number | null;
   detail: string | null;
   recoveries: number;

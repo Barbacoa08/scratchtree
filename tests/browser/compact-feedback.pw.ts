@@ -9,7 +9,7 @@ const composer = (page: Page) =>
 
 async function sync(
   page: Page,
-  state: 'needs-sync' | 'syncing' | 'up-to-date',
+  state: 'needs-sync' | 'syncing' | 'up-to-date' | 'offline',
   detail: string | null = null,
 ) {
   await page.evaluate((value) => (window as any).authUiFixture.setSync(value), {
@@ -24,6 +24,36 @@ test.beforeEach(async ({ page }) => {
   await page.goto('/?fixture&authFixture');
   await composer(page).waitFor();
   await page.clock.pauseAt(new Date('2026-01-01T12:01:00Z'));
+});
+
+test('Offline stays in Details without a compact warning or completion', async ({
+  page,
+}) => {
+  await composer(page).focus();
+  await page.evaluate(() =>
+    (window as any).authUiFixture.setSync({
+      state: 'offline',
+      lastConfirmed: Date.UTC(2026, 0, 1),
+      recoveries: 1,
+    }),
+  );
+  await page.clock.runFor(4000);
+  await expect(panel(page)).toHaveCount(0);
+  await expect(composer(page)).toBeFocused();
+  await page.getByRole('button', { name: 'Show Details' }).click();
+  await expect(
+    page.getByRole('status').filter({ hasText: 'Offline' }),
+  ).toBeVisible();
+  await page.getByText('Sync details', { exact: true }).click();
+  await expect(page.getByText(/Last confirmed/)).toBeVisible();
+  await expect(
+    page.getByRole('button', { name: 'Recovery options' }),
+  ).toBeVisible();
+  await page.getByRole('button', { name: 'Hide Details' }).click();
+  await sync(page, 'syncing');
+  await sync(page, 'up-to-date');
+  await page.clock.runFor(1000);
+  await expect(panel(page)).toHaveCount(0);
 });
 
 test('short warnings leave no panel, hidden Retry, or delayed completion', async ({

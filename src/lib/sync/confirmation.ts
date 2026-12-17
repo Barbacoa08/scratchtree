@@ -279,6 +279,23 @@ export interface RemoteReadOptions {
 }
 // Keep transport interruptions distinct from unreadable or invalid responses.
 export class ConfirmationInterrupted extends Error {}
+
+async function readBody(response: Response): Promise<unknown> {
+  try {
+    return await response.json();
+  } catch (error) {
+    // An unreadable body alone may be corrupt. Require independent evidence
+    // of disconnection before treating a stream failure as an interruption.
+    if (
+      error instanceof TypeError &&
+      typeof navigator !== 'undefined' &&
+      navigator.onLine === false
+    )
+      throw new ConfirmationInterrupted('Server confirmation was interrupted.');
+    throw error;
+  }
+}
+
 async function withRemoteAbort<T>(
   options: RemoteReadOptions,
   work: (send: typeof fetch) => Promise<T>,
@@ -355,7 +372,7 @@ export async function readRemoteRow(
       );
       if (filtered.status !== 200)
         throw new Error('Server confirmation is unavailable.');
-      const rows: unknown = await filtered.json();
+      const rows = await readBody(filtered);
       if (
         !Array.isArray(rows) ||
         rows.length > 1 ||
@@ -366,7 +383,7 @@ export async function readRemoteRow(
     }
     if (response.status !== 200)
       throw new Error('Server confirmation is unavailable.');
-    const value: unknown = await response.json();
+    const value = await readBody(response);
     if (!exact(value)) throw new Error('Invalid server row identity.');
     return value;
   });
@@ -390,7 +407,7 @@ export async function readRemoteEpochRows(
       response.headers.has('link')
     )
       throw new Error('Incomplete server confirmation.');
-    return response.json();
+    return readBody(response);
   });
   if (!Array.isArray(values)) throw new Error('Invalid server library.');
   if (values.some((value) => !record(value) || value.epoch !== epoch))
