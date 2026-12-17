@@ -1,10 +1,10 @@
 {
-  "version": "0.4.11",
-  "notes": "Centers standalone Markdown rules and single-row hyperlinks in note and tree cards.",
+  "version": "0.4.12",
+  "notes": "Keeps tree icons and grips aligned with collapsed previews, fixes color lines in search, and checks for incoming edits after a quiet sync interruption.",
   "platforms": {
     "darwin-aarch64": {
-      "url": "https://github.com/Barbacoa08/scratchtree/releases/download/v0.4.11/Scratchtree-0.4.11-aarch64.app.tar.gz",
-      "signature": "dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIHRhdXJpIHNlY3JldCBrZXkKUlVUaW83ZFZDaDRveEJmbTF2anMyU2gyMFBLQXU1SVlQUVNkZ215dFhubU1iVE5JQzJRZVBZejZuMGY3dlk4bnpOUmRjc2ZTN1NCNnNjeTJBM0c0cGJpMFdzd2JqZmdFVmdJPQp0cnVzdGVkIGNvbW1lbnQ6IHRpbWVzdGFtcDoxNzk3Mzk0Mzg0CWZpbGU6U2NyYXRjaHRyZWUtMC40LjExLWFhcmNoNjQuYXBwLnRhci5negl2ZXJzaW9uOjAuNC4xMQo3cnNNWVdGY3lNZzcvTVhkR3BFbUtTQzBNTStkMHdyM1AyNExLSmRyVElQR0NOMFFWNlErYWI0c0t4RDh2TkZsbE1FaG1TWlhaRVFvSExnaGxSMzJBZz09Cg=="
+      "url": "https://github.com/Barbacoa08/scratchtree/releases/download/v0.4.12/Scratchtree-0.4.12-aarch64.app.tar.gz",
+      "signature": "dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIHRhdXJpIHNlY3JldCBrZXkKUlVUaW83ZFZDaDRveEdVSk5PdmFjUlhZeDAwZTdmeEFvNmx2OGMxeVlYMUNTVmJaRUhyekJNdjhnZUFTZE9VSXNpVHk1c3J3NGVBRHArZENtL0NVeUNxZlZIR3UxYm5Kd2dVPQp0cnVzdGVkIGNvbW1lbnQ6IHRpbWVzdGFtcDoxNzk3NDcwOTY1CWZpbGU6U2NyYXRjaHRyZWUtMC40LjEyLWFhcmNoNjQuYXBwLnRhci5negl2ZXJzaW9uOjAuNC4xMgozMmpTbnA0TmswWmp4bWFuTkNqTXk1a3VtTGdad3VRZ1JLK2pnT1N3UkV5UCsxalRNZlZzMVc4WEtiU3dTT1FYa1Z3N2hWNkFydlV3cHNuVUNqekpDUT09Cg=="
     }
   }
 }
