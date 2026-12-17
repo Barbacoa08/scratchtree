@@ -57,7 +57,7 @@ async function remoteHarness(db: ScratchtreeDatabase, repo: DexieRepository) {
       },
     },
   });
-  let before: (() => Promise<void>) | null = null,
+  let before: (() => Promise<void | Response>) | null = null,
     beforeExact: (() => Promise<void>) | null = null,
     clock = Date.now(),
     collections = 0;
@@ -65,7 +65,8 @@ async function remoteHarness(db: ScratchtreeDatabase, repo: DexieRepository) {
     if (before) {
       const hook = before;
       before = null;
-      await hook();
+      const response = await hook();
+      if (response) return response;
     }
     const path = new URL(String(input)).pathname.split('/'),
       table = path[2],
@@ -98,11 +99,12 @@ async function remoteHarness(db: ScratchtreeDatabase, repo: DexieRepository) {
       ? new Response('', { status: 404 })
       : new Response(JSON.stringify(value));
   };
+  const queue = serial();
   const engine = new SyncEngine({
     db,
     repository: repo,
     files,
-    serialize: serial(),
+    serialize: queue,
     onInvalidation: () => {},
     fetch: fetcher,
     now: () => clock,
@@ -112,6 +114,11 @@ async function remoteHarness(db: ScratchtreeDatabase, repo: DexieRepository) {
   return {
     server,
     engine,
+    async drain() {
+      // Let an automatic turn finish and enqueue its coalesced follow-up.
+      await queue(async () => {});
+      await queue(async () => {});
+    },
     get collections() {
       return collections;
     },
@@ -121,7 +128,7 @@ async function remoteHarness(db: ScratchtreeDatabase, repo: DexieRepository) {
     advance() {
       clock += 1000;
     },
-    hook(work: () => Promise<void>) {
+    hook(work: () => Promise<void | Response>) {
       before = work;
     },
     hookExact(work: () => Promise<void>) {
@@ -132,6 +139,128 @@ async function remoteHarness(db: ScratchtreeDatabase, repo: DexieRepository) {
         server.witnesses.set(row.id, row);
     },
   };
+}
+async function checkBackgroundConfirmation(
+  db: ScratchtreeDatabase,
+  repo: DexieRepository,
+  scenario: string,
+  advanceClock?: (ms: number) => Promise<void>,
+) {
+  const h = await remoteHarness(db, repo);
+  const idle = { subscribe: () => ({ unsubscribe() {} }) };
+  let socketChanged!: () => void;
+  Object.assign(db.cloud, {
+    events: { syncComplete: idle },
+    syncState: idle,
+    webSocketStatus: {
+      subscribe(listener: () => void) {
+        socketChanged = listener;
+        return { unsubscribe() {} };
+      },
+    },
+  });
+  let focused = true;
+  Object.defineProperty(document, 'hasFocus', {
+    configurable: true,
+    value: () => focused,
+  });
+  const resume = () => {
+    focused = true;
+    window.dispatchEvent(new Event('focus'));
+  };
+  try {
+    h.engine.start();
+    await h.engine.retry();
+    await h.drain();
+    const confirmed = h.state.lastConfirmed;
+    assert(
+      confirmed && !(await db.pending.count()),
+      'confirmed before going idle',
+    );
+    const states: string[] = [];
+    h.engine.subscribe((s) => states.push(s.state));
+    h.advance();
+    focused = scenario === 'engine-background-roundtrip';
+    const disconnect = async () => {
+      if (!focused) {
+        h.hook(disconnect);
+        throw new TypeError('Network connection lost');
+      }
+    };
+    h.hook(async () => {
+      if (scenario === 'engine-background-change')
+        await repo.saveItemSource(id, 'new edit', { key: id, revision: 1 });
+      if (scenario === 'engine-background-timeout') {
+        assert(advanceClock, 'paused clock required');
+        h.hook(disconnect);
+        await advanceClock(10000);
+        return;
+      }
+      if (scenario === 'engine-background-invalid') return new Response('{');
+      if (scenario === 'engine-background-body')
+        return new Response(
+          new ReadableStream({
+            start(controller) {
+              controller.error(new TypeError('Unreadable response body'));
+            },
+          }),
+        );
+      if (scenario === 'engine-background-roundtrip') {
+        focused = false;
+        window.dispatchEvent(new Event('blur'));
+        resume();
+      }
+      if (scenario === 'engine-background-inflight') resume();
+      throw new TypeError('Network connection lost');
+    });
+    if (scenario === 'engine-background-manual') await h.engine.retry();
+    else socketChanged();
+    await h.drain();
+    if (
+      [
+        'engine-background-change',
+        'engine-background-invalid',
+        'engine-background-body',
+        'engine-background-manual',
+      ].includes(scenario)
+    ) {
+      assert(
+        states.includes('needs-sync'),
+        'changed notes, invalid responses, and explicit retries still warn',
+      );
+      if (scenario === 'engine-background-change')
+        assert(await db.pending.count(), 'unconfirmed edit retained');
+      return;
+    }
+    if (!focused) {
+      assert(
+        h.state.state === 'syncing' && h.state.lastConfirmed === confirmed,
+        'an idle network failure waits quietly with the prior confirmation: ' +
+          JSON.stringify(states),
+      );
+      if (scenario === 'engine-background-offline')
+        h.hook(async () => {
+          throw new TypeError('Still offline');
+        });
+      resume();
+      await h.drain();
+    }
+    if (scenario === 'engine-background-offline')
+      assert(
+        states.at(-1) === 'needs-sync',
+        'failed foreground recheck needs attention',
+      );
+    else
+      assert(
+        !states.includes('needs-sync') &&
+          states.at(-1) === 'up-to-date' &&
+          h.state.lastConfirmed !== confirmed,
+        'focus confirms silently without a warning flash',
+      );
+  } finally {
+    h.engine.close();
+    Reflect.deleteProperty(document, 'hasFocus');
+  }
 }
 async function checkConfirmationDeadline(
   db: ScratchtreeDatabase,
@@ -501,6 +630,15 @@ export async function run(
       } finally {
         h.engine.close();
       }
+      return 'ok';
+    }
+    if (scenario.startsWith('engine-background-')) {
+      await checkBackgroundConfirmation(
+        db,
+        repo,
+        scenario,
+        advanceConfirmationClock,
+      );
       return 'ok';
     }
     if (scenario === 'engine-quiet-status') {

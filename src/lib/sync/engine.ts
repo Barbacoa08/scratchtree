@@ -26,6 +26,7 @@ import type { BackupFiles } from '../platform/backup-files';
 import type { SyncPort, SyncState } from './service-types';
 import {
   classifyOutcome,
+  ConfirmationInterrupted,
   witnessMatches,
   readRemoteRow,
   readRemoteOutcome,
@@ -44,6 +45,8 @@ import {
   cleanupResolvedWitness,
   recoveryChunks,
 } from './recovery';
+const inBackground = () =>
+  typeof document !== 'undefined' && (document.hidden || !document.hasFocus());
 const MAX_STRUCTURE_RECEIPTS = 10;
 const MAX_METADATA_RECEIPTS = 8;
 const structureDigest = (view: RemoteLibrary) =>
@@ -131,6 +134,8 @@ export class SyncEngine implements SyncPort {
   private closed = false;
   private scheduled = false;
   private rerun = false;
+  private retryOnResume = false;
+  private backgroundVisits = 0;
   private started = false;
   private baseline: { shared: SharedEnvelope; key: string } | null = null;
   private active: AbortController | null = null;
@@ -182,6 +187,20 @@ export class SyncEngine implements SyncPort {
     });
     this.subscriptions.push(() => changes.unsubscribe());
     if (this.options.db.cloudEnabled) {
+      if (typeof window !== 'undefined') {
+        const activityChanged = (event: Event) => {
+          if (event.type === 'blur' || inBackground()) this.backgroundVisits++;
+          else if (this.retryOnResume) this.schedule();
+        };
+        window.addEventListener('blur', activityChanged);
+        window.addEventListener('focus', activityChanged);
+        document.addEventListener('visibilitychange', activityChanged);
+        this.subscriptions.push(() => {
+          window.removeEventListener('blur', activityChanged);
+          window.removeEventListener('focus', activityChanged);
+          document.removeEventListener('visibilitychange', activityChanged);
+        });
+      }
       const a = this.options.db.cloud.events.syncComplete.subscribe(() =>
         this.schedule(),
       );
@@ -219,7 +238,7 @@ export class SyncEngine implements SyncPort {
     this.rerun = false;
     let more = false;
     void this.options
-      .serialize(() => this.confirm())
+      .serialize(() => this.confirm('automatic'))
       .then((value) => {
         more = value;
       })
@@ -245,12 +264,12 @@ export class SyncEngine implements SyncPort {
   }
   retry() {
     return this.options
-      .serialize(() => this.confirm())
+      .serialize(() => this.confirm('retry'))
       .then((more) => {
         if (more) this.schedule();
       });
   }
-  private async confirm(): Promise<boolean> {
+  private async confirm(trigger: 'automatic' | 'retry'): Promise<boolean> {
     if (this.closed) return false;
     const controller = new AbortController(),
       generation = ++this.generation;
@@ -261,7 +280,8 @@ export class SyncEngine implements SyncPort {
     );
     const timer = setTimeout(() => controller.abort(), duration);
     try {
-      const more = await this.confirmTurn(controller.signal);
+      const more = await this.confirmTurn(controller.signal, trigger);
+      if (this.retryOnResume) return false;
       if (controller.signal.aborted && !this.closed) {
         this.patch({
           state: 'needs-sync',
@@ -287,7 +307,14 @@ export class SyncEngine implements SyncPort {
       if (this.active === controller) this.active = null;
     }
   }
-  private async confirmTurn(signal: AbortSignal) {
+  private async confirmTurn(
+    signal: AbortSignal,
+    trigger: 'automatic' | 'retry',
+  ) {
+    const startedInBackground = inBackground();
+    const visits = this.backgroundVisits;
+    const deferred = this.retryOnResume;
+    this.retryOnResume = false;
     const { db, repository } = this.options;
     if (this.closed) return;
     const recoveries = await db.recovery.count();
@@ -329,14 +356,13 @@ export class SyncEngine implements SyncPort {
     };
     // Receipt cleanup and device-only changes can schedule a turn without
     // changing the previously confirmed shared view.
-    if (
-      this.state.state !== 'up-to-date' ||
-      local.pendingCount !== 0 ||
-      !this.baseline ||
-      local.shared.epoch !== currentEpoch ||
-      this.baseline.key !== sharedKey(local.shared)
-    )
-      announceSync();
+    const unchanged =
+      (this.state.state === 'up-to-date' ||
+        (deferred && this.state.state === 'syncing')) &&
+      local.pendingCount === 0 &&
+      local.shared.epoch === currentEpoch &&
+      this.baseline?.key === sharedKey(local.shared);
+    if (!unchanged) announceSync();
     const options = {
       databaseUrl,
       token: user.accessToken,
@@ -344,9 +370,43 @@ export class SyncEngine implements SyncPort {
       signal,
     };
     try {
-      if (
-        (await readRemoteEpoch(options, repository.libraryId)) !== currentEpoch
-      ) {
+      // A socket change can wake a confirmed, idle workspace. Only a failed
+      // connectivity check qualifies, never a write, merge, or explicit retry.
+      let remoteEpoch: string;
+      try {
+        remoteEpoch = await readRemoteEpoch(options, repository.libraryId);
+      } catch (error) {
+        if (this.closed) return false;
+        if (
+          trigger !== 'automatic' ||
+          !unchanged ||
+          !(error instanceof ConfirmationInterrupted) ||
+          (!startedInBackground &&
+            visits === this.backgroundVisits &&
+            !inBackground())
+        )
+          throw error;
+
+        // Local writes can finish during the request. Revalidate before
+        // deferring and keep the previous confirmation time until success.
+        const current = await this.confirmableView();
+        if (!current || this.closed) return false;
+        if (
+          current.pendingCount ||
+          this.baseline?.key !== sharedKey(current.shared) ||
+          this.state.state === 'needs-sync'
+        )
+          throw error;
+        this.retryOnResume = true;
+        this.patch({
+          state: 'syncing',
+          detail: null,
+          recoveries: current.recoveries,
+        });
+        if (!inBackground()) this.schedule();
+        return false;
+      }
+      if (remoteEpoch !== currentEpoch) {
         this.baseline = null;
         announceSync();
       }

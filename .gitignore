@@ -8,6 +8,7 @@
 !.env.*.example
 
 # Task-local research, plans, reviews, and generated evidence.
+.local/tmp/
 .projects/*
 !.projects/README.md
 

@@ -31,6 +31,15 @@ for (const scenario of [
   'history-confirmation-partial',
   'history-confirmation-unrelated',
   'engine-quiet-status',
+  'engine-background-resume',
+  'engine-background-inflight',
+  'engine-background-roundtrip',
+  'engine-background-body',
+  'engine-background-manual',
+  'engine-background-offline',
+  'engine-background-change',
+  'engine-background-invalid',
+  'engine-background-timeout',
   'confirmed-local-successors',
   'overlapping-group-memberships',
   'confirmed-source-during-capture',
@@ -52,6 +61,7 @@ for (const scenario of [
 ])
   test(`confirmation real IndexedDB: ${scenario}`, async ({ page }) => {
     const checksDeadline =
+      scenario === 'engine-background-timeout' ||
       scenario === 'engine-fetch-deadline' ||
       scenario === 'engine-body-deadline';
     if (checksDeadline) {
