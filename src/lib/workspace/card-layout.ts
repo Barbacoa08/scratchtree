@@ -36,7 +36,8 @@ export function cardLayout(card: CardPresentation) {
     singleSavedRow,
     centerSingleRow,
     // Search can keep a hidden full body for measurement without clipping the excerpt.
-    multilineMarker: saved && card.rows > 1 && (!overflow || card.expanded),
+    multilineMarker:
+      saved && !card.context && card.rows > 1 && (!overflow || card.expanded),
     previewCollapsed: saved && overflow && !card.expanded && !card.context,
   };
 }

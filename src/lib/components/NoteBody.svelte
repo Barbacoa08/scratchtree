@@ -199,10 +199,6 @@
           layout.previewCollapsed &&
           (rect.bottom <= previewTop || rect.top >= previewBottom);
       }
-      onmarkerlayout?.(
-        layout.multilineMarker,
-        body.offsetTop + bodyRect.height,
-      );
     } else if (editing) {
       const line = measureEditLine(content, alignedSource !== undefined);
       if (line)
@@ -216,10 +212,12 @@
       editorOverflow =
         naturalHeight > parseFloat(style.lineHeight) * PREVIEW_ROWS + 1;
       measureEditorMarker(content, bodyRect);
+      return;
     } else {
       // A search excerpt can replace the entire measured Markdown view.
       publishCenter(undefined);
     }
+    onmarkerlayout?.(layout.multilineMarker, body.offsetTop + bodyRect.height);
   }
   function measureEditorMarker(
     content: HTMLElement | null | undefined,

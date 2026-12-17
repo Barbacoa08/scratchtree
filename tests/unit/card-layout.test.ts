@@ -44,6 +44,9 @@ test('collapse begins after five rows and context takes precedence over clipping
   });
   expect(cardLayout({ ...long, expanded: true }).multilineMarker).toBe(true);
   expect(
+    cardLayout({ ...long, expanded: true, context: true }).multilineMarker,
+  ).toBe(false);
+  expect(
     cardLayout({ ...saved, rows: 0, source: 'rule' }).centerSingleRow,
   ).toBe(true);
   expect(

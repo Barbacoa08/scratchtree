@@ -145,6 +145,12 @@ test('search excerpts discard the previous gutter anchor and hidden body marker'
           color: 'green',
           markdown: 'Wrappedneedle ' + 'long label '.repeat(100),
         },
+        {
+          id: crypto.randomUUID(),
+          kind: 'note',
+          color: 'blue',
+          markdown: 'Summary\nOne\nTwo\nThree\nFour\nFive\nNoteneedle',
+        },
       ],
       drafts: [],
       undoDeleteIds: [],
@@ -168,14 +174,34 @@ test('search excerpts discard the previous gutter anchor and hidden body marker'
           slot.getBoundingClientRect().top -
           slot.closest('article')!.getBoundingClientRect().top,
       );
+  await card.getByRole('button', { name: 'Expand note' }).click();
+  await expect(
+    card.getByRole('button', { name: 'Collapse note' }),
+  ).toBeVisible();
+  await expect(card.locator('.note-color')).toBeVisible();
   const titleTop = await gutterTop();
   await search.fill('laterneedle');
   await expect(card.locator('.match-context')).toContainText('Laterneedle');
   await expect.poll(gutterTop).toBeLessThan(titleTop - 1);
+  await expect(card.locator('.note-color')).toBeHidden();
   const excerptTop = await gutterTop();
   await search.fill('wrappedneedle');
   await expect(card.locator('.match-title')).toContainText('Wrappedneedle');
   await search.fill('laterneedle');
   await expect(card.locator('.match-context')).toContainText('Laterneedle');
   await expect.poll(gutterTop).toBe(excerptTop);
+
+  // A note has no tree icon. Its stripe follows the current excerpt.
+  await search.fill('noteneedle');
+  await expect(card.locator('.match-context')).toContainText('Noteneedle');
+  await expect(card.locator('.note-color')).toBeVisible();
+  await expect
+    .poll(() =>
+      card.evaluate((node) => {
+        const bottom = (selector: string) =>
+          node.querySelector(selector)!.getBoundingClientRect().bottom;
+        return Math.abs(bottom('.note-color') - bottom('.note-body'));
+      }),
+    )
+    .toBeLessThan(1);
 });
