@@ -277,25 +277,61 @@ export interface RemoteReadOptions {
   fetch?: typeof fetch;
   signal?: AbortSignal;
 }
+// Keep transport interruptions distinct from unreadable or invalid responses.
+export class ConfirmationInterrupted extends Error {}
+
+async function readBody(response: Response): Promise<unknown> {
+  try {
+    return await response.json();
+  } catch (error) {
+    // An unreadable body alone may be corrupt. Require independent evidence
+    // of disconnection before treating a stream failure as an interruption.
+    if (
+      error instanceof TypeError &&
+      typeof navigator !== 'undefined' &&
+      navigator.onLine === false
+    )
+      throw new ConfirmationInterrupted('Server confirmation was interrupted.');
+    throw error;
+  }
+}
+
 async function withRemoteAbort<T>(
   options: RemoteReadOptions,
   work: (send: typeof fetch) => Promise<T>,
 ): Promise<T> {
   const own = options.signal ? null : new AbortController(),
     signal = options.signal ?? own!.signal;
-  if (signal.aborted) throw new Error('Server confirmation was stopped.');
+  if (signal.aborted)
+    throw new ConfirmationInterrupted('Server confirmation was stopped.');
   const timer = own ? setTimeout(() => own.abort(), 10000) : undefined;
   let rejectAbort: (error: Error) => void = () => {};
   const aborted = new Promise<never>((_, reject) => {
     rejectAbort = reject;
   });
   const onAbort = () =>
-    rejectAbort(new Error('Server confirmation was stopped.'));
+    rejectAbort(
+      new ConfirmationInterrupted('Server confirmation was stopped.'),
+    );
   signal.addEventListener('abort', onAbort, { once: true });
   const send: typeof fetch = async (input, init) => {
-    if (signal.aborted) throw new Error('Server confirmation was stopped.');
-    const response = await (options.fetch ?? fetch)(input, { ...init, signal });
-    if (signal.aborted) throw new Error('Server confirmation was stopped.');
+    if (signal.aborted)
+      throw new ConfirmationInterrupted('Server confirmation was stopped.');
+    let response: Response;
+    try {
+      response = await (options.fetch ?? fetch)(input, { ...init, signal });
+    } catch (error) {
+      if (
+        error instanceof TypeError ||
+        (error instanceof DOMException && error.name === 'AbortError')
+      )
+        throw new ConfirmationInterrupted(
+          'Server confirmation is unavailable.',
+        );
+      throw error;
+    }
+    if (signal.aborted)
+      throw new ConfirmationInterrupted('Server confirmation was stopped.');
     return response;
   };
   try {
@@ -336,7 +372,7 @@ export async function readRemoteRow(
       );
       if (filtered.status !== 200)
         throw new Error('Server confirmation is unavailable.');
-      const rows: unknown = await filtered.json();
+      const rows = await readBody(filtered);
       if (
         !Array.isArray(rows) ||
         rows.length > 1 ||
@@ -347,7 +383,7 @@ export async function readRemoteRow(
     }
     if (response.status !== 200)
       throw new Error('Server confirmation is unavailable.');
-    const value: unknown = await response.json();
+    const value = await readBody(response);
     if (!exact(value)) throw new Error('Invalid server row identity.');
     return value;
   });
@@ -371,7 +407,7 @@ export async function readRemoteEpochRows(
       response.headers.has('link')
     )
       throw new Error('Incomplete server confirmation.');
-    return response.json();
+    return readBody(response);
   });
   if (!Array.isArray(values)) throw new Error('Invalid server library.');
   if (values.some((value) => !record(value) || value.epoch !== epoch))

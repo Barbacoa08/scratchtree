@@ -128,12 +128,14 @@
   }
   const icons = {
     'local-only': 'monitor',
+    offline: 'monitor',
     'needs-sync': 'warning',
     syncing: 'sync',
     'up-to-date': 'check',
   } as const;
   const labels = {
     'local-only': 'Local only',
+    offline: 'Offline',
     'needs-sync': 'Sync needs attention',
     syncing: 'Syncing',
     'up-to-date': 'Up to date',

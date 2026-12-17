@@ -26,6 +26,7 @@ import type { BackupFiles } from '../platform/backup-files';
 import type { SyncPort, SyncState } from './service-types';
 import {
   classifyOutcome,
+  ConfirmationInterrupted,
   witnessMatches,
   readRemoteRow,
   readRemoteOutcome,
@@ -44,6 +45,11 @@ import {
   cleanupResolvedWitness,
   recoveryChunks,
 } from './recovery';
+const inBackground = () =>
+  typeof document !== 'undefined' && (document.hidden || !document.hasFocus());
+const OFFLINE_ASSESSMENT_MS = 1500;
+const OFFLINE_RECHECK_MS = 30000;
+const INCOMING_GRACE_MS = 10000;
 const MAX_STRUCTURE_RECEIPTS = 10;
 const MAX_METADATA_RECEIPTS = 8;
 const structureDigest = (view: RemoteLibrary) =>
@@ -131,6 +137,11 @@ export class SyncEngine implements SyncPort {
   private closed = false;
   private scheduled = false;
   private rerun = false;
+  private connectionRevision = 0;
+  private reconnecting = false;
+  private resumes = 0;
+  private offlineTimer?: ReturnType<typeof setTimeout>;
+  private deliveryTimer?: ReturnType<typeof setTimeout>;
   private started = false;
   private baseline: { shared: SharedEnvelope; key: string } | null = null;
   private active: AbortController | null = null;
@@ -149,6 +160,14 @@ export class SyncEngine implements SyncPort {
   }
   private patch(value: Partial<SyncState>) {
     if (this.closed) return;
+    if (value.state && value.state !== 'offline') {
+      clearTimeout(this.offlineTimer);
+      this.offlineTimer = undefined;
+    }
+    if (value.state && value.state !== 'syncing') {
+      clearTimeout(this.deliveryTimer);
+      this.deliveryTimer = undefined;
+    }
     this.state = { ...this.state, ...value };
     for (const listener of this.listeners) listener(this.state);
   }
@@ -182,21 +201,53 @@ export class SyncEngine implements SyncPort {
     });
     this.subscriptions.push(() => changes.unsubscribe());
     if (this.options.db.cloudEnabled) {
+      if (typeof window !== 'undefined') {
+        const resume = () => {
+          if (inBackground()) return;
+          this.resumes++;
+          if (this.state.state === 'offline') this.schedule();
+        };
+        const networkChanged = () => this.checkConnection();
+        window.addEventListener('focus', resume);
+        document.addEventListener('visibilitychange', resume);
+        window.addEventListener('offline', networkChanged);
+        window.addEventListener('online', networkChanged);
+        this.subscriptions.push(() => {
+          window.removeEventListener('focus', resume);
+          document.removeEventListener('visibilitychange', resume);
+          window.removeEventListener('offline', networkChanged);
+          window.removeEventListener('online', networkChanged);
+        });
+      }
       const a = this.options.db.cloud.events.syncComplete.subscribe(() =>
         this.schedule(),
       );
       const b = this.options.db.cloud.syncState.subscribe(() =>
         this.schedule(),
       );
-      const c = this.options.db.cloud.webSocketStatus.subscribe(() =>
-        this.schedule(),
-      );
+      let disconnected = false;
+      const c = this.options.db.cloud.webSocketStatus.subscribe((status) => {
+        if (status === 'error' || status === 'disconnected')
+          disconnected = true;
+        if (status === 'connected' && disconnected) {
+          disconnected = false;
+          this.checkConnection();
+        } else this.schedule();
+      });
       this.subscriptions.push(
         () => a.unsubscribe(),
         () => b.unsubscribe(),
         () => c.unsubscribe(),
       );
     }
+    this.schedule();
+  }
+  // A library epoch survives ordinary edits on other devices. After an
+  // interruption, require a fresh shared view even if no writes are queued.
+  private checkConnection() {
+    this.connectionRevision++;
+    this.reconnecting = true;
+    this.baseline = null;
     this.schedule();
   }
   private invalidate() {
@@ -219,7 +270,7 @@ export class SyncEngine implements SyncPort {
     this.rerun = false;
     let more = false;
     void this.options
-      .serialize(() => this.confirm())
+      .serialize(() => this.confirm('automatic'))
       .then((value) => {
         more = value;
       })
@@ -236,6 +287,8 @@ export class SyncEngine implements SyncPort {
   }
   close() {
     this.closed = true;
+    clearTimeout(this.offlineTimer);
+    clearTimeout(this.deliveryTimer);
     this.generation++;
     this.active?.abort();
     this.rerun = false;
@@ -245,12 +298,12 @@ export class SyncEngine implements SyncPort {
   }
   retry() {
     return this.options
-      .serialize(() => this.confirm())
+      .serialize(() => this.confirm('retry'))
       .then((more) => {
         if (more) this.schedule();
       });
   }
-  private async confirm(): Promise<boolean> {
+  private async confirm(trigger: 'automatic' | 'retry'): Promise<boolean> {
     if (this.closed) return false;
     const controller = new AbortController(),
       generation = ++this.generation;
@@ -261,7 +314,8 @@ export class SyncEngine implements SyncPort {
     );
     const timer = setTimeout(() => controller.abort(), duration);
     try {
-      const more = await this.confirmTurn(controller.signal);
+      const more = await this.confirmTurn(controller.signal, trigger);
+      if (more === 'handled') return false;
       if (controller.signal.aborted && !this.closed) {
         this.patch({
           state: 'needs-sync',
@@ -287,7 +341,13 @@ export class SyncEngine implements SyncPort {
       if (this.active === controller) this.active = null;
     }
   }
-  private async confirmTurn(signal: AbortSignal) {
+  private async confirmTurn(
+    signal: AbortSignal,
+    trigger: 'automatic' | 'retry',
+  ) {
+    const resumes = this.resumes;
+    const connection = this.connectionRevision;
+    const wasOffline = this.state.state === 'offline';
     const { db, repository } = this.options;
     if (this.closed) return;
     const recoveries = await db.recovery.count();
@@ -329,14 +389,17 @@ export class SyncEngine implements SyncPort {
     };
     // Receipt cleanup and device-only changes can schedule a turn without
     // changing the previously confirmed shared view.
-    if (
-      this.state.state !== 'up-to-date' ||
-      local.pendingCount !== 0 ||
-      !this.baseline ||
-      local.shared.epoch !== currentEpoch ||
-      this.baseline.key !== sharedKey(local.shared)
-    )
-      announceSync();
+    const unchanged =
+      this.state.state === 'up-to-date' &&
+      local.pendingCount === 0 &&
+      local.shared.epoch === currentEpoch &&
+      this.baseline?.key === sharedKey(local.shared);
+    const idle =
+      trigger === 'automatic' &&
+      !local.pendingCount &&
+      this.state.state !== 'needs-sync' &&
+      local.shared.epoch === currentEpoch;
+    if (!unchanged && !(wasOffline && idle)) announceSync();
     const options = {
       databaseUrl,
       token: user.accessToken,
@@ -344,9 +407,8 @@ export class SyncEngine implements SyncPort {
       signal,
     };
     try {
-      if (
-        (await readRemoteEpoch(options, repository.libraryId)) !== currentEpoch
-      ) {
+      const remoteEpoch = await readRemoteEpoch(options, repository.libraryId);
+      if (remoteEpoch !== currentEpoch) {
         this.baseline = null;
         announceSync();
       }
@@ -620,11 +682,13 @@ export class SyncEngine implements SyncPort {
           const remote = await readRemoteRow(options, 'witnesses', value.id);
           if (this.closed || signal.aborted) return false;
           await cleanupResolvedWitness(db, value.id, remote, signal);
-        } catch {
+        } catch (error) {
+          // Preserve the durable acknowledgment even when cleanup loses contact.
+          if (idle && error instanceof ConfirmationInterrupted) throw error;
           if (signal.aborted)
-            throw new Error(
+            throw new ConfirmationInterrupted(
               'Server confirmation was stopped.',
-            ); /* A cleanup failure cannot revoke an earlier durable source acknowledgment. */
+            );
         }
       }
       this.cleanupAfter = moreCleanup
@@ -642,7 +706,7 @@ export class SyncEngine implements SyncPort {
           finalKey
       );
       if (!evidenced) {
-        announceSync();
+        if (!wasOffline || !idle) announceSync();
         const remote =
           serverView ??
           (await readRemoteLibrary({
@@ -672,11 +736,35 @@ export class SyncEngine implements SyncPort {
         evidenced = sharedKey(current.shared) === finalKey;
         final = current;
       }
+      if (
+        this.closed ||
+        signal.aborted ||
+        connection !== this.connectionRevision
+      )
+        return false;
+      // An overlapping online/socket event supersedes a turn. Only the
+      // current turn may consume the reconnect and its delivery grace.
+      const reconnecting = this.reconnecting;
+      this.reconnecting = false;
       this.baseline = evidenced
         ? { shared: final.shared, key: finalKey }
         : null;
       const remaining = final.pendingCount;
-      if (this.closed || signal.aborted) return false;
+      // The server may already have an edit that the SDK is still applying.
+      // Give delivery one bounded window before offering a manual pull.
+      if (
+        !remaining &&
+        !evidenced &&
+        idle &&
+        (reconnecting || this.deliveryTimer)
+      ) {
+        announceSync();
+        this.deliveryTimer ??= setTimeout(() => {
+          this.deliveryTimer = undefined;
+          this.schedule();
+        }, INCOMING_GRACE_MS);
+        return more;
+      }
       this.patch({
         state: remaining || !this.baseline ? 'needs-sync' : 'up-to-date',
         detail:
@@ -686,24 +774,76 @@ export class SyncEngine implements SyncPort {
               ? 'Alternative input is retained in recovery.'
               : null,
         recoveries: final.recoveries,
-        ...(!remaining && this.baseline && this.state.state === 'syncing'
+        ...(!remaining &&
+        this.baseline &&
+        (this.state.state === 'syncing' || wasOffline)
           ? { lastConfirmed: this.options.now?.() ?? Date.now() }
           : {}),
       });
       return more;
-    } catch {
+    } catch (error) {
       if (this.closed) return false;
+      // A new connection check is already queued. A failed response from
+      // the previous connection must not turn that check into a manual retry.
+      if (idle && connection !== this.connectionRevision)
+        return 'handled' as const;
+      if (error instanceof ConfirmationInterrupted) {
+        this.baseline = null;
+        this.reconnecting = true;
+        if (idle) {
+          const current = await this.confirmableView({ recoveries });
+          if (!current || this.closed) return false;
+          // Incoming edits can change the view without queuing local work.
+          if (
+            !current.pendingCount &&
+            current.shared.epoch === currentEpoch &&
+            this.state.state !== 'needs-sync'
+          ) {
+            this.waitForConnection(current.recoveries, resumes);
+            return 'handled' as const;
+          }
+        }
+      }
       this.patch({
         state: 'needs-sync',
         detail:
           'Server confirmation or the merged library needs retry. Your work is retained.',
-        recoveries: await db.recovery.count(),
+        recoveries,
       });
       return false;
     }
   }
-  private async confirmableView() {
-    const assessment = await this.options.repository.assessView();
+  private waitForConnection(recoveries: number, resumes: number) {
+    this.patch({ state: 'offline', detail: null, recoveries });
+    if (this.closed) return;
+    this.offlineTimer ??= setTimeout(() => {
+      this.offlineTimer = undefined;
+      if (!inBackground()) this.schedule();
+    }, OFFLINE_RECHECK_MS);
+    if (resumes !== this.resumes && !inBackground()) this.schedule();
+  }
+  private async assessAfterInterruption() {
+    // The request may already have exhausted its deadline. Bound the final
+    // read on the lifecycle queue, and never publish a late result.
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    try {
+      return await Promise.race([
+        this.options.repository.assessView(),
+        new Promise<never>((_, reject) => {
+          timer = setTimeout(
+            () => reject(new Error('Local sync check timed out.')),
+            OFFLINE_ASSESSMENT_MS,
+          );
+        }),
+      ]);
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+  private async confirmableView(interruption?: { recoveries: number }) {
+    const assessment = interruption
+      ? await this.assessAfterInterruption()
+      : await this.options.repository.assessView();
     if (assessment.kind === 'ready') {
       if (this.state.overflow !== undefined)
         this.patch({ overflow: undefined });
@@ -712,7 +852,8 @@ export class SyncEngine implements SyncPort {
     const shared = assessment.kind === 'shared-capacity';
     this.patch({
       state: 'needs-sync',
-      recoveries: await this.options.db.recovery.count(),
+      recoveries:
+        interruption?.recoveries ?? (await this.options.db.recovery.count()),
       detail: shared
         ? 'The merged library exceeds its limits. Export the full raw library before removing notes.'
         : assessment.kind === 'invalid-shared'
