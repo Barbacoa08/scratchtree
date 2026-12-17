@@ -85,6 +85,9 @@
       matchedLine !== undefined &&
       (matchedLine > 0 || firstLineWrapped),
   );
+  let previewCollapsed = $derived(
+    !editing && overflow && !expanded && !context,
+  );
   $effect(() => {
     id;
     matchedLine;
@@ -160,7 +163,7 @@
     // Keep the previous anchor until that first line is rendered again.
     if (!editing || editLine?.classList.contains('cm-line')) {
       const anchor = editing ? editLine : content;
-      let center = anchor ? firstLineCenter(anchor) : null;
+      let center = anchor ? firstLineCenter(anchor, previewCollapsed) : null;
       if (center === null && editLine) {
         const rect = editLine.getBoundingClientRect();
         center = rect.top + rect.height / 2;
@@ -320,7 +323,7 @@
   class:single-saved-row={alignSingleRow && !editing && singleRow}
   class:match-body={context}
   class:expanded
-  class:preview-collapsed={!editing && overflow && !expanded && !context}
+  class:preview-collapsed={previewCollapsed}
   inert={pending}
   style:--preview-line={`${firstLineHeight}px`}
   style:--preview-offset={`${firstLineOffset}px`}
