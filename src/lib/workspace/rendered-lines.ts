@@ -1,7 +1,9 @@
+import { PREVIEW_ROWS } from '../domain/markdown';
+
 /** Count up to the requested number of rendered rows, ignoring spacing and controls. */
 export function countRenderedRows(
   content: HTMLElement,
-  maxRows = 6,
+  maxRows = PREVIEW_ROWS + 1,
   viewport?: Pick<DOMRect, 'top' | 'bottom'>,
 ): number {
   const walker = document.createTreeWalker(content, NodeFilter.SHOW_TEXT);
@@ -60,40 +62,83 @@ export function hasMultipleEditorRows(
   return false;
 }
 
-/** The first text line can follow block margins/padding that a one-line preview omits. */
-export function firstPreviewLine(content: HTMLElement): {
-  height: number;
-  offset: number;
-} {
-  const fallback = parseFloat(getComputedStyle(content).lineHeight) || 20;
-  const walker = document.createTreeWalker(content, NodeFilter.SHOW_TEXT);
-  let node: Node | null;
-  while ((node = walker.nextNode())) {
+function center(rect: DOMRect) {
+  return rect.top + rect.height / 2;
+}
+
+/** A preview clips the line box, while the gutter follows the glyphs.
+ * Numbered code rows have a box even when the text is blank. */
+function firstRow(root: Element, mode: 'preview' | 'edit') {
+  const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
+  for (let node = walker.nextNode(); node; node = walker.nextNode()) {
     const parent = node.parentElement;
     if (!parent || parent.closest('button,.sr-only')) continue;
-    if (!node.textContent?.trim()) {
-      const codeLine = parent.closest('.code-line');
-      if (!codeLine || codeLine.textContent?.trim()) continue;
-      const row = codeLine.getBoundingClientRect();
-      return {
-        height: row.height,
-        offset: Math.max(0, row.top - content.getBoundingClientRect().top),
-      };
+    const code = parent.closest('.code-line');
+    const offset = node.textContent?.search(/\S/) ?? -1;
+    if (offset < 0) {
+      if (!code || code.textContent?.trim()) continue;
+      const box = code.getBoundingClientRect();
+      return { center: center(box), clip: box, height: box.height };
     }
     const range = document.createRange();
-    range.selectNodeContents(node);
-    const rect = range.getClientRects()[0];
-    if (!rect?.height) continue;
-    const height = parseFloat(getComputedStyle(parent).lineHeight) || fallback;
-    return {
-      height,
-      offset: Math.max(
-        0,
-        rect.top -
-          content.getBoundingClientRect().top -
-          (height - rect.height) / 2,
-      ),
-    };
+    range.setStart(node, offset);
+    range.setEnd(node, offset + 1);
+    const glyph = range.getClientRects()[0];
+    if (glyph?.height) {
+      // WebKit rounds a glyph and the containing text run differently.
+      // Preserve the run for clipping and the first glyph for the control.
+      if (mode === 'preview') range.selectNodeContents(node);
+      return {
+        center: center(code?.getBoundingClientRect() ?? glyph),
+        clip: mode === 'preview' ? (range.getClientRects()[0] ?? glyph) : glyph,
+        height: parseFloat(getComputedStyle(parent).lineHeight),
+      };
+    }
   }
-  return { height: fallback, offset: 0 };
+}
+
+export function firstPreviewLine(container: HTMLElement) {
+  const row = firstRow(container, 'preview');
+  const height =
+    row?.height || parseFloat(getComputedStyle(container).lineHeight) || 20;
+  const offset = row
+    ? Math.max(
+        0,
+        row.clip.top -
+          container.getBoundingClientRect().top -
+          (height - row.clip.height) / 2,
+      )
+    : 0;
+  return { height, offset, center: row?.center };
+}
+
+/** Only a visible leading rule takes precedence over the preview row. */
+export function savedLineCenter(
+  content: HTMLElement,
+  preview: ReturnType<typeof firstPreviewLine>,
+  collapsed: boolean,
+) {
+  const first = content.firstElementChild;
+  return !collapsed && first?.tagName === 'HR'
+    ? center(first.getBoundingClientRect())
+    : preview.center;
+}
+
+/** A virtualization gap must leave the previous anchor in place. */
+export function measureEditLine(
+  content: HTMLElement | null | undefined,
+  compact: boolean,
+) {
+  const line = content?.firstElementChild;
+  if (!(line instanceof HTMLElement) || !line.classList.contains('cm-line'))
+    return;
+  const bounds = line.getBoundingClientRect();
+  return {
+    center: firstRow(line, 'edit')?.center ?? center(bounds),
+    // Include wrapped whitespace even when the editor currently clips it.
+    singleHeight:
+      compact && countRenderedRows(line, 2, bounds) === 1
+        ? bounds.height
+        : undefined,
+  };
 }

@@ -23,3 +23,16 @@ The [workspace view](favorites-groups-workspace.png) shows the Favorites and gro
 ## Desktop update previews
 
 The [release guide](../RELEASING.md#desktop-update-candidates) illustrates the footer prompt, Mac confirmation, and Arch package-manager handoff. These Chromium browser captures show the development-only update fixture with synthetic notes and an example 0.2.9 offer. They were captured from `1a44101f85cd48f4f53480a1ca9109b47bc22b8a`. The Mac views use dark appearance at 1220 × 770, and the Arch dialog uses light appearance at 740 × 630. Packaged installation and production update availability have separate verification.
+
+## Collapsed card alignment
+
+These synthetic cards compare the 0.4.11 layout with the 0.4.12 fix at a viewport width of 1,270 CSS pixels. A collapsed card skips leading horizontal rules. Its tree icon or grip follows the first visible row. Expanding the card puts the control beside the first rule again. The final plain tree in each collapsed view provides a reference.
+
+| State      | Chromium                                                                                                    | WebKit                                                                                                  |
+| ---------- | ----------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------- |
+| Note grip  | [Before](card-alignment/before-chromium-note.png) · [After](card-alignment/after-chromium-note.png)         | [Before](card-alignment/before-webkit-note.png) · [After](card-alignment/after-webkit-note.png)         |
+| Tree icons | [Before](card-alignment/before-chromium-idle.png) · [After](card-alignment/after-chromium-idle.png)         | [Before](card-alignment/before-webkit-idle.png) · [After](card-alignment/after-webkit-idle.png)         |
+| Tree grip  | [Before](card-alignment/before-chromium-hover.png) · [After](card-alignment/after-chromium-hover.png)       | [Before](card-alignment/before-webkit-hover.png) · [After](card-alignment/after-webkit-hover.png)       |
+| Expanded   | [Before](card-alignment/before-chromium-expanded.png) · [After](card-alignment/after-chromium-expanded.png) | [Before](card-alignment/before-webkit-expanded.png) · [After](card-alignment/after-webkit-expanded.png) |
+
+The [search excerpt before](card-alignment/before-chromium-search.png) and [search excerpt after](card-alignment/after-chromium-search.png) show the same search transition at 1,100 CSS pixels in Chromium. The corrected excerpt clears the previous body’s color line and keeps the tree icon colored.

@@ -69,6 +69,49 @@ for (const [name, source, selector] of [
   });
 }
 
+for (const [kind, source, preview] of [
+  ['note', '---\n\nOne\nTwo\nThree\nFour\nFive\nSix', 'p'],
+  ['tree', '---\n\n***\n\n# One\nTwo\nThree\nFour\nFive\nSix', 'h1'],
+] as const) {
+  test(`a collapsed ${kind} anchors the gutter to the visible preview after leading rules`, async ({
+    page,
+  }) => {
+    await seed(page, source, kind === 'tree');
+    const card = page.locator('.note-card');
+    const slot = card.locator('.item-slot');
+    const checkPreview = async () => {
+      await expect(
+        card.getByRole('button', { name: 'Expand note' }),
+      ).toBeVisible();
+      await expect
+        .poll(() => centerDifference(page, '.note-rendered ' + preview))
+        .toBeLessThanOrEqual(1.25);
+      expect((await slot.boundingBox())!.y).toBeGreaterThanOrEqual(
+        (await card.boundingBox())!.y,
+      );
+    };
+    await checkPreview();
+    await card.locator('.note-body').hover();
+    await expect(card.locator('.drag-handle')).toHaveCSS('opacity', '1');
+    await checkPreview();
+
+    await card.getByRole('button', { name: 'Expand note' }).click();
+    await expect
+      .poll(() =>
+        card.evaluate((node) => {
+          const center = (selector: string) => {
+            const box = node.querySelector(selector)!.getBoundingClientRect();
+            return box.top + box.height / 2;
+          };
+          return Math.abs(center('.item-slot') - center('.note-rendered hr'));
+        }),
+      )
+      .toBeLessThan(1);
+    await card.getByRole('button', { name: 'Collapse note' }).click();
+    await checkPreview();
+  });
+}
+
 test('wrapped headings align to the first line and update after text scaling', async ({
   page,
 }, testInfo) => {

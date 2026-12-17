@@ -4,6 +4,8 @@
   import MarkdownEditor from './MarkdownEditor.svelte';
   import MarkdownView from './MarkdownView.svelte';
   import {
+    PREVIEW_ROWS,
+    renderMarkdownBlocks,
     singleRowCardSource,
     prepareMarkdownContext,
   } from '../domain/markdown';
@@ -11,8 +13,10 @@
     countRenderedRows,
     firstPreviewLine,
     hasMultipleEditorRows,
+    measureEditLine,
+    savedLineCenter,
   } from '../workspace/rendered-lines';
-  import { firstLineCenter } from '../workspace/first-line';
+  import { cardLayout } from '../workspace/card-layout';
   let {
     id,
     markdown,
@@ -64,12 +68,14 @@
   let editor = $state<MarkdownEditor>();
   let rendered: HTMLDivElement | undefined = $state();
   let baselineMirror: HTMLDivElement | undefined = $state();
-  let overflow = $state(false);
-  let singleRow = $state(false);
+  let savedRows = $state(0);
   let singleEditRowHeight = $state<number>();
+  let blocks = $derived(renderMarkdownBlocks(markdown));
   let alignedSource = $derived(
     alignSingleRow
-      ? singleRowCardSource(editing ? source : markdown)
+      ? editing
+        ? singleRowCardSource(source)
+        : blocks.singleRow
       : undefined,
   );
   let showOriginal = $state(false);
@@ -81,7 +87,7 @@
   let knownLong = $derived(prepared?.long ?? false);
   let context = $derived(
     !editing &&
-      (overflow || knownLong) &&
+      (savedRows > PREVIEW_ROWS || knownLong) &&
       matchedLine !== undefined &&
       (matchedLine > 0 || firstLineWrapped),
   );
@@ -104,31 +110,43 @@
     return () => observer.disconnect();
   });
   let naturalHeight = $state(0);
-  let cap = $state(384);
+  let cap = $state(Infinity);
   let firstLineHeight = $state(20);
   let firstLineOffset = $state(0);
   let changed = $state(false);
   let entrySource = $state('');
   let entryRenderedRows = $state(0);
-  // A short saved label may hide a wrapping URL. Keep the saved footprint
-  // until the edit session changes the source.
-  let centerSingleRow = $derived(
-    alignedSource !== undefined &&
-      (singleRow ||
-        (editing &&
-          !changed &&
-          source === entrySource &&
-          (alignedSource === 'rule' ||
-            (alignedSource === 'link' && entryRenderedRows === 1)))),
-  );
   let wasEditing = false;
-  let savedOverflow = false;
+  let savedOverflow = $state(false);
   let savedBaseline = $state(0);
-  let activeCap = $derived(cap * (expanded ? 2 : 1));
+  let editorOverflow = $state(false);
+  let layout = $derived(
+    cardLayout(
+      editing
+        ? {
+            mode: 'edit',
+            compact: alignSingleRow,
+            source: alignedSource,
+            singleRow: singleEditRowHeight !== undefined,
+            unchanged: !changed && source === entrySource,
+            entryRows: entryRenderedRows,
+            overflow: changed ? editorOverflow : savedOverflow,
+          }
+        : {
+            mode: 'saved',
+            compact: alignSingleRow,
+            source: alignedSource,
+            rows: savedRows,
+            expanded,
+            context,
+          },
+    ),
+  );
+  let overflow = $derived(layout.overflow);
   let height = $derived(
     editing
       ? Math.min(
-          activeCap,
+          cap,
           changed ? Math.max(savedBaseline, naturalHeight) : savedBaseline,
         )
       : undefined,
@@ -141,7 +159,7 @@
       savedBaseline = untrack(
         () => baseline ?? body?.getBoundingClientRect().height ?? 0,
       );
-      savedOverflow = untrack(() => overflow);
+      savedOverflow = untrack(() => savedRows > PREVIEW_ROWS);
       changed = false;
     }
     wasEditing = active;
@@ -155,43 +173,20 @@
     const content = editing
       ? body.querySelector<HTMLElement>('.cm-content')
       : rendered?.querySelector<HTMLElement>('.markdown-view');
-    const editLine = editing ? content?.firstElementChild : null;
-    // A virtualized editor may start with a gap, not the document's first line.
-    // Keep the previous anchor until that first line is rendered again.
-    if (!editing || editLine?.classList.contains('cm-line')) {
-      const anchor = editing ? editLine : content;
-      let center = anchor ? firstLineCenter(anchor) : null;
-      if (center === null && editLine) {
-        const rect = editLine.getBoundingClientRect();
-        center = rect.top + rect.height / 2;
-      }
-      const editScroll = editing
-        ? (body.querySelector('.cm-scroller')?.scrollTop ?? 0)
-        : 0;
+    function publishCenter(center: number | undefined, scroll = 0) {
       onfirstline(
-        center === null
+        center === undefined
           ? undefined
-          : body.offsetTop +
-              body.scrollTop +
-              editScroll +
-              center -
-              bodyRect.top,
+          : body.offsetTop + body.scrollTop + scroll + center - bodyRect.top,
       );
     }
-    const nextCap =
-      parseFloat(getComputedStyle(body).getPropertyValue('--note-cap')) *
-      parseFloat(getComputedStyle(document.documentElement).fontSize);
-    cap = nextCap;
-    const style = getComputedStyle(body);
-    const lineHeight = parseFloat(style.lineHeight);
-    if (!editing && rendered) {
-      naturalHeight = rendered.getBoundingClientRect().height;
+
+    if (!editing && rendered && content) {
       const first = firstPreviewLine(rendered);
       firstLineHeight = first.height;
       firstLineOffset = first.offset;
-      const rows = content ? countRenderedRows(content) : 0;
-      singleRow = rows === 1 || alignedSource === 'rule';
-      overflow = rows > 5;
+      savedRows = countRenderedRows(content);
+      publishCenter(savedLineCenter(content, first, layout.previewCollapsed));
       if (!overflow && expanded) onexpand(false);
       // Match the text slice even before its collapse transform has settled.
       const previewTop = rendered.getBoundingClientRect().top + first.offset;
@@ -201,27 +196,28 @@
       )) {
         const rect = control.getBoundingClientRect();
         control.inert =
-          overflow &&
-          !expanded &&
+          layout.previewCollapsed &&
           (rect.bottom <= previewTop || rect.top >= previewBottom);
       }
-      onmarkerlayout?.(
-        (!overflow || expanded) && rows > 1,
-        body.offsetTop + bodyRect.height,
-      );
     } else if (editing) {
-      let editRowHeight: number | undefined;
-      if (alignedSource && editLine instanceof HTMLElement) {
-        const lineBounds = editLine.getBoundingClientRect();
-        // Include wrapped whitespace even if the editor currently clips it.
-        if (countRenderedRows(editLine, 2, lineBounds) === 1)
-          editRowHeight = lineBounds.height;
-      }
-      singleEditRowHeight = editRowHeight;
-      singleRow = editRowHeight !== undefined;
-      overflow = changed ? naturalHeight > lineHeight * 5 + 1 : savedOverflow;
+      const line = measureEditLine(content, alignedSource !== undefined);
+      if (line)
+        publishCenter(
+          line.center,
+          body.querySelector('.cm-scroller')?.scrollTop,
+        );
+      singleEditRowHeight = line?.singleHeight;
+      const style = getComputedStyle(body);
+      cap = parseFloat(style.maxHeight);
+      editorOverflow =
+        naturalHeight > parseFloat(style.lineHeight) * PREVIEW_ROWS + 1;
       measureEditorMarker(content, bodyRect);
+      return;
+    } else {
+      // A search excerpt can replace the entire measured Markdown view.
+      publishCenter(undefined);
     }
+    onmarkerlayout?.(layout.multilineMarker, body.offsetTop + bodyRect.height);
   }
   function measureEditorMarker(
     content: HTMLElement | null | undefined,
@@ -256,7 +252,8 @@
   $effect(() => {
     markdown;
     // Centering can move the body without resizing it.
-    centerSingleRow;
+    layout.centerSingleRow;
+    expanded;
     if (editing) {
       source;
       naturalHeight;
@@ -274,13 +271,12 @@
       const rendered = node!.querySelector<HTMLElement>('.markdown-view');
       const rows = rendered ? countRenderedRows(rendered) : 0;
       entryRenderedRows = rows;
-      savedOverflow = rows > 5;
+      savedOverflow = rows > PREVIEW_ROWS;
       firstLineHeight = firstPreviewLine(node!).height;
       savedBaseline =
         savedOverflow && !expanded
           ? firstLineHeight
           : Math.max(minimum, node!.getBoundingClientRect().height);
-      if (!changed) overflow = savedOverflow;
     }
     const observer = new ResizeObserver(resizeBaseline);
     observer.observe(node);
@@ -316,11 +312,11 @@
 <div
   class="note-body"
   class:body-editing={editing}
-  class:center-single-row={centerSingleRow}
-  class:single-saved-row={alignSingleRow && !editing && singleRow}
+  class:center-single-row={layout.centerSingleRow}
+  class:single-saved-row={layout.singleSavedRow}
   class:match-body={context}
   class:expanded
-  class:preview-collapsed={!editing && overflow && !expanded && !context}
+  class:preview-collapsed={layout.previewCollapsed}
   inert={pending}
   style:--preview-line={`${firstLineHeight}px`}
   style:--preview-offset={`${firstLineOffset}px`}
@@ -339,7 +335,7 @@
       inert
     >
       <MarkdownView
-        source={entrySource}
+        rendered={renderMarkdownBlocks(entrySource)}
         onopen={() => {}}
         oncopycode={() => {}}
       />
@@ -362,13 +358,7 @@
   {:else}
     {#if matchedLine === 0 && (overflow || knownLong)}
       <div class="title-probe" bind:this={titleProbe} aria-hidden="true" inert>
-        <MarkdownView
-          source={markdown}
-          lineRange={[0, 1]}
-          {prepared}
-          {onopen}
-          {oncopycode}
-        />
+        <MarkdownView rendered={prepared!.render(0, 1)} {onopen} {oncopycode} />
       </div>
     {/if}
     {#if !knownLong || !context}<div
@@ -378,23 +368,18 @@
         inert={context}
         bind:this={rendered}
       >
-        <MarkdownView source={markdown} {onopen} {oncopycode} />
+        <MarkdownView rendered={blocks} {onopen} {oncopycode} />
       </div>{/if}
     {#if context && matchedLine !== undefined}
       <div class="match-title">
-        <MarkdownView
-          source={markdown}
-          lineRange={[0, 1]}
-          {prepared}
-          {onopen}
-          {oncopycode}
-        />
+        <MarkdownView rendered={prepared!.render(0, 1)} {onopen} {oncopycode} />
       </div>
       {#if matchedLine > 0}<div class="match-context">
           <MarkdownView
-            source={markdown}
-            lineRange={[Math.max(1, matchedLine - 1), matchedLine + 2]}
-            {prepared}
+            rendered={prepared!.render(
+              Math.max(1, matchedLine - 1),
+              matchedLine + 2,
+            )}
             {onopen}
             {oncopycode}
           />
@@ -408,7 +393,7 @@
         }}>{showOriginal ? 'Hide original note' : 'Show original note'}</button
       >
       {#if showOriginal}<div class="original-note">
-          <MarkdownView source={markdown} {onopen} {oncopycode} />
+          <MarkdownView rendered={blocks} {onopen} {oncopycode} />
         </div>{/if}
     {/if}
   {/if}
@@ -474,7 +459,7 @@
   .original-note {
     border-top: 1px solid var(--border, #888);
     padding-top: 0.6rem;
-    max-height: 48rem;
+    max-height: var(--note-expanded-cap);
     overflow: auto;
   }
 </style>

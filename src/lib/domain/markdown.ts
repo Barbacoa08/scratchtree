@@ -27,12 +27,24 @@ const parser = new MarkdownIt({
   typographer: false,
   breaks: true,
 });
+export const PREVIEW_ROWS = 5;
+export type SingleRowSource = 'paragraph' | 'link' | 'rule';
+
 /** Source eligible for compact card alignment when it fits on one row. */
 export function singleRowCardSource(
   source: string,
-): 'paragraph' | 'link' | 'rule' | undefined {
-  if (!source.trim() || /[\r\n]/.test(source)) return;
-  const tokens = parser.parse(source, {});
+): SingleRowSource | undefined {
+  if (!isSingleLine(source)) return;
+  return classifyRow(parser.parse(source, {}));
+}
+
+function isSingleLine(source: string) {
+  return !/[\r\n]/.test(source) && !!source.trim();
+}
+
+function classifyRow(
+  tokens: ReturnType<typeof parser.parse>,
+): SingleRowSource | undefined {
   if (tokens.length === 1 && tokens[0].type === 'hr') return 'rule';
   if (tokens.length !== 3 || tokens[0].type !== 'paragraph_open') return;
 
@@ -187,15 +199,20 @@ parser.renderer.rules.link_close = (tokens, index) => {
   }
   return '</span>';
 };
-export function renderMarkdownBlocks(source: string): {
-  html: string;
-  code: string[];
-} {
-  const lines = Array.from(source.matchAll(/([^\r\n]*)(\r\n|\r|\n|$)/g))
+function sourceLines(source: string) {
+  return Array.from(source.matchAll(/([^\r\n]*)(\r\n|\r|\n|$)/g))
     .filter((match) => match[0].length > 0)
     .map((match) => ({ text: match[1], ending: match[2] }));
-  const env: CodeEnvironment = { code: [], lines };
-  return { html: parser.render(source, env), code: env.code };
+}
+
+export function renderMarkdownBlocks(source: string) {
+  const env: CodeEnvironment = { code: [], lines: sourceLines(source) };
+  const tokens = parser.parse(source, env);
+  return {
+    singleRow: isSingleLine(source) ? classifyRow(tokens) : undefined,
+    html: parser.renderer.render(tokens, parser.options, env),
+    code: env.code,
+  };
 }
 export function renderMarkdown(source: string): string {
   return renderMarkdownBlocks(source).html;
@@ -203,9 +220,7 @@ export function renderMarkdown(source: string): string {
 
 /** Parse once and retain full Markdown structure for bounded projections. */
 export function prepareMarkdownContext(source: string) {
-  const lines = Array.from(source.matchAll(/([^\r\n]*)(\r\n|\r|\n|$)/g))
-    .filter((match) => match[0].length > 0)
-    .map((match) => ({ text: match[1], ending: match[2] }));
+  const lines = sourceLines(source);
   const parseEnv: CodeEnvironment = { code: [], lines };
   const tokens = parser.parse(source, parseEnv);
   let rows = 0;
@@ -215,7 +230,7 @@ export function prepareMarkdownContext(source: string) {
     if (inTable) {
       if (token.type === 'tr_open') rows++;
       if (token.type === 'table_close') inTable = false;
-      if (rows > 5) break;
+      if (rows > PREVIEW_ROWS) break;
       continue;
     }
     if (token.type === 'inline' && token.children) {
@@ -231,10 +246,10 @@ export function prepareMarkdownContext(source: string) {
       const content = token.content.replace(/\n$/, '');
       if (content) rows += content.split('\n').length;
     }
-    if (rows > 5) break;
+    if (rows > PREVIEW_ROWS) break;
   }
   return {
-    long: rows > 5,
+    long: rows > PREVIEW_ROWS,
     render: (start: number, end: number) => {
       const env: CodeEnvironment = { code: [], lines, excerpt: true };
       const result: typeof tokens = [];
