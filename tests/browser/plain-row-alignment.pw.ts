@@ -432,3 +432,57 @@ for (const [label, markdown, selector] of [
     },
   );
 }
+
+test('a short label keeps its saved height until the wrapping URL changes', async ({
+  page,
+}) => {
+  const source = '[Read](https://example.invalid/' + 'a'.repeat(300) + ')';
+  await page.setViewportSize({ width: 801, height: 900 });
+  await page.goto('/?fixture');
+  await page.getByRole('textbox', { name: 'New note Markdown' }).waitFor();
+  await page.evaluate(async (markdown) => {
+    const fixture = (window as any).__test;
+    fixture.seed({
+      items: [{ id: crypto.randomUUID(), kind: 'tree', markdown }],
+      drafts: [],
+      undoDeleteIds: [],
+    });
+    await fixture.controller.start();
+  }, source);
+  const card = page.locator('.note-card');
+  const link = card.getByRole('link', { name: 'Read' });
+  await link.focus();
+  await expect(link).toBeFocused();
+  const saved = await geometry(card, '.note-rendered a');
+  expect(Math.abs(saved.line - saved.metadata)).toBeLessThan(1);
+  await page.setViewportSize({ width: 800, height: 900 });
+  await expect(card.locator('.timestamp-stacked')).toBeVisible();
+  await expect
+    .poll(async () => (await geometry(card, '.note-rendered a')).height)
+    .toBeGreaterThan(saved.height);
+  await page.setViewportSize({ width: 801, height: 900 });
+  await expect.poll(() => geometry(card, '.note-rendered a')).toEqual(saved);
+  await card.locator('.note-body').click({ position: { x: 100, y: 5 } });
+  await page.keyboard.press('e');
+  const editor = card.getByRole('textbox', { name: 'Edit Markdown' });
+  await expect(editor).toBeFocused();
+  await expect
+    .poll(async () => (await geometry(card)).height)
+    .toBe(saved.height);
+  await editor.fill(source.replace('Read', 'Changed'));
+  await expect
+    .poll(async () => (await geometry(card)).height)
+    .toBeGreaterThan(saved.height + 20);
+  await editor.fill(source);
+  await expect
+    .poll(async () => (await geometry(card)).height)
+    .toBeGreaterThan(saved.height + 20);
+  await expect
+    .poll(async () => {
+      const { slot, line } = await geometry(card);
+      return Math.abs(slot - line);
+    })
+    .toBeLessThan(1);
+  await editor.press('Escape');
+  await expect.poll(() => geometry(card, '.note-rendered a')).toEqual(saved);
+});
