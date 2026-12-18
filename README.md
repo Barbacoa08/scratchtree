@@ -109,7 +109,7 @@ Outside fenced code, Enter saves, Shift+Enter adds a line or continues a list, a
 
 Start a block quote with `> `. A continuous gray bar marks the quoted lines in the editor and in saved notes. The editor keeps the markers visible. Repeat `>` to nest a quote. Comparisons and code remain literal.
 
-**Keep formatting on paste** beside the composer hints starts checked. The choice applies to new notes and inline edits and is remembered on this device. Command+V converts supported clipboard HTML into editable Markdown, including headings, bold, italic, strikethrough, links, lists, quotes, and code. Fonts, colors, and images are omitted. Use Shift+Command+V for one plain-text paste, or clear the checkbox to keep pasting plain text. Code and plain-text sources stay literal. One Undo reverses the paste.
+**Keep formatting on paste** beside the composer hints starts checked. The choice applies to new notes and inline edits and is remembered on this device. Command+V converts supported clipboard HTML into editable Markdown, including headings, bold, italic, strikethrough, links, lists, quotes, and code. Fonts, colors, and images are omitted. Use Shift+Command+V for one plain-text paste, or clear the checkbox to keep pasting plain text. Code and plain-text sources stay literal. Scratchtree also uses plain text when Markdown markers would collide or a pasted block would split existing emphasis, a link, a quote, or a list item. One Undo reverses the paste.
 
 [Compare the editor and saved note before and after](docs/media/README.md#quotes-and-formatted-paste)
 

@@ -311,3 +311,164 @@ test('copied div paragraphs remain separate from the current paragraph', async (
   await paste(editor, '<div><b>One</b></div><div>Two</div>', 'One\nTwo');
   expect(await source(page)).toBe('Before\n\n**One**\n\nTwo');
 });
+
+test('rich paste keeps literal line markers and paragraph breaks inside emphasis', async ({
+  page,
+}) => {
+  const editor = composer(page);
+  await paste(
+    editor,
+    '<p><strong>first<br><br>second</strong></p><p>##</p><p>1) second</p><p>+</p><p>~~~</p>',
+    'first\n\nsecond\n\n##\n\n1) second\n\n+\n\n~~~',
+  );
+  await editor.press('Enter');
+  const note = page.locator('.markdown-view');
+  await expect(note.locator('p')).toHaveText([
+    'first',
+    'second',
+    '##',
+    '1) second',
+    '+',
+    '~~~',
+  ]);
+  await expect(note.locator('strong')).toHaveText(['first', 'second']);
+});
+
+test('rich paste keeps code lines from saved notes and block spans', async ({
+  page,
+}) => {
+  const editor = composer(page);
+  await paste(
+    editor,
+    '<pre><code><span class="code-line">one()</span><span class="code-line"> </span><span class="code-line">three()</span></code></pre><pre><span style="display:block">alpha</span><span style="display:block">beta</span></pre>',
+    'one()\n \nthree()\n\nalpha\nbeta',
+  );
+  expect(await source(page)).toBe(
+    '```\none()\n \nthree()\n```\n\n```\nalpha\nbeta\n```',
+  );
+});
+
+test('rich paste separates overlapping emphasis and respects explicit style resets', async ({
+  page,
+}) => {
+  const editor = composer(page);
+  await paste(
+    editor,
+    '<strong>one<em>two</em></strong><em>three</em> <b>Outer <span style="font-weight:normal">plain</span> outer</b> a<em>b</em><strong>c</strong>d',
+    'onetwothree Outer plain outer abcd',
+  );
+  await editor.press('Enter');
+  const note = page.locator('.markdown-view');
+  await expect(note.locator('p')).toHaveText(
+    'onetwothree Outer plain outer abcd',
+  );
+  await expect(note.locator('strong')).toHaveText([
+    'onetwo',
+    'Outer',
+    'outer',
+    'c',
+  ]);
+  await expect(note.locator('em')).toHaveText(['two', 'three', 'b']);
+});
+
+test('rich paste keeps a valid link when the destination contains backslashes', async ({
+  page,
+}) => {
+  const editor = composer(page);
+  await paste(editor, '<a href="https://example.org/a&#92;">link</a>', 'link');
+  await editor.press('Enter');
+  await expect(page.locator('.markdown-view a')).toHaveAttribute(
+    'href',
+    'https://example.org/a/',
+  );
+});
+
+test('block paste within a quote or list keeps the existing suffix in its container', async ({
+  page,
+}) => {
+  const editor = composer(page);
+  for (const prefix of ['> ', '- ']) {
+    await editor.fill(prefix + 'beforeafter');
+    await editor.press('ControlOrMeta+End');
+    for (let i = 0; i < 5; i++) await editor.press('ArrowLeft');
+    await paste(editor, '<h2>Heading</h2>', 'Heading');
+    expect(await source(page)).toBe(prefix + 'beforeHeadingafter');
+    await editor.press('ControlOrMeta+z');
+    expect(await source(page)).toBe(prefix + 'beforeafter');
+  }
+});
+
+test('pasting into existing emphasis preserves the surrounding delimiters', async ({
+  page,
+}) => {
+  const editor = composer(page);
+  await editor.fill('**left**');
+  await editor.press('ControlOrMeta+End');
+  await editor.press('ArrowLeft');
+  await editor.press('ArrowLeft');
+  await paste(editor);
+  expect(await source(page)).toBe('**leftdraft**');
+  await editor.fill('**leftright**');
+  await editor.press('ControlOrMeta+End');
+  for (let i = 0; i < 7; i++) await editor.press('ArrowLeft');
+  await paste(editor);
+  await editor.press('Enter');
+  await expect(page.locator('.markdown-view strong')).toHaveText(
+    'leftdraftright',
+  );
+});
+
+test('overlapping styles keep adjacent word text and bold inline code', async ({
+  page,
+}) => {
+  const editor = composer(page);
+  await paste(
+    editor,
+    '<strong>one<em>two</em></strong><em>three</em>four a<em>b</em><strong><em>c</em>d</strong> <strong>before <code>x</code> after</strong>',
+    'onetwothreefour abcd before x after',
+  );
+  await editor.press('Enter');
+  const note = page.locator('.markdown-view');
+  await expect(note.locator('p')).toHaveText(
+    'onetwothreefour abcd before x after',
+  );
+  await expect(note.locator('strong')).toHaveText([
+    'onetwo',
+    'cd',
+    'before x after',
+  ]);
+  await expect(note.locator('em')).toHaveText(['two', 'three', 'b', 'c']);
+  await expect(note.locator('strong code')).toHaveText('x');
+});
+test('block paste in existing bold keeps the whole phrase bold', async ({
+  page,
+}) => {
+  const editor = composer(page);
+  await editor.fill('**beforeafter**');
+  await editor.press('ControlOrMeta+End');
+  for (let i = 0; i < 7; i++) await editor.press('ArrowLeft');
+  await paste(editor, '<h2>Heading</h2>', 'Heading');
+  expect(await source(page)).toBe('**beforeHeadingafter**');
+});
+
+test('italic runs on both sides of bold use consistent delimiters', async ({
+  page,
+}) => {
+  const editor = composer(page);
+  await paste(
+    editor,
+    '<em>one</em><strong><em>two</em></strong><em>three</em>d <strong>one<em>two</em></strong><em>three</em><u>four</u>',
+    'onetwothreed onetwothreefour',
+  );
+  await editor.press('Enter');
+  const note = page.locator('.markdown-view');
+  await expect(note.locator('p')).toHaveText('onetwothreed onetwothreefour');
+  await expect(note.locator('strong')).toHaveText(['two', 'onetwo']);
+  await expect(note.locator('em')).toHaveText([
+    'one',
+    'two',
+    'three',
+    'two',
+    'three',
+  ]);
+});
