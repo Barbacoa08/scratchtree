@@ -15,6 +15,15 @@ type Target = {
 
 /** Delimiter lines and all selected fence content are protected, including mounted languages. */
 export function fencedSelection(state: EditorState): boolean {
+  return codeSelection(state, 'enter');
+}
+
+// Enter protects whole fence lines. Paste also protects indented code and
+// the inside of inline code, allowing insertion just outside its delimiters.
+export function codeSelection(
+  state: EditorState,
+  operation: 'enter' | 'paste',
+): boolean {
   const ranges = state.selection.ranges.map((range) => ({
     from: state.doc.lineAt(range.from).from,
     to: state.doc.lineAt(range.to).to,
@@ -23,21 +32,33 @@ export function fencedSelection(state: EditorState): boolean {
   const tree = ensureSyntaxTree(state, end, 100);
   // An unavailable/incomplete parse must never turn a code newline into a save.
   if (!tree || tree.type.name !== 'Document') return true;
-  let fenced = false;
+  let protectedCode = false;
   tree.iterate({
     from: Math.min(...ranges.map((range) => range.from)),
     to: end,
     enter(node) {
-      if (node.name === 'FencedCode') {
+      if (
+        node.name === 'FencedCode' ||
+        (operation === 'paste' && node.name === 'CodeBlock')
+      ) {
         if (
           ranges.some((range) => range.from <= node.to && range.to >= node.from)
         )
-          fenced = true;
+          protectedCode = true;
+        return false;
+      }
+      if (operation === 'paste' && node.name === 'InlineCode') {
+        if (
+          state.selection.ranges.some(
+            (range) => range.from < node.to && range.to > node.from,
+          )
+        )
+          protectedCode = true;
         return false;
       }
     },
   });
-  return fenced;
+  return protectedCode;
 }
 
 /** Continue only the syntax-derived outer container, without list renumbering or source trimming. */

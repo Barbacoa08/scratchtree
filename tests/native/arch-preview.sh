@@ -123,6 +123,19 @@ done
 xdotool key End Return
 expect_note "$note"
 
+if [[ $phase == smoke ]]; then
+  echo 'Checking Ctrl+C on a selected note outside the editor.'
+  ready=false
+  for ((attempt = 0; attempt < 20; attempt++)); do
+    if copy_matches "$note" ctrl+c; then
+      ready=true
+      break
+    fi
+    sleep 0.25
+  done
+  [[ $ready == true ]]
+fi
+
 echo 'Editing the saved Markdown.'
 xdotool key e
 ready=false

@@ -36,3 +36,7 @@ These synthetic cards compare the 0.4.11 layout with the 0.4.12 fix at a viewpor
 | Expanded   | [Before](card-alignment/before-chromium-expanded.png) · [After](card-alignment/after-chromium-expanded.png) | [Before](card-alignment/before-webkit-expanded.png) · [After](card-alignment/after-webkit-expanded.png) |
 
 The [search excerpt before](card-alignment/before-chromium-search.png) and [search excerpt after](card-alignment/after-chromium-search.png) show the same search transition at 1,100 CSS pixels in Chromium. The corrected excerpt clears the previous body’s color line and keeps the tree icon colored.
+
+## Quotes and formatted paste
+
+The [before](markdown-clipboard/before.png) and [after](markdown-clipboard/after.png) Chromium captures show the same synthetic notes and clipboard payload. The saved note and composer both show a quote. The pasted link and bold text become editable Markdown when **Keep formatting on paste** is checked.

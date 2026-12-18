@@ -542,9 +542,73 @@ kbd {
   color: var(--muted);
   font-size: 1rem;
 }
-.composer .hint {
+
+/* Keep quote bars inside the text column, clear of selection and note colors. */
+.markdown-view blockquote,
+.cm-line.cm-quote {
+  position: relative;
+  --quote-inset: 0px;
+}
+.markdown-view blockquote {
+  margin: 0;
+  padding-inline-start: 1rem;
+}
+.markdown-view :is(blockquote + *, * + blockquote) {
+  margin-block-start: var(--prose-gap);
+}
+.composer .cm-line.cm-quote {
+  --quote-inset: 0.75rem;
+}
+.cm-content .cm-line.cm-quote {
+  padding-left: calc(var(--quote-inset) + 1rem) !important;
+}
+.markdown-view blockquote::before,
+.cm-line.cm-quote::before {
+  content: '';
+  position: absolute;
+  pointer-events: none;
+  inset: 0 auto 0 var(--quote-inset);
+  width: 4px;
+  background: var(--subtle);
+}
+.markdown-view blockquote::before {
+  border-radius: 3px;
+}
+.markdown-view blockquote blockquote::before {
+  content: none;
+}
+.cm-quote.quote-start::before {
+  border-radius: 3px 3px 0 0;
+}
+.cm-quote.quote-end::before {
+  border-bottom-left-radius: 3px;
+  border-bottom-right-radius: 3px;
+}
+.composer-footer {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.25rem 0.75rem;
+  flex-wrap: wrap;
   padding: 0 3rem 0.5rem 0.75rem;
 }
+.paste-choice {
+  user-select: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 0.4rem;
+  cursor: pointer;
+  font-size: 0.8125rem;
+  min-height: 1.5rem;
+  color: var(--secondary);
+}
+.paste-choice input {
+  margin: 0;
+  accent-color: var(--focus);
+  width: 0.9375rem;
+  height: 0.9375rem;
+}
+
 .markdown-editor {
   min-width: 0;
 }

@@ -2,6 +2,8 @@ mod desktop_update;
 mod external;
 pub mod files;
 pub mod model;
+#[cfg(target_os = "macos")]
+mod plain_paste;
 pub mod recovery;
 #[cfg(target_os = "macos")]
 mod support_menu;
@@ -215,6 +217,10 @@ pub fn run() {
         )
         .plugin(tauri_plugin_clipboard_manager::init())
         .setup(|app| {
+            #[cfg(target_os = "macos")]
+            if plain_paste::install().is_none() {
+                eprintln!("Scratchtree could not add Paste as Plain Text.");
+            }
             #[cfg(target_os = "macos")]
             if let Err(error) = support_menu::setup(app.handle()) {
                 eprintln!("Scratchtree could not add the support menu command: {error}");

@@ -122,3 +122,26 @@ test('typing C in an editor does not invoke card copying', async ({ page }) => {
   await editor.press('c');
   expect(await copies(page)).toEqual([]);
 });
+
+test('Command-C copies selected notes once, leaving text selections and editors alone', async ({
+  page,
+}) => {
+  const ids = await seed(page);
+  await card(page, ids[2]).click();
+  await card(page, ids[0]).click({ modifiers: ['Meta'] });
+  await page.keyboard.press('Meta+c');
+  const group = [sources[0] + '\n' + sources[2]];
+  expect(await copies(page)).toEqual(group);
+  await card(page, ids[0])
+    .locator('strong')
+    .evaluate((el) => window.getSelection()?.selectAllChildren(el));
+  await page.keyboard.press('Meta+c');
+  expect(await copies(page)).toEqual(group);
+  await page.evaluate(() => window.getSelection()?.removeAllRanges());
+  await page.keyboard.press('e');
+  await expect(
+    page.getByRole('textbox', { name: 'Edit Markdown' }),
+  ).toBeFocused();
+  await page.keyboard.press('Meta+c');
+  expect(await copies(page)).toEqual(group);
+});
