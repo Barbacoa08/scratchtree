@@ -530,19 +530,6 @@ kbd {
 .composer .cm-editor.cm-focused {
   outline: none;
 }
-.composer-toolbar {
-  position: absolute;
-  z-index: 1;
-  right: 0.45rem;
-  bottom: 0.35rem;
-}
-.composer-toolbar button {
-  border: 0;
-  background: transparent;
-  color: var(--muted);
-  font-size: 1rem;
-}
-
 /* Keep quote bars inside the text column, clear of selection and note colors. */
 .markdown-view blockquote,
 .cm-line.cm-quote {
@@ -587,12 +574,33 @@ kbd {
 .composer-footer {
   display: flex;
   align-items: center;
-  justify-content: space-between;
-  gap: 0.25rem 0.75rem;
+  gap: 0.25rem 0.5rem;
   flex-wrap: wrap;
-  padding: 0 3rem 0.5rem 0.75rem;
+  padding: 0 0.45rem 0.5rem 0.75rem;
+}
+.composer-toolbar {
+  display: flex;
+  align-items: center;
+  gap: 0.625rem;
+  margin-inline-start: auto;
+  min-width: 0;
+}
+.composer-toolbar button {
+  display: grid;
+  place-items: center;
+  flex: none;
+  height: 1.75rem;
+  /* Center the hit area on the checkbox without increasing the row height. */
+  margin-block: -0.125rem;
+  padding-block: 0;
+  border: 0;
+  background: transparent;
+  color: var(--muted);
+  font-size: 1rem;
 }
 .paste-choice {
+  min-width: 0;
+  overflow-wrap: anywhere;
   user-select: none;
   display: inline-flex;
   align-items: center;
@@ -603,6 +611,7 @@ kbd {
   color: var(--secondary);
 }
 .paste-choice input {
+  flex: none;
   margin: 0;
   accent-color: var(--focus);
   width: 0.9375rem;

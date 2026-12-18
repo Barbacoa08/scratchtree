@@ -3329,15 +3329,6 @@
           aria-label="Capture note"
           bind:offsetHeight={composerHeight}
         >
-          <div class="composer-toolbar">
-            <button
-              onclick={() => submit(captureKey)}
-              disabled={blocked}
-              aria-label="Save note"
-              title={captureFenced ? 'Save note' : 'Save note (Enter)'}
-              >➤</button
-            >
-          </div>
           <MarkdownEditor
             bind:this={composer}
             label="New note Markdown"
@@ -3379,34 +3370,43 @@
                 ></span
               >
             </p>
-            <!-- Forward label activation without moving the current editor selection. The native checkbox handles keyboard activation. -->
-            <!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_noninteractive_element_interactions -->
-            <label
-              class="paste-choice"
-              onclick={(event) => {
-                if (
-                  event.target === event.currentTarget &&
-                  document.activeElement?.matches('.cm-content')
-                ) {
-                  event.preventDefault();
-                  event.currentTarget.control?.click();
-                }
-              }}
-              onpointerdown={(event) => {
-                if (document.activeElement?.matches('.cm-content'))
-                  event.preventDefault();
-              }}
-            >
-              <input
-                type="checkbox"
-                checked={keepFormatting}
-                onchange={(event) => {
-                  keepFormatting = event.currentTarget.checked;
-                  writePastePreference(keepFormatting);
+            <div class="composer-toolbar">
+              <!-- Forward label activation without moving the current editor selection. The native checkbox handles keyboard activation. -->
+              <!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_noninteractive_element_interactions -->
+              <label
+                class="paste-choice"
+                onclick={(event) => {
+                  if (
+                    event.target === event.currentTarget &&
+                    document.activeElement?.matches('.cm-content')
+                  ) {
+                    event.preventDefault();
+                    event.currentTarget.control?.click();
+                  }
                 }}
-              />
-              Keep formatting on paste
-            </label>
+                onpointerdown={(event) => {
+                  if (document.activeElement?.matches('.cm-content'))
+                    event.preventDefault();
+                }}
+              >
+                <input
+                  type="checkbox"
+                  checked={keepFormatting}
+                  onchange={(event) => {
+                    keepFormatting = event.currentTarget.checked;
+                    writePastePreference(keepFormatting);
+                  }}
+                />
+                Keep formatting on paste
+              </label>
+              <button
+                onclick={() => submit(captureKey)}
+                disabled={blocked}
+                aria-label="Save note"
+                title={captureFenced ? 'Save note' : 'Save note (Enter)'}
+                >➤</button
+              >
+            </div>
           </div>
         </section>
       </section>
