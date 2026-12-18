@@ -1,10 +1,10 @@
 {
-  "version": "0.4.12",
-  "notes": "Keeps tree icons and grips aligned with collapsed previews, fixes color lines in search, and checks for incoming edits after a quiet sync interruption.",
+  "version": "0.4.13",
+  "notes": "Quotes now have a gray bar while editing and reading. Paste formatted text as Markdown, or use Shift+Command+V for plain text. Command+C copies selected notes.",
   "platforms": {
     "darwin-aarch64": {
-      "url": "https://github.com/Barbacoa08/scratchtree/releases/download/v0.4.12/Scratchtree-0.4.12-aarch64.app.tar.gz",
-      "signature": "dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIHRhdXJpIHNlY3JldCBrZXkKUlVUaW83ZFZDaDRveEdVSk5PdmFjUlhZeDAwZTdmeEFvNmx2OGMxeVlYMUNTVmJaRUhyekJNdjhnZUFTZE9VSXNpVHk1c3J3NGVBRHArZENtL0NVeUNxZlZIR3UxYm5Kd2dVPQp0cnVzdGVkIGNvbW1lbnQ6IHRpbWVzdGFtcDoxNzk3NDcwOTY1CWZpbGU6U2NyYXRjaHRyZWUtMC40LjEyLWFhcmNoNjQuYXBwLnRhci5negl2ZXJzaW9uOjAuNC4xMgozMmpTbnA0TmswWmp4bWFuTkNqTXk1a3VtTGdad3VRZ1JLK2pnT1N3UkV5UCsxalRNZlZzMVc4WEtiU3dTT1FYa1Z3N2hWNkFydlV3cHNuVUNqekpDUT09Cg=="
+      "url": "https://github.com/Barbacoa08/scratchtree/releases/download/v0.4.13/Scratchtree-0.4.13-aarch64.app.tar.gz",
+      "signature": "dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIHRhdXJpIHNlY3JldCBrZXkKUlVUaW83ZFZDaDRveEJkSDhvVDY4UG45QyswajFEZG9ReDlHdFNRNFVHR2NlSHExc2pVWEhDMzBJSjhYanFqVUVBMC9UbUVPSFZqcTEraWQ4L3E3cjZVYVlreWtaQ3hDZ1FVPQp0cnVzdGVkIGNvbW1lbnQ6IHRpbWVzdGFtcDoxNzk3NjEzOTA1CWZpbGU6U2NyYXRjaHRyZWUtMC40LjEzLWFhcmNoNjQuYXBwLnRhci5negl2ZXJzaW9uOjAuNC4xMwpEKzJzaWNuWHJGR3VBVWZUZUIyMUhpaGx2RDRQdTdkVGVjUVMxMndVQURCZTNnbFVxS3k1Ukx1aGhsU05vZC91ZktvNmVsVFF1ZGNiRkplRWJUV0xBZz09Cg=="
     }
   }
 }
