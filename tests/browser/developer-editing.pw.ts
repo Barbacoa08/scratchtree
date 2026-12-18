@@ -119,7 +119,9 @@ test('capture Up at zero restores highlighted note and retains draft history and
   ).toHaveClass(/selected/);
   await page.keyboard.press('Space');
   await expect(capture(page)).toHaveText('draft');
-  await page.keyboard.insertText('X');
+  // Firefox sends insertText as composition, which can merge separate Undo steps.
+  await page.keyboard.press('X');
+  await expect(capture(page)).toHaveText('Xdraft');
   await capture(page).press('ControlOrMeta+z');
   await expect(capture(page)).toHaveText('draft');
   await capture(page).press('End');
@@ -149,7 +151,8 @@ test('capture Up at zero restores highlighted note and retains draft history and
   await page.getByRole('button', { name: 'Root', exact: true }).click();
   await page.keyboard.press('Space');
   await expect(capture(page)).toHaveText('draft');
-  await page.keyboard.insertText('Q');
+  await page.keyboard.press('Q');
+  await expect(capture(page)).toHaveText('Qdraft');
   await capture(page).press('ControlOrMeta+z');
   await expect(capture(page)).toHaveText('draft');
 });
@@ -172,7 +175,7 @@ for (const key of ['ArrowUp', 'ArrowLeft']) {
       ),
     ).toBe(owner);
     await page.keyboard.press('Space');
-    await page.keyboard.insertText('X');
+    await page.keyboard.press('X');
     await expect(capture(page)).toHaveText('Xdraft');
     await capture(page).press('ControlOrMeta+z');
     await expect(capture(page)).toHaveText('draft');
@@ -185,7 +188,7 @@ for (const key of ['ArrowUp', 'ArrowLeft']) {
     await page.keyboard.press('ArrowRight');
     await expect(capture(page)).toBeFocused();
     await expect(capture(page)).toHaveText('draft');
-    await page.keyboard.insertText('Y');
+    await page.keyboard.press('Y');
     await expect(capture(page)).toHaveText('Ydraft');
   });
   test(`${key} at zero handles empty Root, Trash, and search without losing context`, async ({
@@ -279,6 +282,9 @@ test('capture Left keeps nonempty streams and inline editing in their editors', 
   await inline(page).press('ArrowUp');
   await expect(inline(page)).toBeFocused();
 });
+
+// Firefox can report slightly different bounding boxes for equal CSS heights.
+const heightTolerance = 0.001;
 for (const large of [false, true])
   test(`note bounds and actual edit growth survive acknowledgment at 150%=${large}`, async ({
     page,
@@ -372,7 +378,7 @@ for (const large of [false, true])
     ).toBeGreaterThan(cap);
     expect(
       (await last.locator('.note-body').boundingBox())!.height,
-    ).toBeLessThanOrEqual(cap * 2);
+    ).toBeLessThanOrEqual(cap * 2 + heightTolerance);
     expect(
       await last
         .locator('.note-body')
@@ -389,8 +395,10 @@ for (const large of [false, true])
     await last.locator('.note-body').click();
     await page.keyboard.press('e');
     await expect(inline(page)).toBeFocused();
-    expect((await last.locator('.note-body').boundingBox())!.height).toBe(
-      expandedHeight,
+    const editingHeight = (await last.locator('.note-body').boundingBox())!
+      .height;
+    expect(Math.abs(editingHeight - expandedHeight)).toBeLessThanOrEqual(
+      heightTolerance,
     );
     await expect(last.locator('.note-body')).toHaveCSS('overflow-y', 'hidden');
     expect(
@@ -424,11 +432,14 @@ test('unchanged edit baseline follows a constrained resize and late text scaling
   await page.setViewportSize({ width: 800, height: 600 });
   await page.addStyleTag({ content: ':root{font-size:24px!important}' });
   await expect
-    .poll(
-      async () =>
-        (await notes.first().locator('.note-body').boundingBox())!.height,
-    )
-    .toBe((await notes.last().locator('.note-body').boundingBox())!.height);
+    .poll(async () => {
+      const [editing, saved] = await Promise.all([
+        notes.first().locator('.note-body').boundingBox(),
+        notes.last().locator('.note-body').boundingBox(),
+      ]);
+      return Math.abs(editing!.height - saved!.height);
+    })
+    .toBeLessThanOrEqual(heightTolerance);
   await expect(notes.first().locator('.note-body')).toHaveCSS(
     'overflow-y',
     'hidden',
@@ -563,7 +574,7 @@ for (const activation of ['click', 'keyboard'] as const)
     await inline(page).press('ControlOrMeta+Home');
     await inline(page).press('ArrowDown');
     await inline(page).press('End');
-    await page.keyboard.insertText('!');
+    await page.keyboard.press('!');
     const details = page.getByRole('button', { name: /^(Show|Hide) Details$/ });
     if (activation === 'click') await details.click();
     else {
@@ -591,7 +602,7 @@ for (const activation of ['click', 'keyboard'] as const)
     await first.locator('.note-body').click();
     await page.keyboard.press('e');
     await expect(inline(page)).toBeFocused();
-    await page.keyboard.insertText('Q');
+    await page.keyboard.press('Q');
     await expect
       .poll(() =>
         page.evaluate(() => (window as any).__test.controller.state.source),
