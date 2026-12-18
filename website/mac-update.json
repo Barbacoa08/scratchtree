@@ -1,10 +1,10 @@
 {
-  "version": "0.4.13",
-  "notes": "Quotes now have a gray bar while editing and reading. Paste formatted text as Markdown, or use Shift+Command+V for plain text. Command+C copies selected notes.",
+  "version": "0.4.14",
+  "notes": "The Save note button now lines up with the keyboard hints and paste checkbox. On narrow windows, the checkbox and Save button stay together.",
   "platforms": {
     "darwin-aarch64": {
-      "url": "https://github.com/Barbacoa08/scratchtree/releases/download/v0.4.13/Scratchtree-0.4.13-aarch64.app.tar.gz",
-      "signature": "dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIHRhdXJpIHNlY3JldCBrZXkKUlVUaW83ZFZDaDRveEJkSDhvVDY4UG45QyswajFEZG9ReDlHdFNRNFVHR2NlSHExc2pVWEhDMzBJSjhYanFqVUVBMC9UbUVPSFZqcTEraWQ4L3E3cjZVYVlreWtaQ3hDZ1FVPQp0cnVzdGVkIGNvbW1lbnQ6IHRpbWVzdGFtcDoxNzk3NjEzOTA1CWZpbGU6U2NyYXRjaHRyZWUtMC40LjEzLWFhcmNoNjQuYXBwLnRhci5negl2ZXJzaW9uOjAuNC4xMwpEKzJzaWNuWHJGR3VBVWZUZUIyMUhpaGx2RDRQdTdkVGVjUVMxMndVQURCZTNnbFVxS3k1Ukx1aGhsU05vZC91ZktvNmVsVFF1ZGNiRkplRWJUV0xBZz09Cg=="
+      "url": "https://github.com/Barbacoa08/scratchtree/releases/download/v0.4.14/Scratchtree-0.4.14-aarch64.app.tar.gz",
+      "signature": "dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIHRhdXJpIHNlY3JldCBrZXkKUlVUaW83ZFZDaDRveFBWZnNBejdNeVhNSmQyUzlnVnFMMWtzYXRsQjdibVJhL3FSeVNjK1VEWWl5SWQ4WHRPVmkwNFZlWFA4aUpUOU4xNm5JQ1liTFdvS3paODBMdHcyYmdzPQp0cnVzdGVkIGNvbW1lbnQ6IHRpbWVzdGFtcDoxNzk3NjE2NTA3CWZpbGU6U2NyYXRjaHRyZWUtMC40LjE0LWFhcmNoNjQuYXBwLnRhci5negl2ZXJzaW9uOjAuNC4xNApENHBHWnhJNE5lWTk2eVdhWXUvL1RqN3YvazAramwweUhvbFY1K1k3N0RlclRFQTJ0bTdpWHEvazRFNWNSdm9NbHZMbjZQcFJTSERxdWM1Mm1SR05Bdz09Cg=="
     }
   }
 }
