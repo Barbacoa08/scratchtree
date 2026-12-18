@@ -7,6 +7,11 @@
   import type { BrowserBackupFiles } from '../platform/browser-backup-files';
   import type { EditorState } from '@codemirror/state';
   import { isTauri } from '@tauri-apps/api/core';
+  import {
+    providePastePreference,
+    readPastePreference,
+    writePastePreference,
+  } from '../platform/paste-preference';
   import MarkdownEditor from './MarkdownEditor.svelte';
   import ItemCard, { type PendingNote } from './ItemCard.svelte';
   import ColorPalette from './ColorPalette.svelte';
@@ -290,6 +295,8 @@
     if (identity)
       captureRetry = { identity, epoch: workspaceEpoch, interaction: request };
   }
+  let keepFormatting = $state(true);
+  providePastePreference(() => keepFormatting);
   let composer = $state<MarkdownEditor>();
   let composerHeight = $state(0);
   let noteBodies = $state<Record<string, ItemCard | undefined>>({});
@@ -1257,6 +1264,7 @@
     // Remember only the current focus, and let any newer real target take precedence.
     const detailsMedia = window.matchMedia('(max-width: 1050px)');
     let narrow = detailsMedia.matches;
+    keepFormatting = readPastePreference();
     const panelPrefs = readPanelPreferences();
     detailsChoice = panelPrefs.detailsOpen ?? null;
     detailsOpen = detailsChoice ?? !narrow;
@@ -2504,7 +2512,16 @@
       return;
     }
     if (primaryModifier(event)) {
-      if (key === 'n') {
+      if (
+        key === 'c' &&
+        event.target === stream &&
+        selectedNote &&
+        !event.repeat &&
+        !window.getSelection()?.toString()
+      ) {
+        event.preventDefault();
+        void copy(selected);
+      } else if (key === 'n') {
         event.preventDefault();
         void writeNote();
       } else if (key === 'f') {
@@ -3335,32 +3352,62 @@
             onleft={captureEmptyStream}
             oncontext={(fenced) => (captureFenced = fenced)}
           />
-          <p class="hint">
-            {#if captureFenced}
-              Enter adds a code line · Move outside code to save
-            {:else}
-              <span
-                ><span class="sr-only">Enter saves</span><span
-                  aria-hidden="true"><kbd>Enter</kbd> saves</span
-                ></span
-              >
+          <div class="composer-footer">
+            <p class="hint">
+              {#if captureFenced}
+                Enter adds a code line · Move outside code to save
+              {:else}
+                <span
+                  ><span class="sr-only">Enter saves</span><span
+                    aria-hidden="true"><kbd>Enter</kbd> saves</span
+                  ></span
+                >
+                ·
+                <span
+                  ><span class="sr-only">Shift Enter adds a line</span><span
+                    aria-hidden="true"
+                    ><span class="shortcut-keys"
+                      ><kbd>Shift</kbd><kbd>Enter</kbd></span
+                    > adds a line</span
+                  ></span
+                >
+              {/if}
               ·
               <span
-                ><span class="sr-only">Shift Enter adds a line</span><span
-                  aria-hidden="true"
-                  ><span class="shortcut-keys"
-                    ><kbd>Shift</kbd><kbd>Enter</kbd></span
-                  > adds a line</span
+                ><span class="sr-only">Escape returns to notes</span><span
+                  aria-hidden="true"><kbd>Esc</kbd> returns to notes</span
                 ></span
               >
-            {/if}
-            ·
-            <span
-              ><span class="sr-only">Escape returns to notes</span><span
-                aria-hidden="true"><kbd>Esc</kbd> returns to notes</span
-              ></span
+            </p>
+            <!-- Forward label activation without moving the current editor selection. The native checkbox handles keyboard activation. -->
+            <!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_noninteractive_element_interactions -->
+            <label
+              class="paste-choice"
+              onclick={(event) => {
+                if (
+                  event.target === event.currentTarget &&
+                  document.activeElement?.matches('.cm-content')
+                ) {
+                  event.preventDefault();
+                  event.currentTarget.control?.click();
+                }
+              }}
+              onpointerdown={(event) => {
+                if (document.activeElement?.matches('.cm-content'))
+                  event.preventDefault();
+              }}
             >
-          </p>
+              <input
+                type="checkbox"
+                checked={keepFormatting}
+                onchange={(event) => {
+                  keepFormatting = event.currentTarget.checked;
+                  writePastePreference(keepFormatting);
+                }}
+              />
+              Keep formatting on paste
+            </label>
+          </div>
         </section>
       </section>
       {#if groupsOpen}<NoteGroupsRail
@@ -3563,10 +3610,16 @@
             </div>
             <div><span>Expand / Collapse selected notes</span><kbd>V</kbd></div>
             <div>
-              <span aria-hidden="true">Edit / Copy</span><span class="sr-only"
-                >Edit: E; Copy: C</span
-              ><span class="shortcut-keys" aria-hidden="true"
-                ><kbd>E</kbd><span aria-hidden="true">/</span><kbd>C</kbd></span
+              <span>Edit note</span><kbd>E</kbd>
+            </div>
+            <div>
+              <span>Copy notes</span><span class="shortcut-keys"
+                ><kbd>C</kbd> or <kbd>{commandGlyph}</kbd><kbd>C</kbd></span
+              >
+            </div>
+            <div>
+              <span>Paste plain text</span><span class="shortcut-keys"
+                ><kbd>{commandGlyph}</kbd><kbd>Shift</kbd><kbd>V</kbd></span
               >
             </div>
             <div><span>Mark done / not done</span><kbd>X</kbd></div>

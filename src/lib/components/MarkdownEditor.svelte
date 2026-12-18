@@ -39,6 +39,9 @@
     formattingExtensions,
   } from '../editor/formatting';
   import { enterKey, fencedSelection, captureBoundary } from '../editor/policy';
+  import { quoteBars } from '../editor/quote-bars';
+  import { formattedPaste } from '../editor/paste';
+  import { getPastePreference } from '../platform/paste-preference';
   import { fenceCompletion } from '../editor/fences';
   let {
     contextKey,
@@ -76,6 +79,7 @@
   let applyingSource = false;
   let currentStates: Map<string, EditorState> | undefined;
   let currentKey = '';
+  const keepFormatting = getPastePreference();
   const editable = new Compartment();
   let lastContext: boolean | undefined;
   function reportContext(state: EditorState) {
@@ -125,6 +129,8 @@
       history(),
       formattingExtensions,
       sourceExtensions(text),
+      quoteBars,
+      formattedPaste(keepFormatting),
       fenceCompletion,
       indentOnInput(),
       Prec.highest(
