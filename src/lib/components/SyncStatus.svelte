@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { incident } from '../diagnostics/runtime';
   import type { SyncPort, SyncState } from '../sync/service-types';
   import { timestampPresentation } from '../domain/timestamps';
   import Icon from './Icon.svelte';
@@ -100,6 +101,7 @@
           ? 'Recovery ready to download.'
           : 'Recovery exported.';
     } catch (cause) {
+      incident('recovery');
       recoveryError =
         cause instanceof Error
           ? cause.message

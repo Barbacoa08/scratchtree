@@ -33,6 +33,10 @@ function artifact(
   mkdirSync(join(fixture, 'deploy/web'), { recursive: true });
   copyFileSync('scripts/build-public-web.mjs', script);
   copyFileSync(
+    'scripts/diagnostics.mjs',
+    join(fixture, 'scripts/diagnostics.mjs'),
+  );
+  copyFileSync(
     'scripts/staging-sync.mjs',
     join(fixture, 'scripts/staging-sync.mjs'),
   );
@@ -52,6 +56,8 @@ function artifact(
   execFileSync(process.execPath, [script, dir], {
     env: {
       ...process.env,
+      SCRATCHTREE_HEALTH_DSN: '',
+      SCRATCHTREE_SUPPORT_DSN: '',
       SCRATCHTREE_STAGING_DATABASE_URL: '',
       SCRATCHTREE_STAGING_ACCOUNT_URL: '',
       SCRATCHTREE_STAGING_REGISTRATION: '',

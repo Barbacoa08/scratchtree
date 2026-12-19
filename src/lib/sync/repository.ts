@@ -1,3 +1,4 @@
+import { rememberBackupSize } from '../diagnostics/size';
 import {
   applyGroupWrite,
   workspaceGroups,
@@ -230,6 +231,7 @@ export class DexieRepository implements Repository {
   private queue: Promise<unknown> = Promise.resolve();
   private staged: { token: string; backup: BackupV8; epoch: string } | null =
     null;
+  cleanupFailed = false;
   private closed = false;
   private boundEpoch: string | null = null;
   get viewEpoch() {
@@ -460,6 +462,7 @@ export class DexieRepository implements Repository {
     const { byteLength: backupBytes } = serializeCloudBackup(
       this.backupOf(state),
     );
+    rememberBackupSize(snapshot, backupBytes);
     return { ...state, backupBytes };
   }
   private backupOf(state: State) {
@@ -477,7 +480,9 @@ export class DexieRepository implements Repository {
     };
   }
   private encode(state: State) {
-    return encodeCloudBackup(this.backupOf(state));
+    const result = serializeCloudBackup(this.backupOf(state));
+    rememberBackupSize(state.snapshot, result.byteLength);
+    return result.text;
   }
   private checkMutation(
     before: CheckedState,
@@ -485,11 +490,14 @@ export class DexieRepository implements Repository {
     indexed?: IndexedChanges,
   ) {
     if (indexed)
-      validateIndexedBackup(
-        this.backupOf(before),
-        before.backupBytes,
-        this.backupOf(after),
-        indexed.items,
+      rememberBackupSize(
+        after.snapshot,
+        validateIndexedBackup(
+          this.backupOf(before),
+          before.backupBytes,
+          this.backupOf(after),
+          indexed.items,
+        ),
       );
     else this.encode(after);
   }
@@ -686,6 +694,7 @@ export class DexieRepository implements Repository {
           (await this.purgeExpiredLocal(current.epoch)) ?? current.snapshot
         );
       } catch {
+        this.cleanupFailed = true;
         console.warn('Local Trash cleanup failed. It will retry on reopen.');
         return current.snapshot;
       }

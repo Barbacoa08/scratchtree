@@ -227,8 +227,8 @@ impl GeometryState {
             Some((state.path.clone()?, state.latest?))
         });
         if let Some((path, frame)) = snapshot {
-            if let Err(error) = save(&path, frame) {
-                eprintln!("Cannot save window geometry: {error}");
+            if save(&path, frame).is_err() {
+                eprintln!("Cannot save window geometry.");
             }
         }
     }

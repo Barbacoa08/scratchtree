@@ -1,4 +1,6 @@
 <script lang="ts">
+  import DiagnosticsPanel from './DiagnosticsPanel.svelte';
+  import * as health from '../diagnostics/runtime';
   import { groupDragType } from '../workspace/group-drag';
   import { onMount, tick, untrack } from 'svelte';
   import type { ColorToken, Location } from '../domain/notes';
@@ -157,7 +159,10 @@
   let dialogWasOpen = false;
   let signOutError = $state<string | null>(null);
   let signOutRetry = $state<HTMLButtonElement>();
-  const controller = new WorkspaceController(untrack(() => repository));
+  const controller = new WorkspaceController(
+    untrack(() => repository),
+    health,
+  );
   const { snapshot: initialSnapshot, ...initialView } = controller.state;
   const viewState = $state(initialView);
   // Repository snapshots are immutable. Track their identity once, rather than
@@ -843,8 +848,10 @@
   let windowClosePending = $state(false);
   let billingOpen = $state(false);
   const stagedSetup = $derived(!!billing && authState.phase === 'syncing');
+  let diagnosticsOpen = $state(false);
   let workspaceModal = $derived(
-    !!overflow ||
+    diagnosticsOpen ||
+      !!overflow ||
       !!viewState.preview ||
       !!groupPicker ||
       closeFailed ||
@@ -1131,6 +1138,7 @@
       if (closed) void tick().then(() => authTrigger?.focus());
     });
     const unsubscribeSync = sync?.subscribe((next) => {
+      health.syncResult(next);
       syncState = next;
       if (next.state !== 'syncing') {
         clearTimeout(startupSyncTimer);
@@ -1271,6 +1279,7 @@
       if (disposed) return;
       if (startupSync === 'waiting')
         startupSyncTimer = setTimeout(() => (startupSync = 'checking'), 750);
+      if (repository.cleanupFailed) health.incident('cleanup');
       onready?.(controller);
     });
     // CSS can drop activeElement to body before the breakpoint event arrives.
@@ -1396,6 +1405,7 @@
       unsubscribeSync?.();
       unsubscribe();
       moveSearch.clear();
+      health.resetSyncTiming();
       controller.dispose();
     };
   });
@@ -3109,6 +3119,15 @@
             >
           </div>
         </div>
+        <DiagnosticsPanel
+          snapshot={savedSnapshot}
+          generation={viewState.cacheGeneration}
+          authenticated={authState.authenticated &&
+            authState.phase === 'signed-in'}
+          replyAddress={() => auth?.replyAddress?.()}
+          blocked={operationBlocked && !diagnosticsOpen}
+          onmodalchange={(v) => (diagnosticsOpen = v)}
+        />
         {@render desktopUpdateFooter?.()}
         {#if webActions}<div class="auth-footer">
             {@render webActions()}

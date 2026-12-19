@@ -100,6 +100,7 @@ export interface RemoteRefresh {
   originEpoch: string;
 }
 export interface Repository {
+  readonly cleanupFailed?: boolean;
   changeGroups(
     command: import('../domain/groups').GroupCommand,
     attempt?: import('../domain/groups').GroupWriteAttempt,

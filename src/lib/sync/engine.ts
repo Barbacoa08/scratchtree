@@ -864,7 +864,11 @@ export class SyncEngine implements SyncPort {
       overflow:
         assessment.kind === 'adoption'
           ? undefined
-          : { items: assessment.shared.notes.length, correctable: shared },
+          : {
+              ...(assessment.kind === 'invalid-shared' && { invalid: true }),
+              items: assessment.shared.notes.length,
+              correctable: shared,
+            },
     });
     return null;
   }

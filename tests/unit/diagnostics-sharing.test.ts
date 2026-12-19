@@ -1,0 +1,450 @@
+import { expect, test, vi } from 'vitest';
+import {
+  Diagnostics,
+  day,
+  measure,
+  type Sink,
+} from '../../src/lib/diagnostics/service';
+import { envelope } from '../../src/lib/diagnostics/sentry';
+import { emptyWorkspace, type Item } from '../../src/lib/domain/notes';
+
+function fixture() {
+  let now = day * 20000;
+  const values = new Map<string, string>();
+  const storage = {
+    getItem: (key: string) => values.get(key) ?? null,
+    setItem: (key: string, value: string) => {
+      values.set(key, value);
+    },
+    removeItem: (key: string) => {
+      values.delete(key);
+    },
+  };
+  const send = vi.fn<Sink>().mockResolvedValue(true);
+  const create = () => new Diagnostics(storage, send, () => now);
+  return {
+    create,
+    d: create(),
+    send,
+    values,
+    advance: (n: number) => (now += n),
+  };
+}
+test.each([undefined, 'health-v2'])(
+  'a prior health notice (%s) cannot authorize pending or new reports',
+  async (notice) => {
+    const { d, values, create, send } = fixture();
+    d.enable('storage', true);
+    d.enable('health', true);
+    d.record('open');
+    const key = 'scratchtree.diagnostics.v1.health';
+    const old = JSON.parse(values.get(key)!);
+    expect(old.pending.open).toBeTruthy();
+    old.notice = notice;
+    values.set(key, JSON.stringify(old));
+    await d.flush();
+    expect(d.health).toBe(false);
+    const next = create();
+    expect(next.health).toBe(false);
+    expect(next.storage).toBe(true);
+    expect(values.has(key)).toBe(false);
+    next.record('render');
+    next.enable('health', true);
+    await next.flush();
+    expect(send).not.toHaveBeenCalled();
+    const current = create();
+    current.record('open');
+    await current.flush();
+    expect(send).toHaveBeenCalledTimes(1);
+  },
+);
+
+test('local failures are bounded and never backfilled or attached by consent', async () => {
+  const { d, send, advance, create } = fixture();
+  for (let i = 0; i < 501; i++) d.record('render');
+  expect(d.incidents).toHaveLength(500);
+  d.enable('health', true);
+  advance(day);
+  await d.flush();
+  expect(send).not.toHaveBeenCalled();
+  d.start();
+  d.record('render');
+  expect(d.sessions[0].events.length).toBe(1);
+  advance(16 * 60000);
+  d.record('render');
+  expect(d.sessions[0].events.length).toBe(1);
+  advance(day * 8);
+  expect(create().sessions).toHaveLength(0);
+  advance(day * 31);
+  expect(create().incidents).toHaveLength(0);
+});
+test('serious failures send once per 24 hours and daily metrics count repeats only once', async () => {
+  const { d, send, advance, create } = fixture();
+  d.enable('health', true);
+  d.record('open');
+  await d.flush();
+  expect(send).toHaveBeenCalledTimes(1);
+  const next = create();
+  next.record('open');
+  await next.flush();
+  expect(send).toHaveBeenCalledTimes(1);
+  advance(day);
+  await next.flush();
+  expect(send).toHaveBeenCalledTimes(2);
+  expect(send.mock.calls[1][0]).toEqual({
+    kind: 'health',
+    counts: { open: 1 },
+  });
+  next.record('open');
+  next.enable('health', false);
+  advance(day);
+  await create().flush();
+  expect(send).toHaveBeenCalledTimes(2);
+});
+test('only selected categories leave the device, without raw values or identifiers', async () => {
+  const { d, send, advance, values } = fixture();
+  d.enable('storage', true);
+  d.record('open');
+  advance(day);
+  d.sample({ notes: 12345, characters: 98765, trash: 7, bytes: 174934 });
+  await d.flush();
+  expect(send).toHaveBeenCalledTimes(1);
+  expect(send.mock.calls[0][0].kind).toBe('storage');
+  expect(JSON.stringify(send.mock.calls)).not.toMatch(
+    /12345|98765|174934|open/,
+  );
+  expect(JSON.stringify([...values])).not.toContain('markdown');
+});
+test('counts Unicode points and inherited Trash, including each active tree once', () => {
+  const item = (
+    id: string,
+    parentId: string | null,
+    deletedAt: number | null,
+  ) => ({ id, parentId, deletedAt, kind: 'tree', markdown: '👋a' }) as Item;
+  const snapshot = {
+    ...emptyWorkspace(),
+    items: [item('a', null, null), item('b', 'a', 3), item('c', 'b', null)],
+  };
+  expect(measure(snapshot, 419)).toEqual({
+    notes: 1,
+    characters: 2,
+    trash: 2,
+    bytes: 419,
+  });
+});
+test('only explicit feedback fields reach Sentry', () => {
+  const text = envelope(
+    { kind: 'support', message: 'my report', attachments: [] },
+    'web',
+  );
+  expect(text).toContain('my report');
+  expect(text).not.toMatch(
+    /contact_email|user_id|screenshot|attachment|url|replay|stacktrace/,
+  );
+});
+test('withdrawal aborts an in-flight upload without removing a later opt-in', async () => {
+  const { d, send, advance, create } = fixture();
+  let finish!: (ok: boolean) => void;
+  send.mockImplementationOnce(
+    () =>
+      new Promise<boolean>((resolve) => {
+        finish = resolve;
+      }),
+  );
+  d.enable('health', true);
+  d.record('open');
+  const uploading = d.flush();
+  d.enable('health', false);
+  expect(send.mock.calls[0][1].aborted).toBe(true);
+  d.enable('health', true);
+  d.record('edit', 112);
+  finish(true);
+  await uploading;
+  advance(day);
+  await create().flush();
+  expect(send.mock.calls[1][0]).toEqual({
+    kind: 'health',
+    counts: { attempts: 1, edit: 1, edit_1: 1 },
+  });
+});
+test('offline retry, tampered storage, and concurrent measurements stay bounded', async () => {
+  const { d, send, advance, create, values } = fixture();
+  d.enable('health', true);
+  d.record('capture', 400, 500);
+  const key = 'scratchtree.diagnostics.v1.health';
+  const saved = JSON.parse(values.get(key)!);
+  saved.counts['PRIVATE CONTENT'] = 1;
+  saved.counts.edit = 'SECRET';
+  saved.pending.invalid = 1;
+  values.set(key, JSON.stringify(saved));
+  advance(day);
+  const next = create();
+  send.mockResolvedValueOnce(false);
+  await next.flush();
+  expect(send.mock.calls[0][0]).toEqual({
+    kind: 'health',
+    counts: { attempts: 1, capture: 1, capture_1: 1, queue_1: 1, total_2: 1 },
+  });
+  advance(16 * 60000);
+  const retry = next.flush();
+  next.record('draft', 5);
+  await retry;
+  expect(create().counts).toEqual({ attempts: 1, draft: 1, draft_0: 1 });
+});
+test('storage changes require a full opted-in comparison and reset with the library', async () => {
+  const { d, advance } = fixture();
+  const row = { notes: 200, characters: 1000, trash: 2, bytes: 1024 };
+  d.sample(row);
+  d.enable('storage', true);
+  expect(d.storageCounts).toEqual({});
+  advance(day);
+  d.sample(row);
+  advance(30 * day);
+  d.sample({ ...row, notes: 400 });
+  expect(d.storageCounts.notes_grew).toBe(1);
+  d.resetLibrary();
+  expect(d.storageCounts).toEqual({});
+});
+
+test('an unconfirmed prompt does not repeat or hold other categories and daily counts hostage', async () => {
+  const { d, advance, send, create } = fixture();
+  d.enable('health', true);
+  d.record('open');
+  d.record('integrity');
+  advance(day);
+  send.mockRejectedValueOnce(Error('response lost'));
+  await d.flush();
+  expect(send.mock.calls.map(([report]) => report)).toEqual([
+    { kind: 'urgent', code: 'open' },
+    { kind: 'urgent', code: 'integrity' },
+    { kind: 'health', counts: { open: 1 } },
+  ]);
+  const next = create();
+  next.record('open');
+  await next.flush();
+  expect(send).toHaveBeenCalledTimes(3);
+});
+test('a new consent generation stops an earlier batch between requests', async () => {
+  const { d, create, send, advance } = fixture();
+  d.enable('health', true);
+  d.record('open');
+  d.record('render');
+  advance(day);
+  const other = create();
+  send.mockImplementationOnce(async () => {
+    other.enable('health', false);
+    other.enable('health', true);
+    return true;
+  });
+  await d.flush();
+  expect(send).toHaveBeenCalledTimes(1);
+  expect(d.health).toBe(false);
+  expect(create().health).toBe(true);
+  expect(create().urgent).toEqual([]);
+});
+test('a failed withdrawal removal overwrites stale consent and draft recovery is distinct', async () => {
+  const values = new Map<string, string>();
+  const create = () =>
+    new Diagnostics(
+      {
+        getItem: (k) => values.get(k) ?? null,
+        setItem: (k, v) => {
+          values.set(k, v);
+        },
+        removeItem: () => {
+          throw Error();
+        },
+      },
+      async () => true,
+    );
+  const d = create();
+  d.enable('health', true);
+  d.record('draftFailed');
+  d.record('capture');
+  expect(d.counts.recovered).toBeUndefined();
+  d.record('draft');
+  expect(d.counts.recovered).toBe(1);
+  d.enable('health', false);
+  expect(create().health).toBe(false);
+});
+
+test('only explicit location consent sends a standalone, unlinked monthly sample', async () => {
+  const { d, send, create, advance, values } = fixture();
+  await d.flush();
+  expect(send).not.toHaveBeenCalled();
+  d.enable('location', true);
+  d.record('open');
+  const other = create();
+  await Promise.all([d.flush(), other.flush()]);
+  expect(send).toHaveBeenCalledTimes(1);
+  expect(send.mock.calls[0][0]).toEqual({ kind: 'location' });
+  expect(d.health || d.storage).toBe(false);
+  const healthUrl =
+    'https://o0.ingest.us.sentry.io/api/1/envelope/?sentry_key=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa';
+  const packet = envelope({ kind: 'location' }, 'arch', healthUrl)
+    .split('\n')
+    .map((line) => JSON.parse(line));
+  expect(packet[0]).toEqual({
+    trace: {
+      trace_id: packet[2].items[0].trace_id,
+      public_key: 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa',
+    },
+  });
+  expect(packet[1]).toEqual({
+    type: 'span',
+    item_count: 1,
+    content_type: 'application/vnd.sentry.items.span.v2+json',
+  });
+  expect(packet[2]).toEqual({
+    version: 2,
+    ingest_settings: { infer_ip: 'auto', infer_user_agent: 'never' },
+    items: [
+      {
+        trace_id: expect.stringMatching(/^[0-9a-f]{32}$/),
+        span_id: expect.stringMatching(/^[0-9a-f]{16}$/),
+        start_timestamp: expect.any(Number),
+        end_timestamp: expect.any(Number),
+        status: 'ok',
+        name: 'scratchtree.location',
+      },
+    ],
+  });
+  expect(packet[2].items[0].trace_id).not.toBe(
+    JSON.parse(envelope({ kind: 'location' }, 'web', healthUrl).split('\n')[2])
+      .items[0].trace_id,
+  );
+  advance(29 * day);
+  await create().flush();
+  expect(send).toHaveBeenCalledTimes(1);
+  advance(day);
+  await create().flush();
+  expect(send).toHaveBeenCalledTimes(2);
+  const key = 'scratchtree.diagnostics.v1.location';
+  const state = JSON.parse(values.get(key)!);
+  delete state.notice;
+  values.set(key, JSON.stringify(state));
+  advance(30 * day);
+  await d.flush();
+  expect(create().location).toBe(false);
+  expect(send).toHaveBeenCalledTimes(2);
+});
+test('location withdrawal cancels delivery and never backfills offline samples', async () => {
+  const { d, send, create, advance } = fixture();
+  d.enable('location', true);
+  send.mockImplementationOnce(async (_, signal) => {
+    create().enable('location', false);
+    d.checkConsent();
+    expect(signal.aborted).toBe(true);
+    return false;
+  });
+  await d.flush();
+  advance(day * 90);
+  await create().flush();
+  expect(send).toHaveBeenCalledTimes(1);
+  expect(d.location).toBe(false);
+});
+
+test('Share all respects available choices, and withdrawal cancels all categories', async () => {
+  const { d, create, send, advance } = fixture();
+  expect(d.setSharing(true, false)).toBe(true);
+  expect(create()).toMatchObject({
+    health: true,
+    storage: true,
+    location: false,
+  });
+  expect(d.setSharing(true, true)).toBe(true);
+  expect(create()).toMatchObject({
+    health: true,
+    storage: true,
+    location: true,
+  });
+  d.record('open');
+  d.setSharing(false, true);
+  advance(31 * day);
+  const next = create();
+  expect(next).toMatchObject({
+    health: false,
+    storage: false,
+    location: false,
+    dismissed: true,
+  });
+  await next.flush();
+  expect(send).not.toHaveBeenCalled();
+});
+test('a failed Share all rolls back new grants and preserves a deliberate earlier choice', () => {
+  const { d, create, values } = fixture();
+  d.enable('health', true);
+  const original = values.set.bind(values);
+  vi.spyOn(values, 'set').mockImplementation((key, val) => {
+    if (key.endsWith('.location')) throw Error('full');
+    return original(key, val);
+  });
+  expect(d.setSharing(true, true)).toBe(false);
+  expect(create()).toMatchObject({
+    health: true,
+    storage: false,
+    location: false,
+  });
+});
+
+test('Share all respects an existing grant in another tab, even after a failed expansion', async () => {
+  const { d, create, send, values } = fixture();
+  const other = create();
+  other.enable('storage', true);
+  other.enable('location', true);
+  await other.flush();
+  const old = [...values].filter(
+    ([k]) => k.endsWith('.location') || k.endsWith('.storage'),
+  );
+  expect(d.setSharing(true, true)).toBe(true);
+  await d.flush();
+  expect(send).toHaveBeenCalledTimes(1);
+  for (const [key, value] of old) expect(values.get(key)).toBe(value);
+  d.setSharing(false, true);
+  d.setSharing(true, true);
+  await create().flush();
+  expect(send).toHaveBeenCalledTimes(1);
+});
+test('withdrawal stays blocked and retryable when durable storage temporarily refuses removal and overwrite', async () => {
+  const { d, values, create, send } = fixture();
+  d.setSharing(true, true);
+  const fail = () => {
+    throw Error('denied');
+  };
+  const remove = vi.spyOn(values, 'delete').mockImplementation(fail);
+  const write = vi.spyOn(values, 'set').mockImplementation(fail);
+  expect(d.setSharing(false, true)).toBe(false);
+  expect(d.withdrawalPending).toBe(true);
+  await d.flush();
+  expect(send).not.toHaveBeenCalled();
+  remove.mockRestore();
+  write.mockRestore();
+  d.retryWithdrawal();
+  expect(d.withdrawalPending).toBe(false);
+  expect(create()).toMatchObject({
+    health: false,
+    location: false,
+    storage: false,
+  });
+});
+test('a hidden app does not reserve or send a monthly sample when a delayed lock becomes available', async () => {
+  let visible = true;
+  const { d, send } = fixture();
+  d.enable('location', true);
+  vi.stubGlobal('navigator', {
+    locks: {
+      request: async (_key: string, _opts: unknown, reserve: () => boolean) => {
+        visible = false;
+        return reserve();
+      },
+    },
+  });
+  try {
+    await d.flush(() => visible);
+    expect(send).not.toHaveBeenCalled();
+  } finally {
+    vi.unstubAllGlobals();
+  }
+  await d.flush();
+  expect(send).toHaveBeenCalledTimes(1);
+});

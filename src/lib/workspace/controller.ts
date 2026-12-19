@@ -246,7 +246,28 @@ export class WorkspaceController {
     string,
     { request: PurgeRequest; retry: () => Promise<boolean> }
   >();
-  constructor(private repo: Repository) {}
+  // Observation must never turn an acknowledged write into a failed one.
+  private observe(report: () => void) {
+    if (!this.health) return;
+    try {
+      report();
+    } catch {
+      /* A broken observer cannot control the repository. */
+    }
+  }
+  private readonly submitted = new WeakMap<QueuedCapture, number>();
+  constructor(
+    private repo: Repository,
+    private readonly health?: {
+      incident(code: 'open' | 'backup' | 'recovery'): void;
+      writeResult(
+        code: 'capture' | 'draft' | 'edit',
+        start: number,
+        submitted?: number,
+      ): void;
+      writeFailure(error: unknown, draft?: boolean): void;
+    },
+  ) {}
   subscribe(fn: (s: ViewState) => void) {
     this.listeners.add(fn);
     fn(this.state);
@@ -375,6 +396,7 @@ export class WorkspaceController {
         this.patch({ loaded: true, status: 'Ready', error: '' });
         return true;
       } catch (e) {
+        this.observe(() => this.health!.incident('open'));
         this.error(e);
         return false;
       }
@@ -605,7 +627,9 @@ export class WorkspaceController {
       const { source, revision } = this.state.buffers[key];
       try {
         if (composeOwner(key)) {
+          const started = performance.now();
           const saved = await this.repo.checkpointDraft(key, source, revision);
+          this.observe(() => this.health!.writeResult('draft', started));
           if (ownsView?.() === false) return false;
           this.snapshot(saved);
         } else {
@@ -621,10 +645,12 @@ export class WorkspaceController {
                 ? 'checkpoint-failed'
                 : null,
           });
+          const started = performance.now();
           const saved = await this.repo.saveItemSource(key, source, {
             key,
             revision,
           });
+          this.observe(() => this.health!.writeResult('edit', started));
           if (ownsView?.() === false) return false;
           this.snapshot(saved);
         }
@@ -643,6 +669,7 @@ export class WorkspaceController {
       } catch (e) {
         if (ownsView?.() === false) return false;
         if (ownsView && isReplacedLibrary(e)) throw e;
+        this.observe(() => this.health!.writeFailure(e, !!composeOwner(key)));
         // Preserve a recoverable draft when committing the note failed. A checkpoint
         // failure must not replace the original useful save error or clear dirty state.
         if (!composeOwner(key)) {
@@ -1357,6 +1384,7 @@ export class WorkspaceController {
       markdown: buffer.source,
       draft: { key, revision: buffer.revision },
     };
+    if (this.health) this.submitted.set(capture, performance.now());
     // Hand off the source before yielding. No acknowledgment may write back
     // into this next revision, even if it contains identical Markdown.
     const fresh = { source: '', revision: buffer.revision + 1 };
@@ -1406,12 +1434,21 @@ export class WorkspaceController {
       const request = replay
         ? (await this.replayRequest(capture)).request
         : original;
+      const started = performance.now();
       const saved = await this.repo.captureItem(request);
+      this.observe(() =>
+        this.health!.writeResult(
+          'capture',
+          started,
+          replay ? undefined : this.submitted.get(capture),
+        ),
+      );
       if (!this.ownsCapture(capture))
         throw new Error('The library changed before the note finished saving.');
       this.acknowledgeCapture(saved);
       return true;
     } catch (e) {
+      this.observe(() => this.health!.writeFailure(e));
       // Only an authoritative read against the original library can release
       // the exact request for correction after a potentially lost reply.
       let absent = false;
@@ -2551,6 +2588,7 @@ export class WorkspaceController {
         });
         return true;
       } catch (e) {
+        this.observe(() => this.health!.incident('backup'));
         this.error(e);
         return false;
       } finally {
@@ -2617,6 +2655,7 @@ export class WorkspaceController {
         this.patch({ preview: null });
         return true;
       } catch (e) {
+        this.observe(() => this.health!.incident('recovery'));
         this.error(e);
         return false;
       } finally {

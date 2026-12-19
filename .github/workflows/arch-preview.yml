@@ -113,11 +113,16 @@ jobs:
       - name: Build the Tauri Preview Debian bundle
         env:
           RUSTUP_TOOLCHAIN: 1.99.1
+          SCRATCHTREE_SENTRY_RETENTION: ${{ vars.SCRATCHTREE_SENTRY_RETENTION }}
+          SCRATCHTREE_HEALTH_DSN: ${{ vars.SCRATCHTREE_HEALTH_DSN }}
+          SCRATCHTREE_SENTRY_LOCATION: ${{ vars.SCRATCHTREE_SENTRY_LOCATION }}
+          SCRATCHTREE_SUPPORT_DSN: ${{ vars.SCRATCHTREE_SUPPORT_DSN }}
         run: |
           pnpm install --frozen-lockfile
           pnpm exec tauri build --ci --target x86_64-unknown-linux-gnu \
             --config src-tauri/tauri.preview.conf.json \
-            --config src-tauri/tauri.arch-preview.conf.json -- --locked
+            --config src-tauri/tauri.arch-preview.conf.json \
+            --config "$(node scripts/diagnostics-native.mjs)" -- --locked
           mkdir -p "$ARCH_WORK/context" "$ARCH_WORK/evidence" "$ARCH_WORK/package"
           cp packaging/arch/{Dockerfile,PKGBUILD,stage-signed-repo.sh} \
             tests/native/{arch-preview.sh,arch-signing.sh} "$ARCH_WORK/context/"

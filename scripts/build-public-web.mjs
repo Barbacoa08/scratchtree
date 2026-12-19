@@ -1,6 +1,7 @@
 import { createHash } from 'node:crypto';
 import { readFileSync, readdirSync, unlinkSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
+import { connectPolicy, diagnosticsConfig } from './diagnostics.mjs';
 import { stagingSyncConfig } from './staging-sync.mjs';
 
 const output = resolve(process.argv[2] ?? 'public-web-dist');
@@ -54,6 +55,8 @@ if (staging) {
     `connect-src 'self' ${staging.databaseUrl} ${socket} ${staging.accountUrl};`,
   );
 }
+const reporting = staging ? null : diagnosticsConfig(process.env);
+headers = connectPolicy(headers, reporting);
 const policy =
   '<meta name="scratchtree-headers" content="' + digest(headers) + '">';
 const marker = '<meta name="scratchtree-release" content="">';
@@ -85,10 +88,15 @@ writeFileSync(
   JSON.stringify({ release, storage: 8, protocol: 1, files }),
 );
 writeFileSync(join(output, '_headers'), headers);
-const worker = readFileSync(
+let worker = readFileSync(
   new URL('../deploy/web/offline-worker.js', import.meta.url),
   'utf8',
 );
+if (reporting)
+  worker = worker.replace(
+    '/* DIAGNOSTIC_ENDPOINTS */ []',
+    JSON.stringify(Object.values(reporting)),
+  );
 writeFileSync(
   join(output, 'offline-worker.js'),
   staging

@@ -27,7 +27,7 @@ beforeEach(() => {
   });
 });
 
-it('retains useful allowlisted locations while excluding source-bearing messages, URLs, and paths', async () => {
+it('excludes even app locations along with source-bearing messages, URLs, and paths', async () => {
   const { captureDiagnostic, diagnosticText } =
     await import('../../src/lib/platform/diagnostics');
   const record = captureDiagnostic(
@@ -51,10 +51,6 @@ it('retains useful allowlisted locations while excluding source-bearing messages
     version: appVersion,
     name: 'TypeError',
     status: 500,
-    locations: [
-      'src/lib/components/Workspace.svelte:40:5',
-      '_app/immutable/chunks/DclECHGd.js:12:9',
-    ],
   });
   expect(record.reference).toMatch(/^ST-[A-F0-9]{16}$/);
   expect(record.time).toMatch(/^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{3}Z$/);
@@ -69,11 +65,11 @@ it('retains useful allowlisted locations while excluding source-bearing messages
     '#',
   ]) {
     expect(JSON.stringify(record)).not.toContain(secret);
-    expect(stored).not.toContain(secret);
+    expect(stored).toBeNull();
   }
 });
 
-it('caps locations, record bytes, retained records, and storage writes during repeated faults', async () => {
+it('keeps only the current in-memory reference during repeated faults', async () => {
   const { captureDiagnostic } =
     await import('../../src/lib/platform/diagnostics');
   const stack = [
@@ -88,37 +84,21 @@ it('caps locations, record bytes, retained records, and storage writes during re
     const record = captureDiagnostic({ name: 'PRIVATE_ERROR', stack }, 999);
     expect(record.name).toBe('Error');
     expect(record.status).toBe(500);
-    expect(record.locations).toHaveLength(5);
+    expect(record).not.toHaveProperty('locations');
     expect(JSON.stringify(record).length).toBeLessThanOrEqual(1024);
   }
-  expect(writes).toBe(3);
-  const records = JSON.parse(stored!);
-  expect(records).toHaveLength(3);
-  expect(stored!.length).toBeLessThanOrEqual(4096);
-  expect(stored).not.toContain('PRIVATE_');
+  expect(writes).toBe(0);
+  expect(stored).toBeNull();
 });
 
-it('retains only sanitized prior records, never a corrupted local-storage payload', async () => {
-  const { captureDiagnostic } =
-    await import('../../src/lib/platform/diagnostics');
-  const first = captureDiagnostic(
-    {
-      name: 'Error',
-      stack:
-        'Error: PRIVATE_MESSAGE\n    at http://localhost/_app/immutable/chunks/DclECHGd.js:12:9',
-    },
-    500,
-  );
-  stored = JSON.stringify([
-    { ...first, message: 'PRIVATE_STORED_CONTENT' },
-    { ...first, reference: 'PRIVATE_NOTE_ID', locations: ['PRIVATE_PATH'] },
-  ]);
-  captureDiagnostic(new RangeError('PRIVATE_MESSAGE'), 404);
-  expect(JSON.parse(stored!)).toHaveLength(2);
-  expect(JSON.parse(stored!)[0].locations).toEqual([
-    '_app/immutable/chunks/DclECHGd.js:12:9',
-  ]);
-  expect(stored).not.toContain('PRIVATE_');
+it('retires the old client error cache without reading old stacks', async () => {
+  const { Diagnostics } = await import('../../src/lib/diagnostics/service');
+  const key = 'scratchtree.preview.client-errors.v1';
+  const getItem = vi.fn(() => null);
+  const removeItem = vi.fn();
+  new Diagnostics({ getItem, setItem: vi.fn(), removeItem }, async () => false);
+  expect(getItem).not.toHaveBeenCalledWith(key);
+  expect(removeItem).toHaveBeenCalledWith(key);
 });
 
 it('survives unavailable/full storage and hostile error properties without losing the current diagnostic', async () => {

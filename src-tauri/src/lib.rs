@@ -239,8 +239,8 @@ pub fn run() {
                 eprintln!("Scratchtree could not add Paste as Plain Text.");
             }
             #[cfg(target_os = "macos")]
-            if let Err(error) = support_menu::setup(app.handle()) {
-                eprintln!("Scratchtree could not add the support menu command: {error}");
+            if support_menu::setup(app.handle()).is_err() {
+                eprintln!("Scratchtree could not add the support menu command.");
             }
             #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
             if desktop_update::mac::setup_menu(app.handle()).is_err() {
@@ -259,8 +259,8 @@ pub fn run() {
                     std::thread::spawn(move || {
                         std::thread::sleep(std::time::Duration::from_secs(10));
                         dispatch2::DispatchQueue::main().exec_async(move || {
-                            if let Err(error) = window.state::<StartupWindow>().show(&window) {
-                                eprintln!("Cannot show Scratchtree window: {error}");
+                            if window.state::<StartupWindow>().show(&window).is_err() {
+                                eprintln!("Cannot show Scratchtree window.");
                             }
                         });
                     });
