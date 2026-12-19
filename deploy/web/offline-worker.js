@@ -1,3 +1,4 @@
+const reporting = /* DIAGNOSTIC_ENDPOINTS */ [];
 const syncNetwork = /* STAGING_NETWORK_POLICY */ null;
 // This worker owns public application files only. Its installation URL pins the first
 // page's release; subsequent browser-managed script checks never download a release.
@@ -380,6 +381,16 @@ function isSyncRequest(request, url) {
 
 async function serve(request) {
   const url = new URL(request.url);
+  if (
+    request.method === 'POST' &&
+    request.credentials === 'omit' &&
+    reporting.includes(url.href)
+  )
+    return fetch(request, {
+      cache: 'no-store',
+      redirect: 'error',
+      referrerPolicy: 'no-referrer',
+    });
   if (isSyncRequest(request, url))
     return fetch(request, { cache: 'no-store', redirect: 'error' });
   if (url.origin !== origin) return unavailable();

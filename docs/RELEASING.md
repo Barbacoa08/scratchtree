@@ -50,6 +50,7 @@ env -u TAURI_CONFIG -u APPLE_SIGNING_IDENTITY -u APPLE_CERTIFICATE \
   -u APPLE_CERTIFICATE_PASSWORD -u APPLE_ID -u APPLE_PASSWORD -u APPLE_TEAM_ID \
   CARGO_TARGET_DIR="$release_target_dir" \
   pnpm exec tauri build --ci --no-sign --bundles app --target aarch64-apple-darwin \
+  --config "$(node scripts/diagnostics-native.mjs)" \
   > "$release_dir/build-app.log" 2>&1
 
 test -z "$(git status --porcelain)"
@@ -71,7 +72,7 @@ codesign --verify --deep --strict --verbose=2 "$release_app"
 codesign --display --verbose=4 --requirements - "$release_app" > "$release_dir/app-signature.txt" 2>&1
 ```
 
-`--no-sign` skips Tauri's signing step. Sign only the staged copy with the selected method. For Developer ID, verify the expected team and authority, secure timestamp, Hardened Runtime, and designated requirement. If future bundles introduce nested executable code, sign it inside out before sealing the outer app. The checked-in `tauri:build` command produces the app bundle. Ordinary `tauri:dev` and `tauri:preview` commands use the Preview override. A disposable probe requires its own authorized identity.
+`--no-sign` skips Tauri's signing step. Sign only the staged copy with the selected method. For Developer ID, verify the expected team and authority, secure timestamp, Hardened Runtime, and designated requirement. If future bundles introduce nested executable code, sign it inside out before sealing the outer app. For diagnostics releases, complete the [Sentry activation checks](DIAGNOSTICS.md) and use the same verified public build variables for the Mac build, the Arch workflow, and both web build stages. Inspect each output for the expected destinations. The checked-in `tauri:build` command produces the app bundle. Ordinary `tauri:dev` and `tauri:preview` commands use the Preview override. A disposable probe requires its own authorized identity.
 
 Read `Contents/Info.plist` and confirm product name, bundle identifier, executable, and internal version against the selected source configuration. Run `lipo -archs` on that executable and require `arm64`. Record `vtool -show-build` output; do not claim an older macOS version is supported merely because the plist lists it. Record every staged bundle file's relative path and SHA-256, and inspect its complete contents, including symlinks, against the expected application resources. Never copy a running app's data directory into staging. The staging root contains only the application.
 

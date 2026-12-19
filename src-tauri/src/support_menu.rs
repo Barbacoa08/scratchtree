@@ -31,9 +31,7 @@ pub(crate) fn setup(app: &AppHandle) -> tauri::Result<()> {
 }
 
 pub(crate) fn on_menu_event(app: &AppHandle, event: MenuEvent) {
-    if event.id() == SUPPORT_MENU_ID {
-        if let Err(error) = app.opener().open_url(SUPPORT_URL, None::<&str>) {
-            eprintln!("Scratchtree could not open support: {error}");
-        }
+    if event.id() == SUPPORT_MENU_ID && app.opener().open_url(SUPPORT_URL, None::<&str>).is_err() {
+        eprintln!("Scratchtree could not open support.");
     }
 }

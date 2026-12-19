@@ -21,6 +21,7 @@ export type AuthState = {
   join?: { localNotes: number; cloudNotes: number } | null;
 };
 export type AuthPort = {
+  replyAddress?(): string | undefined;
   subscribe(listener: (s: AuthState) => void): () => void;
   showSignIn(): void;
   submitEmail(email: string): Promise<void>;
@@ -37,7 +38,7 @@ export type SyncState = {
   detail: string | null;
   recoveries: number;
   readOnlyRecovery?: boolean;
-  overflow?: { items: number; correctable?: boolean };
+  overflow?: { invalid?: boolean; items: number; correctable?: boolean };
 };
 export type SyncPort = {
   subscribe(listener: (s: SyncState) => void): () => void;

@@ -14,6 +14,7 @@ export type CloudLogin = Pick<Dexie['cloud'], 'login'> & {
 type Join = NonNullable<AuthState['join']>;
 /** The session owns durable data, account binding, transport, and lifecycle serialization. */
 export interface AuthHost {
+  replyAddress?(): string | undefined;
   configured: boolean;
   accountExists?(email: string): Promise<boolean>;
   loginIntent?: 'login' | 'register';
@@ -62,6 +63,10 @@ export class CloudAuthController implements AuthPort {
       canCancel: true,
       join: null,
     };
+  }
+  replyAddress() {
+    if (this.state.authenticated && this.state.phase === 'signed-in')
+      return this.host.replyAddress?.();
   }
   subscribe(listener: (state: AuthState) => void) {
     this.listeners.add(listener);

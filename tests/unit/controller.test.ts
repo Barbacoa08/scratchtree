@@ -631,3 +631,30 @@ it('keeps failed and waiting captures separate from the new draft and blocks flu
     c.dispose();
   }
 });
+
+it('a throwing diagnostics observer cannot invalidate an acknowledged save', async () => {
+  const repo = new MemoryRepository();
+  const fail = vi.fn(() => {
+    throw Error('observer failed');
+  });
+  const c = new WorkspaceController(repo, {
+    writeResult: fail,
+    writeFailure: fail,
+    incident: fail,
+  });
+  await c.start();
+  c.editSource('one');
+  await c.flush();
+  await c.save();
+  const item = repo.snapshot.items.find((x) => x.markdown === 'one')!;
+  await c.selectNote(item.id);
+  c.editSource('two');
+  await c.flush();
+  expect(fail).toHaveBeenCalledTimes(3);
+  expect(c.state.error).toBe('');
+  expect(c.state.captureFailure).toBeFalsy();
+  expect(
+    c.state.snapshot.items.filter((x) => x.markdown === 'two'),
+  ).toHaveLength(1);
+  c.dispose();
+});

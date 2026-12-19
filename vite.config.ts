@@ -5,6 +5,7 @@ import { fileURLToPath } from 'node:url';
 import { defineConfig } from 'vite';
 import { sveltekit } from '@sveltejs/kit/vite';
 import adapter from '@sveltejs/adapter-static';
+import { diagnosticsConfig } from './scripts/diagnostics.mjs';
 import { stagingSyncConfig } from './scripts/staging-sync.mjs';
 
 function timingSource() {
@@ -62,6 +63,13 @@ export default defineConfig(({ mode }) => {
   return {
     define: {
       SCRATCHTREE_STAGING_SYNC: JSON.stringify(staging),
+      SCRATCHTREE_LOCATION_ENABLED: JSON.stringify(
+        process.env.SCRATCHTREE_SENTRY_LOCATION === 'confirmed',
+      ),
+      SCRATCHTREE_REPORTING: JSON.stringify(
+        !timing && !staging ? diagnosticsConfig(process.env) : null,
+      ),
+      SCRATCHTREE_BROWSER_EDITOR: JSON.stringify(publicWeb),
       ...(timing && {
         [sidebarTiming ? 'SIDEBAR_TIMING_SOURCE' : 'MOVE_TIMING_SOURCE']:
           JSON.stringify(timingSource()),

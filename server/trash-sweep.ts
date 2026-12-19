@@ -69,7 +69,25 @@ function dexieOrigin(value: string | undefined) {
   }
 }
 
-function cronitorUrl(env: Env) {
+// The existing heartbeat remains the fallback until a verified Sentry cutover.
+function monitorUrl(env: Env) {
+  const dsn = env.SCRATCHTREE_TRASH_SENTRY_DSN?.trim();
+  if (dsn) {
+    const key =
+      /^https:\/\/([a-f0-9]{32})@(o\d+\.ingest(?:\.[a-z]{2})?\.sentry\.io)\/(\d+)$/.exec(
+        dsn,
+      );
+    if (!key) return;
+    return (
+      'https://' +
+      key[2] +
+      '/api/' +
+      key[3] +
+      '/envelope/?sentry_key=' +
+      key[1] +
+      '&sentry_version=7'
+    );
+  }
   const apiKey = env.SCRATCHTREE_TRASH_CRONITOR_API_KEY?.trim();
   const monitor = env.SCRATCHTREE_TRASH_CRONITOR_MONITOR_KEY?.trim();
   if (
@@ -85,11 +103,27 @@ function cronitorUrl(env: Env) {
 }
 
 async function report(send: typeof fetch, url: string, state: 'tick' | 'fail') {
-  const response = await send(`${url}?state=${state}`, {
+  const sentry = !url.startsWith('https://cronitor.link/');
+  const response = await send(sentry ? url : url + '?state=' + state, {
+    ...(sentry
+      ? {
+          method: 'POST',
+          body: [
+            '{}',
+            JSON.stringify({ type: 'check_in' }),
+            JSON.stringify({
+              check_in_id: crypto.randomUUID().replaceAll('-', ''),
+              monitor_slug: 'scratchtree-trash',
+              status: state === 'tick' ? 'ok' : 'error',
+              environment: 'production',
+            }),
+          ].join('\n'),
+        }
+      : {}),
     redirect: 'error',
     signal: AbortSignal.timeout(telemetryTimeoutMs),
   });
-  if (!response.ok) throw new Error('Cronitor rejected the event.');
+  if (!response.ok) throw new Error('The monitor rejected the event.');
 }
 
 function protectedComponents(
@@ -210,7 +244,7 @@ export async function runTrashSweep(
   let monitor: string | undefined;
   let counts: SweepCounts | undefined;
   try {
-    monitor = cronitorUrl(env);
+    monitor = monitorUrl(env);
     const databaseUrl = dexieOrigin(env.SCRATCHTREE_TRASH_DEXIE_URL);
     const clientId = env.SCRATCHTREE_TRASH_DEXIE_CLIENT_ID?.trim();
     const clientSecret = env.SCRATCHTREE_TRASH_DEXIE_CLIENT_SECRET?.trim();

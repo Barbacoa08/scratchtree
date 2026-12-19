@@ -71,6 +71,16 @@ function hosted(notes: SharedItem[] = []) {
     const url = new URL(request.url);
     expect(request.redirect).toBe('error');
 
+    if (url.origin === 'https://o0.ingest.us.sentry.io') {
+      expect(request.method).toBe('POST');
+      expect(request.headers.has('authorization')).toBe(false);
+      const body = await request.text();
+      expect(body).not.toMatch(/@|Markdown|synthetic-secret|notes/);
+      const check = JSON.parse(body.split('\n')[2]);
+      expect(check.monitor_slug).toBe('scratchtree-trash');
+      server.events.push(['sentry', check.status]);
+      return new Response(null, { status: 200 });
+    }
     if (url.origin === 'https://cronitor.link') {
       expect(url.pathname).toBe('/p/synthetic-key/synthetic-monitor');
       expect(request.headers.has('authorization')).toBe(false);
@@ -166,6 +176,22 @@ function hosted(notes: SharedItem[] = []) {
 }
 
 describe('hosted Trash sweep', () => {
+  it('can switch to Sentry without disclosing the library or sending two heartbeats', async () => {
+    const { run, server } = hosted();
+    const env = {
+      ...environment,
+      SCRATCHTREE_TRASH_SENTRY_DSN:
+        'https://aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa@o0.ingest.us.sentry.io/1',
+    };
+    await run(env);
+    expect(server.events.at(-1)).toEqual(['sentry', 'ok']);
+    await expect(
+      run({ ...env, SCRATCHTREE_TRASH_DEXIE_USER_ID: '' }),
+    ).rejects.toThrow();
+    expect(server.events.at(-1)).toEqual(['sentry', 'error']);
+    expect(server.events.some(([name]) => name === 'telemetry')).toBe(false);
+  });
+
   it('only dispatches the sweep from the published production function', async () => {
     vi.stubEnv('SCRATCHTREE_TRASH_SWEEP_MODE', 'disabled');
     const log = vi.spyOn(console, 'info').mockImplementation(() => {});

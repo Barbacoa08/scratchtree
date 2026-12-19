@@ -137,6 +137,18 @@ export class PersistentSession {
       };
     }
     const host: AuthHost = {
+      replyAddress: () => {
+        if (
+          this.closed ||
+          this.expiredRecovery ||
+          this.activation.mode !== 'attached' ||
+          !this.repo?.db.cloudEnabled ||
+          !this.repo.db.isOpen()
+        )
+          return;
+        const user = this.repo.db.cloud.currentUser.getValue();
+        return user.isLoggedIn ? user.email : undefined;
+      },
       configured:
         !!options.databaseUrl &&
         !!(options.accountUrl || options.accountCheckUrl),
@@ -251,6 +263,9 @@ export class PersistentSession {
     };
     const session = this;
     this.repository = {
+      get cleanupFailed() {
+        return session.repo.cleanupFailed;
+      },
       get viewEpoch() {
         return session.repo.viewEpoch;
       },
@@ -356,6 +371,7 @@ export class PersistentSession {
                   ? 'Sign-in expired and the shared notes contain invalid data. Export the full raw library for repair before signing in again.'
                   : 'Sign-in expired and these notes exceed local capacity. Export the full raw library for repair before signing in again.',
               overflow: {
+                ...(assessment.kind === 'invalid-shared' && { invalid: true }),
                 items: assessment.shared.notes.length,
                 correctable: false,
               },

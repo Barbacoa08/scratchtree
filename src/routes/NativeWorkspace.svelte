@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { incident } from '../lib/diagnostics/runtime';
   import { invoke, isTauri } from '@tauri-apps/api/core';
   import { isLinuxDesktop } from '../lib/platform/desktop-platform';
   import { onMount, tick, type Snippet } from 'svelte';
@@ -60,9 +61,10 @@
     if (openingVisible || workspaceSettled || phase === 'failed')
       void tick()
         .then(revealStartup)
-        .catch((error: unknown) =>
-          console.error('Could not show Scratchtree after launch.', error),
-        );
+        .catch(() => {
+          incident('quit');
+          console.error('Could not show Scratchtree after launch.');
+        });
   });
 
   function workspaceOpened(controller: WorkspaceController) {
@@ -166,7 +168,10 @@
       phase = 'ready';
     } catch {
       clearTimeout(noticeTimer);
-      if (!controller.signal.aborted) phase = 'failed';
+      if (!controller.signal.aborted) {
+        incident(useLocalRecovery ? 'recovery' : 'open');
+        phase = 'failed';
+      }
     } finally {
       if (restoreFocus) {
         await tick();

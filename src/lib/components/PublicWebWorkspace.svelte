@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { incident } from '../diagnostics/runtime';
   import { onMount, tick } from 'svelte';
   import Workspace from './Workspace.svelte';
   import { getAppearance } from '../platform/appearance-context';
@@ -72,6 +73,7 @@
         void prepare();
       } else startup = 'Scratchtree is open in another tab';
     } catch (error) {
+      if (!scope.signal.aborted) incident('open');
       if (!scope.signal.aborted)
         startup =
           error instanceof Error

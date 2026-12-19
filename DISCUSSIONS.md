@@ -86,6 +86,10 @@ After relaunch, apply the saved Mac window frame before revealing the editor or 
 
 **Planned for later.** Continue direct distribution through GitHub and the website for the current release path. Evaluate App Store signing and review requirements, sandbox compatibility, and how users would move notes or reconnect synced accounts when the store edition is in scope.
 
+## Diagnostics and support
+
+**Accepted.** Coordinate one minor release for Mac, Arch Preview, and the free web editor. Keep diagnostic content local, exclude note text and interaction recording, and obtain independent opt-ins for health and storage. Offer Share all, No thanks, and Customize with independent choices. Use approximate country and state or province during ordinary use for product planning only with location consent. Keep automatic geography out of health, storage, and support reports. Verify provider isolation and privacy before activation. Offer explicit, reviewed attachments and optional replies per support request. Use Sentry Developer with no incremental spend. See [provider and verification requirements](docs/DIAGNOSTICS.md). Keep existing Trash monitoring until verified cutover. Offer the verified implementation to Our List for independent evaluation.
+
 ## Other repository decision
 
 No public license has been selected. Choose one separately before representing the project as licensed for reuse.

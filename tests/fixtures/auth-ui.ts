@@ -47,6 +47,7 @@ function setSync(patch: Partial<SyncState>) {
   syncListeners.forEach((fn) => fn(syncState));
 }
 export const auth: AuthPort = {
+  replyAddress: () => (authState.authenticated ? authState.email : undefined),
   subscribe(fn) {
     authListeners.add(fn);
     fn(authState);

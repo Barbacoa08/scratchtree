@@ -144,7 +144,7 @@ for (const deniedStorage of [false, true])
     await expect(diagnostic).toHaveValue(/TypeError/);
     const safeDetails = await diagnostic.inputValue();
     expect(safeDetails).not.toContain('PRIVATE_');
-    expect(JSON.parse(safeDetails).locations.length).toBeGreaterThan(0);
+    expect(JSON.parse(safeDetails)).not.toHaveProperty('locations');
     expect(await page.locator('body').innerText()).not.toContain('PRIVATE_');
     expect(
       repo.snapshot.items.filter((x: any) => x.kind === 'note'),
