@@ -15,9 +15,11 @@ import {
 import {
   accountKey,
   createAccountService,
+  checkoutDeadline,
   offers,
   providerId,
   type Catalog,
+  type EarlyPreparation,
   type OfferName,
   type StrongStore,
 } from '../../server/billing/service';
@@ -98,11 +100,37 @@ export function createStagingRuntime(env = process.env) {
     }
   }
   const checkoutReady = !!(checkoutUrl && clientToken && priceIds.size === 4);
+  const earlyCatalog: Catalog = {};
+  if (providerId(productId, 'pro')) {
+    for (const name of Object.keys(offers) as OfferName[]) {
+      const id =
+        env[
+          `SCRATCHTREE_PADDLE_${name.toUpperCase().replace('-', '_')}_TRIAL_PRICE_ID`
+        ];
+      if (providerId(id, 'pri') && !priceIds.has(id)) {
+        earlyCatalog[name] = {
+          ...offers[name],
+          productId,
+          priceId: id,
+          cardless: true,
+        };
+        priceIds.add(id);
+      }
+    }
+  }
+  const early = {
+    catalog: earlyCatalog,
+    enabled:
+      checkoutReady &&
+      Object.keys(earlyCatalog).length === 4 &&
+      env.SCRATCHTREE_EARLY_CHECKOUT_ENABLED === 'true',
+  };
   const billing =
     key?.startsWith('pdl_sdbx_apikey_') && signatureSecret
       ? {
           ...createPaddleBilling({
             key,
+            early,
             checkoutUrl,
             catalog,
             diagnostic: (entry) =>
@@ -115,7 +143,44 @@ export function createStagingRuntime(env = process.env) {
       : undefined;
   const payment =
     billing && checkoutReady && checkoutUrl && clientToken
-      ? createPaymentHandoff({ store, checkoutUrl, clientToken })
+      ? createPaymentHandoff({
+          store,
+          checkoutUrl,
+          clientToken,
+          early: {
+            pendingDeadline: (intent): Promise<number | false> =>
+              handle.pendingDeadline(intent),
+            prepareEarly: (
+              intent,
+              country,
+              postal,
+            ): Promise<EarlyPreparation> =>
+              handle.prepareEarly(intent, country, postal),
+          },
+          current: async (account, transaction, offer, firstChargeAt) => {
+            if (!billing.selling) return false;
+            if (!offer.cardless)
+              return checkoutDeadline(
+                store,
+                catalog,
+                account,
+                transaction,
+                offer,
+              );
+            if (!early.enabled) return false;
+            return checkoutDeadline(
+              store,
+              earlyCatalog,
+              account,
+              transaction,
+              offer,
+              Date.now,
+              async (k, q) =>
+                q.early?.end === firstChargeAt &&
+                !!(await billing.early?.current?.(k, q)),
+            );
+          },
+        })
       : undefined;
   const reminderSubject = env.SCRATCHTREE_REMINDER_TEST_SUBJECT;
   const reminderKind = env.SCRATCHTREE_REMINDER_TEST_KIND;
@@ -150,6 +215,7 @@ export function createStagingRuntime(env = process.env) {
     checkoutDiagnostic: (entry) =>
       console.warn('Scratchtree Sandbox billing', entry),
     paymentHandoff: payment?.issue,
+    earlyHandoff: payment?.issueEarly,
   });
   return {
     handle,

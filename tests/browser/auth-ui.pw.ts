@@ -27,7 +27,7 @@ test('pending verification recovery explains cancellation and Escape returns to 
     'A late response will not sign you in after closing.',
   );
   await expect(
-    dialog.getByRole('button', { name: 'Sign in', exact: true }),
+    dialog.getByRole('button', { name: 'Verify code', exact: true }),
   ).toBeDisabled();
   await page.keyboard.press('Tab');
   await expect(dialog.getByRole('button', { name: 'Close' })).toBeFocused();
@@ -73,14 +73,15 @@ test('pending adoption recovery keeps submitted action disabled and closes witho
   await expect(dialog).toHaveCount(0);
 });
 
-test('sign-in starts with both fields and a disabled code', async ({
-  page,
-}) => {
+test('sign-in shows one field and names both steps', async ({ page }) => {
   await page.goto('/?fixture&authFixture');
   await page.getByRole('button', { name: 'Sign in / sign up' }).click();
-  const dialog = page.getByRole('dialog', { name: 'Sign in / sign up' });
-  await expect(dialog.getByLabel('Email')).toBeEnabled();
-  await expect(dialog.getByLabel('Code')).toBeDisabled();
+  const dialog = page.getByRole('dialog', { name: 'Sign in to sync' });
+  await expect(dialog.getByLabel('Email address')).toBeFocused();
+  await expect(dialog.locator('[aria-current=step]')).toContainText(
+    'Enter email',
+  );
+  await expect(dialog.getByLabel('Email code')).toHaveCount(0);
   await expect(
     dialog.getByRole('button', { name: 'Send code' }),
   ).toBeDisabled();
@@ -93,8 +94,8 @@ test('challenge retains input, locks cancellation while verifying, and returns f
   const trigger = page.getByRole('button', { name: 'Sign in / sign up' });
   await trigger.click();
   const dialog = page.getByRole('dialog');
-  const email = dialog.getByLabel('Email');
-  const code = dialog.getByLabel('Code');
+  const email = dialog.getByLabel('Email address');
+  const code = dialog.getByLabel('Email code');
   await email.fill('synthetic@example.test');
   await dialog.getByRole('button', { name: 'Send code' }).click();
   await expect(dialog.getByText('Preparing sign-in…')).toBeVisible();
@@ -103,14 +104,21 @@ test('challenge retains input, locks cancellation while verifying, and returns f
     (window as any).authUiFixture.setAuth({ phase: 'code' }),
   );
   await expect(code).toBeFocused();
-  await expect(email).toBeDisabled();
+  await expect(email).toHaveCount(0);
+  await expect(dialog.locator('[aria-current=step]')).toContainText(
+    'Verify code',
+  );
+  await expect(dialog.getByText('synthetic@example.test')).toBeVisible();
+  await expect(dialog.getByRole('button', { name: 'Cancel' })).toBeVisible();
   await code.fill('123456');
   await page.evaluate(() =>
     (window as any).authUiFixture.setAuth({ error: 'Wrong code' }),
   );
   await expect(dialog.getByRole('alert')).toHaveText('Wrong code');
   await expect(code).toHaveValue('123456');
-  await dialog.getByRole('button', { name: 'Sign in', exact: true }).click();
+  await dialog
+    .getByRole('button', { name: 'Verify code', exact: true })
+    .click();
   await expect(
     dialog.getByText('Finishing sign in. Please wait.'),
   ).toBeVisible();
@@ -165,7 +173,7 @@ test('unknown email and cancellation keep the challenge editable', async ({
   const trigger = page.getByRole('button', { name: 'Sign in / sign up' });
   await trigger.click();
   const dialog = page.getByRole('dialog');
-  await dialog.getByLabel('Email').fill('unknown@example.test');
+  await dialog.getByLabel('Email address').fill('unknown@example.test');
   await dialog.getByRole('button', { name: 'Send code' }).click();
   await page.evaluate(() =>
     (window as any).authUiFixture.setAuth({
@@ -174,8 +182,10 @@ test('unknown email and cancellation keep the challenge editable', async ({
     }),
   );
   await expect(dialog.getByRole('alert')).toContainText('does not exist');
-  await expect(dialog.getByLabel('Email')).toHaveValue('unknown@example.test');
-  await expect(dialog.getByLabel('Code')).toBeDisabled();
+  await expect(dialog.getByLabel('Email address')).toHaveValue(
+    'unknown@example.test',
+  );
+  await expect(dialog.getByLabel('Email code')).toHaveCount(0);
   await page.keyboard.press('Escape');
   await expect(trigger).toBeFocused();
 });
@@ -213,9 +223,9 @@ test('footer order, themes, focus trap, and screenshots', async ({ page }) => {
     await nav.getByRole('radio', { name: theme }).check();
     await page.getByRole('button', { name: 'Sign in / sign up' }).click();
     const dialog = page.getByRole('dialog');
-    await expect(dialog.getByLabel('Email')).toBeFocused();
+    await expect(dialog.getByLabel('Email address')).toBeFocused();
     await page.keyboard.press('Shift+Tab');
-    await expect(dialog.getByRole('button', { name: 'Close' })).toBeFocused();
+    await expect(dialog.getByRole('button', { name: 'Cancel' })).toBeFocused();
     await page.screenshot({
       path: `.projects/2026-11-14-dexie-cloud-implementation/auth-${theme.toLowerCase()}.png`,
     });
@@ -277,7 +287,7 @@ test('retained email can be resubmitted and restart clears a prior challenge', a
   const trigger = page.getByRole('button', { name: 'Sign in / sign up' });
   await trigger.click();
   let dialog = page.getByRole('dialog');
-  await dialog.getByLabel('Email').fill('retained@example.test');
+  await dialog.getByLabel('Email address').fill('retained@example.test');
   await dialog.getByRole('button', { name: 'Send code' }).click();
   await page.evaluate(() =>
     (window as any).authUiFixture.setAuth({
@@ -285,27 +295,32 @@ test('retained email can be resubmitted and restart clears a prior challenge', a
       error: 'Try again',
     }),
   );
-  await dialog.getByRole('button', { name: 'Close' }).click();
+  await dialog.getByRole('button', { name: 'Cancel' }).click();
   await trigger.click();
   dialog = page.getByRole('dialog');
-  await expect(dialog.getByLabel('Email')).toHaveValue('retained@example.test');
+  await expect(dialog.getByLabel('Email address')).toHaveValue(
+    'retained@example.test',
+  );
   await expect(dialog.getByRole('button', { name: 'Send code' })).toBeEnabled();
   await dialog.getByRole('button', { name: 'Send code' }).click();
   await page.evaluate(() =>
     (window as any).authUiFixture.setAuth({ phase: 'code' }),
   );
-  await dialog.getByLabel('Code').fill('123');
+  await dialog.getByLabel('Email code').fill('123');
   await page.evaluate(() =>
     (window as any).authUiFixture.setAuth({ error: 'Invalid code' }),
   );
-  await expect(dialog.getByLabel('Code')).toHaveValue('123');
-  await dialog.getByRole('button', { name: 'Start over' }).click();
-  await expect(dialog.getByLabel('Email')).toBeEnabled();
+  await expect(dialog.getByLabel('Email code')).toHaveValue('123');
+  await dialog.getByRole('button', { name: 'Change email' }).click();
+  await expect(dialog.getByLabel('Email address')).toBeFocused();
+  await expect(dialog.locator('[aria-current=step]')).toContainText(
+    'Enter email',
+  );
   await dialog.getByRole('button', { name: 'Send code' }).click();
   await page.evaluate(() =>
     (window as any).authUiFixture.setAuth({ phase: 'code' }),
   );
-  await expect(dialog.getByLabel('Code')).toHaveValue('');
+  await expect(dialog.getByLabel('Email code')).toHaveValue('');
 });
 
 test('backdrop respects bounds and verification has a focus target', async ({
@@ -377,7 +392,7 @@ test('restore preview blocks auth until its decision settles', async ({
   await expect(trigger).toBeDisabled();
   await trigger.dispatchEvent('click');
   await expect(
-    page.getByRole('dialog', { name: 'Sign in / sign up' }),
+    page.getByRole('dialog', { name: 'Sign in to sync' }),
   ).toHaveCount(0);
   await page.getByRole('button', { name: 'Cancel restore' }).click();
   await expect(trigger).toBeEnabled();
@@ -791,7 +806,7 @@ test('sign-in dialog fits narrow light and dark views', async ({ page }) => {
     await page.getByRole('radio', { name: theme, exact: true }).check();
     await page.getByRole('button', { name: 'Sign in / sign up' }).click();
     const dialog = page.getByRole('dialog');
-    await expect(dialog.getByLabel('Email')).toBeFocused();
+    await expect(dialog.getByLabel('Email address')).toBeFocused();
     expect(
       await dialog.evaluate((node) => node.scrollWidth <= node.clientWidth),
     ).toBe(true);
@@ -841,10 +856,10 @@ test('native sign-in explains the Keychain request before sending a code', async
     const explanation =
       'Scratchtree uses a protected key on this Mac to keep you signed in. macOS may ask permission to use that key. This permission applies to Scratchtree’s sign-in key, not your entire Keychain.';
     await expect(dialog.getByText(explanation, { exact: true })).toBeVisible();
-    await expect(dialog.getByLabel('Email')).toHaveAccessibleDescription(
-      explanation,
-    );
-    await expect(dialog.getByLabel('Email')).toBeFocused();
+    await expect(
+      dialog.getByLabel('Email address'),
+    ).toHaveAccessibleDescription(explanation);
+    await expect(dialog.getByLabel('Email address')).toBeFocused();
     expect(
       await dialog.evaluate((node) => node.scrollWidth <= node.clientWidth),
     ).toBe(true);
@@ -910,17 +925,18 @@ test('a paused staged account keeps billing reachable', async ({ page }) => {
   });
   await page.getByRole('button', { name: 'Sync account' }).click();
   const dialog = page.getByRole('dialog', { name: 'Sync account' });
-  await expect(
-    dialog.getByText(/staging@example.invalid .*Sync paused/),
-  ).toBeVisible();
-  await expect(dialog.getByText('Cloud copy recoverable until')).toBeVisible();
+  await expect(dialog.getByText('staging@example.invalid')).toBeVisible();
+  await expect(dialog.getByText('Sync paused')).toBeVisible();
+  await expect(dialog.getByText(/Renew before/)).toBeVisible();
+  await expect(dialog.getByRole('radio', { checked: true })).toHaveCount(0);
+  await expect(dialog.getByRole('button', { name: /Checkout/ })).toBeDisabled();
   await expect(dialog.getByRole('radio')).toHaveCount(4);
   await dialog.getByRole('radio', { name: 'Generous, US$20 annually' }).check();
-  await dialog.getByRole('button', { name: 'Continue to checkout' }).click();
+  await dialog.getByRole('button', { name: 'Checkout · US$20/year' }).click();
   await expect(
     dialog.getByRole('button', { name: 'Open checkout in browser' }),
   ).toBeVisible();
-  await dialog.getByRole('button', { name: 'Manage subscription' }).click();
+  await dialog.getByRole('button', { name: 'Manage billing' }).click();
   await expect(
     dialog.getByRole('button', { name: 'Open subscription portal' }),
   ).toBeVisible();
@@ -945,7 +961,7 @@ test('prepared checkout announces readiness and focuses its Open action', async 
   const dialog = page.getByRole('dialog', { name: 'Sync account' });
   await dialog.getByRole('radio', { name: 'Generous, US$20 annually' }).check();
   await page.evaluate(() => (window as any).authUiFixture.delayBilling());
-  await dialog.getByRole('button', { name: 'Continue to checkout' }).click();
+  await dialog.getByRole('button', { name: 'Checkout · US$20/year' }).click();
   await expect(dialog.getByRole('status')).toContainText('Preparing');
   await page.evaluate(() => (window as any).authUiFixture.finishBilling());
   await expect(dialog.getByRole('status')).toContainText('Checkout is ready');
@@ -968,7 +984,7 @@ test('prepared portal announces readiness without stealing newer focus', async (
   await page.getByRole('button', { name: 'Sync account' }).click();
   const dialog = page.getByRole('dialog', { name: 'Sync account' });
   await page.evaluate(() => (window as any).authUiFixture.delayBilling());
-  await dialog.getByRole('button', { name: 'Manage subscription' }).click();
+  await dialog.getByRole('button', { name: 'Manage billing' }).click();
   await dialog.getByRole('button', { name: 'Close', exact: true }).focus();
   await page.evaluate(() => (window as any).authUiFixture.finishBilling());
   await expect(dialog.getByRole('status')).toContainText(
@@ -997,7 +1013,7 @@ test('closing and reopening ignores a late prepared payment link', async ({
   await trigger.click();
   const dialog = page.getByRole('dialog', { name: 'Sync account' });
   await page.evaluate(() => (window as any).authUiFixture.delayBilling());
-  await dialog.getByRole('button', { name: 'Manage subscription' }).click();
+  await dialog.getByRole('button', { name: 'Manage billing' }).click();
   await dialog.getByRole('button', { name: 'Close', exact: true }).click();
   await trigger.click();
   await page.evaluate(() => (window as any).authUiFixture.finishBilling());
@@ -1007,4 +1023,255 @@ test('closing and reopening ignores a late prepared payment link', async ({
   await expect(
     dialog.getByRole('heading', { name: 'Sync account' }),
   ).toBeFocused();
+});
+
+async function accountDialog(
+  page: import('@playwright/test').Page,
+  grant: Partial<import('../../src/lib/sync/staging-account').StagingGrant>,
+) {
+  await page.goto('/?fixture&authFixture=staging');
+  await page.getByRole('button', { name: 'Sign in / sign up' }).waitFor();
+  await page.evaluate((patch) => {
+    const ui = (window as any).authUiFixture;
+    ui.setGrant(patch);
+    ui.setAuth({ phase: 'signed-in', authenticated: true });
+  }, grant);
+  await page.getByRole('button', { name: 'Sync account' }).click();
+  return page.getByRole('dialog', { name: 'Sync account' });
+}
+test('a card-free trial shows prices without authorizing an immediate payment', async ({
+  page,
+}) => {
+  const dialog = await accountDialog(page, {
+    state: 'trial',
+    canSync: true,
+    accessUntil: '2027-01-02T12:00:00Z',
+    trialEndsAt: '2027-01-02T12:00:00Z',
+    canManage: false,
+    canCheckout: false,
+  });
+  await expect(dialog.getByText('One-month free trial')).toBeVisible();
+  await expect(
+    dialog.getByText(/won’t be charged automatically/),
+  ).toBeVisible();
+  await dialog.getByText('Sync plans and pricing').click();
+  await expect(dialog.getByRole('table')).toContainText(
+    'StandardUS$2US$18GenerousUS$3US$20',
+  );
+  await expect(
+    dialog.getByRole('button', { name: /Checkout|Subscribe now/ }),
+  ).toHaveCount(0);
+});
+test('a paid plan shows one date and changes to grace and back without closing', async ({
+  page,
+}) => {
+  const until = '2027-01-02T12:00:00Z';
+  const paid = {
+    state: 'paid' as const,
+    canSync: true,
+    offer: 'generous-annual' as const,
+    accessUntil: until,
+    renewsAt: until,
+    renewalStatus: 'renewing' as const,
+  };
+  const dialog = await accountDialog(page, paid);
+  await expect(dialog.getByText('Subscription active')).toBeVisible();
+  await expect(dialog.locator('time')).toHaveCount(1);
+  await expect(dialog.getByText(/Renews on/)).toBeVisible();
+  await page.evaluate(() =>
+    (window as any).authUiFixture.setGrant({
+      state: 'grace',
+      paymentFailedAt: '2026-12-01T12:00:00Z',
+      accessUntil: '2026-12-08T12:00:00Z',
+    }),
+  );
+  await expect(
+    dialog.getByText('Payment failed', { exact: true }),
+  ).toBeVisible();
+  await expect(dialog.getByText(/If sync pauses/)).toBeVisible();
+  await expect(
+    dialog.getByRole('button', { name: 'Manage subscription' }),
+  ).toBeEnabled();
+  await expect(dialog.getByText(/Renews on/)).toHaveCount(0);
+  await page.evaluate(
+    (p) =>
+      (window as any).authUiFixture.setGrant({ ...p, paymentFailedAt: null }),
+    paid,
+  );
+  await expect(dialog.getByText('Subscription active')).toBeVisible();
+});
+for (const colorScheme of ['light', 'dark'] as const) {
+  test(`${colorScheme} account actions retain their contrasting text on hover`, async ({
+    page,
+  }) => {
+    await page.emulateMedia({ colorScheme });
+    const dialog = await accountDialog(page, { offer: 'generous-annual' });
+    const checkout = dialog.getByRole('button', {
+      name: 'Checkout · US$20/year',
+    });
+    await expect(checkout).toBeEnabled();
+    await page.mouse.move(1, 1);
+    const ink = await checkout.evaluate(
+      (button) => getComputedStyle(button).color,
+    );
+    await checkout.hover();
+    await expect(checkout).toHaveCSS('color', ink, { timeout: 1000 });
+  });
+}
+test('a previous plan can be changed by keyboard and a stale checkout is discarded', async ({
+  page,
+}) => {
+  const dialog = await accountDialog(page, { offer: 'generous-annual' });
+  await expect(
+    dialog.getByRole('button', { name: 'Checkout · US$20/year' }),
+  ).toBeVisible();
+  await dialog.getByText('Compare or change plans').click();
+  const radio = dialog.getByRole('radio', { name: 'Generous, US$20 annually' });
+  await expect(radio).toBeChecked();
+  await dialog.getByRole('button', { name: 'Checkout · US$20/year' }).click();
+  await expect(
+    dialog.getByRole('button', { name: 'Open checkout in browser' }),
+  ).toBeVisible();
+  await radio.press('ArrowLeft');
+  await expect(
+    dialog.getByRole('button', { name: 'Open checkout in browser' }),
+  ).toHaveCount(0);
+  await dialog.getByText('Compare or change plans').click();
+  await expect(
+    dialog.getByRole('button', { name: 'Checkout · US$3/month' }),
+  ).toBeVisible();
+});
+test('recovery deadlines expire while the dialog is open, even without another grant', async ({
+  page,
+}) => {
+  await page.clock.install();
+  const dialog = await accountDialog(page, {
+    retainUntil: '2026-12-02T00:01:00Z',
+  });
+  await expect(dialog.getByText(/Renew before/)).toBeVisible();
+  await page.clock.fastForward(61000);
+  await expect(
+    dialog.getByText(/180-day recovery period has ended/),
+  ).toBeVisible();
+  await expect(dialog.getByRole('button', { name: /Checkout/ })).toHaveCount(0);
+  await expect(
+    dialog.getByRole('button', { name: 'Manage billing' }),
+  ).toBeEnabled();
+});
+
+test('an independent system clock change cannot end recovery, and wake requires fresh confirmation', async ({
+  page,
+}) => {
+  await page.clock.install();
+  const dialog = await accountDialog(page, {
+    retainUntil: '2026-12-02T00:01:00Z',
+  });
+  await page.clock.setSystemTime(new Date('2040-01-01T00:00:00Z'));
+  await page.evaluate(() => window.dispatchEvent(new Event('focus')));
+  await expect(
+    dialog.getByText(/180-day recovery period has ended/),
+  ).toHaveCount(0);
+  await page.evaluate(() =>
+    document.dispatchEvent(new Event('visibilitychange')),
+  );
+  await expect(dialog.getByText(/Renew before/)).toHaveCount(0);
+  await expect(dialog.getByRole('button', { name: /Checkout/ })).toHaveCount(0);
+  await page.evaluate(() =>
+    (window as any).authUiFixture.setGrant({
+      serverTime: '2026-12-02T00:00:32Z',
+    }),
+  );
+  await expect(dialog.getByText(/Renew before/)).toBeVisible();
+});
+test('a changed account rejects a delayed checkout and clears its prior selection', async ({
+  page,
+}) => {
+  const dialog = await accountDialog(page, { offer: 'generous-annual' });
+  await page.evaluate(() => (window as any).authUiFixture.delayBilling());
+  await dialog.getByRole('button', { name: 'Checkout · US$20/year' }).click();
+  await page.evaluate(() => {
+    const ui = (window as any).authUiFixture;
+    ui.setGrant({
+      subject: 'new',
+      email: 'other@example.invalid',
+      offer: null,
+    });
+    ui.finishBilling();
+  });
+  await expect(dialog.getByText('other@example.invalid')).toBeVisible();
+  await expect(
+    dialog.getByRole('button', { name: 'Open checkout in browser' }),
+  ).toHaveCount(0);
+  await expect(dialog.getByRole('radio', { checked: true })).toHaveCount(0);
+});
+test.describe('account deadline in South Australia', () => {
+  test.use({ timezoneId: 'Australia/Adelaide' });
+  test('preserves the local zone name', async ({ page }) => {
+    const dialog = await accountDialog(page, {});
+    await expect(dialog.getByText(/Australian US Central/)).toHaveCount(0);
+    await expect(dialog.locator('time').last()).toContainText(
+      /Australian Central|GMT/,
+    );
+  });
+});
+
+test('early subscription confirms zero due, binds the original date, and allows explicit cancellation', async ({
+  page,
+}) => {
+  const end = '2027-01-02T12:00:00Z';
+  const dialog = await accountDialog(page, {
+    state: 'trial',
+    canSync: true,
+    trialEndsAt: end,
+    accessUntil: end,
+    canManage: false,
+    canCheckout: false,
+    canSubscribeEarly: true,
+    offer: null,
+  });
+  await dialog.getByText('Sync plans and pricing').click();
+  await dialog.getByRole('radio', { name: 'Generous, US$20 annually' }).check();
+  await expect(dialog.getByText(/US\$0 today/)).toBeVisible();
+  const button = dialog.getByRole('button', { name: /Subscribe early/ });
+  await expect(dialog.getByLabel(/Billing country|Postal code/)).toHaveCount(0);
+  await expect(dialog).toContainText(
+    /Cancel before .* to\s+avoid your first payment/,
+  );
+  await expect(dialog).not.toContainText('Paddle locks');
+  await expect(button).toBeEnabled();
+  await button.click();
+  await expect(
+    dialog.getByRole('button', { name: 'Open checkout in browser' }),
+  ).toBeFocused();
+  await page.evaluate(
+    (firstChargeAt) =>
+      (window as any).authUiFixture.setGrant({
+        firstChargeAt,
+        offer: 'generous-annual',
+        earlyId: 'synthetic',
+        earlyStatus: 'scheduled',
+        canSubscribeEarly: false,
+      }),
+    end,
+  );
+  await expect(dialog.getByText('Subscription scheduled')).toBeVisible();
+  await expect(dialog.getByRole('radio')).toHaveCount(0);
+  await dialog.getByRole('button', { name: 'Cancel subscription' }).click();
+  await expect(
+    dialog.getByRole('button', { name: 'Keep subscription' }),
+  ).toBeFocused();
+  await dialog.getByRole('button', { name: 'Keep subscription' }).click();
+  await expect(
+    dialog.getByRole('button', { name: 'Cancel subscription' }),
+  ).toBeFocused();
+  await page.evaluate(() =>
+    (window as any).authUiFixture.setGrant({
+      earlyStatus: 'unknown',
+      firstChargeAt: null,
+    }),
+  );
+  await expect(dialog.getByText('Checking subscription')).toBeVisible();
+  await dialog.getByRole('button', { name: 'Cancel subscription' }).click();
+  await dialog.getByRole('button', { name: 'Confirm cancellation' }).click();
+  await expect(dialog.getByText('Trial active')).toBeVisible();
 });

@@ -12,12 +12,14 @@ const offer = {
 };
 function fixture() {
   let instant = 1000;
+  let eligible = true;
   const data = new Map<string, { value: unknown; etag: string }>();
   let etag = 0;
   const payment = createPaymentHandoff({
     checkoutUrl: `${origin}/payments/`,
     clientToken: 'test_fixture',
     now: () => instant,
+    current: async () => eligible && 11000,
     store: {
       async read(key) {
         return data.get(key) ?? null;
@@ -44,6 +46,9 @@ function fixture() {
   }
   return {
     payment,
+    expire: () => {
+      eligible = false;
+    },
     open,
     move: (ms: number) => {
       instant += ms;
@@ -94,4 +99,43 @@ it('rejects a cross-origin exchange and expires unused checkout links', async ()
   ).toBe(403);
   f.move(300_000);
   expect((await f.open(url.hash.slice(1))).status).toBe(409);
+});
+
+it('rechecks coverage on exchange and when the payment page confirms the session', async () => {
+  const f = fixture();
+  const issue = async () =>
+    new URL(
+      await f.payment.issue('a'.repeat(64), email, transactionId, offer),
+    ).hash.slice(1);
+  const pending = await issue();
+  const response = await f.open(await issue());
+  const cookie = response.headers.get('set-cookie')!.split(';')[0];
+  const get = () =>
+    f.payment.handle(
+      new Request(origin + '/payments/session', { headers: { cookie } }),
+    );
+  expect(await (await get()).json()).toMatchObject({ remainingMs: 10000 });
+  f.expire();
+  expect((await f.open(pending)).status).toBe(409);
+  expect((await get()).ok).toBe(false);
+});
+
+it('binds the free setup and cancellation deadline to the original payment date', async () => {
+  const f = fixture();
+  const end = Date.parse('2027-02-01T16:00:00Z');
+  const deferred = { ...offer, cardless: true as const };
+  await expect(
+    f.payment.issue('a'.repeat(64), email, transactionId, deferred),
+  ).rejects.toThrow();
+  const url = new URL(
+    await f.payment.issue('a'.repeat(64), email, transactionId, deferred, end),
+  );
+  const result = await f.open(url.hash.slice(1));
+  expect(await result.json()).toMatchObject({
+    firstChargeAt: '2027-02-01T16:00:00.000Z',
+    cancelBefore: '2027-02-01T15:30:00.000Z',
+    mode: 'deferred',
+    dueTodayCents: 0,
+    amount: 300,
+  });
 });

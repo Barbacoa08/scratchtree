@@ -202,3 +202,16 @@ it('does not send trial readiness if renewal outlives its captured library', asy
   ).rejects.toThrow('library changed');
   expect(request).not.toHaveBeenCalled();
 });
+
+it.each([
+  { renewalStatus: 'maybe' },
+  { firstChargeAt: 'soon' },
+  { cloudCopy: 'deleted' },
+])('rejects unsupported billing evidence %j', async (patch) => {
+  const account = createStagingAccount(endpoint, async () =>
+    Response.json({ ...grant, ...patch }),
+  );
+  await expect(account.status(identity)).rejects.toThrow(
+    /could not be verified/,
+  );
+});

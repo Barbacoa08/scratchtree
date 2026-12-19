@@ -1,4 +1,12 @@
 import {
+  cancellationLead,
+  methodLead,
+  setupLead,
+  cancelBefore,
+} from '../../src/lib/sync/checkout-policy';
+import { type EarlyBilling, type EarlyReservation } from './early';
+import { calendarTrialEnd } from './trial';
+import {
   createHash,
   createHmac,
   randomUUID,
@@ -8,7 +16,7 @@ import type { ReminderKind, RenewalReminders } from './reminders';
 
 const day = 86_400_000;
 const setupDuration = 60 * 60_000;
-const trialDuration = 30 * day;
+const legacyTrialDuration = 30 * day;
 const graceDuration = 7 * day;
 export const cloudRetentionDuration = 180 * day;
 
@@ -20,6 +28,7 @@ export const offers = {
 } as const;
 export type OfferName = keyof typeof offers;
 export interface Offer {
+  cardless?: true;
   priceId: string;
   productId: string;
   amount: number;
@@ -42,6 +51,7 @@ interface CheckoutReservation {
   createdAt: number;
 }
 export interface Reservation extends CheckoutReservation {
+  early?: EarlyReservation;
   customerId?: string;
   dispatchedAt?: number;
   checkout?: Checkout;
@@ -79,6 +89,8 @@ interface PaidPeriod {
   subscriptionTerminal?: boolean;
   terminalCutoffEvidence?: TerminalCutoffEvidence;
   verifiedBillingPeriod?: BillingPeriod;
+  // Older period evidence can still prove access after the provider stops quoting renewal.
+  confirmedRenewalAt?: number;
   scheduledCancellationPeriod?: BillingPeriod;
   renewalFailure?: { transactionId: string; start: number; firstAt: number };
   revokedAt?: number;
@@ -87,7 +99,13 @@ interface Account {
   version: number;
   setupUntil: number;
   setupRetryUntil?: number;
-  trial?: { startedAt: number; libraryId: string; epoch: string };
+  addressSetupUntil?: number;
+  trial?: {
+    startedAt: number;
+    endsAt?: number;
+    libraryId: string;
+    epoch: string;
+  };
   lifetime?: boolean;
   reminderEmail?: string;
   reservation?: Reservation;
@@ -139,6 +157,7 @@ export interface SubscriptionObservation {
   terminalHistory?: TerminalTransaction[];
 }
 export interface Billing {
+  early?: EarlyBilling;
   selling: boolean;
   catalog: Catalog;
   signatureSecret: string;
@@ -168,7 +187,17 @@ export interface Billing {
   ): Promise<Settlement | null>;
   manage?(customerId: string, subscriptionId: string): Promise<string>;
 }
+export class InvalidBillingLocation extends Error {}
+export type EarlyPreparation = string | { retryVersion: number };
+export interface EarlyIntent {
+  accountKey: string;
+  email: string;
+  offer: Offer;
+  firstChargeAt: number;
+  version: number;
+}
 interface AccountOptions {
+  earlyHandoff?: (intent: EarlyIntent) => Promise<string>;
   store: StrongStore;
   origins: ReadonlySet<string>;
   databaseUrl: string;
@@ -193,6 +222,7 @@ interface AccountOptions {
     email: string,
     transactionId: string,
     offer: Offer,
+    firstChargeAt?: number,
   ) => Promise<string>;
   now?: () => number;
 }
@@ -217,7 +247,9 @@ const setupOnly = (account: Account) =>
   !account.lifetime &&
   !account.reservation;
 const trialEnd = (account: Account) =>
-  account.trial ? account.trial.startedAt + trialDuration : 0;
+  account.trial
+    ? (account.trial.endsAt ?? account.trial.startedAt + legacyTrialDuration)
+    : 0;
 const paidEnd = (purchase: PaidPeriod) =>
   purchase.renewalAt ?? purchase.periodEnd;
 const ended = (purchase: PaidPeriod) =>
@@ -226,6 +258,7 @@ const ended = (purchase: PaidPeriod) =>
 const iso = (millis: number | null) =>
   millis === null ? null : new Date(millis).toISOString();
 const sameOffer = (a: Offer, b: Offer) =>
+  a.cardless === b.cardless &&
   a.priceId === b.priceId &&
   a.productId === b.productId &&
   a.amount === b.amount &&
@@ -264,6 +297,8 @@ function access(account: Account, now: number) {
     return { state: 'grace', deadline: graceEnd, retention: null };
   if (endOfTrial > now)
     return { state: 'trial', deadline: endOfTrial, retention: null };
+  if (account.reservation?.early)
+    return { state: 'checking-renewal', deadline: cutoff, retention: null };
   if (!cutoff && setupDeadline(account) > now)
     return {
       state: 'setup',
@@ -286,10 +321,16 @@ function access(account: Account, now: number) {
   };
 }
 
-const checkoutEligible = (account: Account, state: string) =>
-  state === 'expired' &&
-  (!account.purchase || ended(account.purchase)) &&
-  !!(account.trial || account.purchase);
+const checkoutEligible = (account: Account, now: number) => {
+  const { state, retention } = access(account, now);
+  return (
+    state === 'expired' &&
+    retention !== null &&
+    now < retention &&
+    (!account.purchase || ended(account.purchase)) &&
+    !!(account.trial || account.purchase)
+  );
+};
 
 export function reminderDue(
   deadline: number,
@@ -304,30 +345,81 @@ function accessStatus(
   identity: Identity,
   now: number,
   selling: boolean,
+  managementAvailable: boolean,
+  earlyEnabled: boolean,
 ) {
   const { state, deadline, retention } = access(account, now);
   const purchase = account.purchase;
+  const scheduled = purchase?.scheduledCancellationPeriod;
+  const period = purchase?.verifiedBillingPeriod;
+  const renewalStatus =
+    state !== 'paid' || !purchase || purchase.revokedAt !== undefined
+      ? 'unknown'
+      : !purchase.collectible &&
+          scheduled?.periodStart === purchase.periodStart &&
+          scheduled.periodEnd === deadline
+        ? 'ending'
+        : purchase.collectible &&
+            !purchase.renewalFailure &&
+            purchase.confirmedRenewalAt === deadline &&
+            period?.periodStart === purchase.periodStart &&
+            period.periodEnd === deadline
+          ? 'renewing'
+          : 'unknown';
+  const held = account.reservation;
+  const early = held?.early;
+  const selected = early ? held : purchase;
   const plan =
-    purchase &&
+    selected &&
     (Object.keys(offers) as OfferName[]).find(
       (name) =>
-        offers[name].amount === purchase.offer.amount &&
-        offers[name].interval === purchase.offer.interval,
+        offers[name].amount === selected.offer.amount &&
+        offers[name].interval === selected.offer.interval,
     );
   return {
     subject: identity.subject,
     email: identity.email,
     state,
     offer: plan ?? null,
-    canManage: !!purchase,
+    canManage:
+      (!!purchase ||
+        (!!early?.subscriptionId && state === 'checking-renewal')) &&
+      managementAvailable,
+    canSubscribeEarly:
+      selling &&
+      earlyEnabled &&
+      (account.addressSetupUntil ?? 0) <= now &&
+      state === 'trial' &&
+      !purchase &&
+      (!held ||
+        (!!early &&
+          !early.cancelRequested &&
+          (!early.state || early.state === 'pending'))) &&
+      trialEnd(account) > now + setupLead,
+    ...(early && {
+      earlyId: held.id,
+      earlyStatus: early.cancelRequested
+        ? 'canceling'
+        : (early.state ?? 'pending'),
+      firstChargeAt:
+        early.state === 'scheduled' && !early.cancelRequested
+          ? iso(early.end)
+          : null,
+    }),
     canResumeSetup:
       state === 'expired' &&
       setupOnly(account) &&
       account.setupRetryUntil === undefined,
     setupEndsAt: iso(setupOnly(account) ? setupDeadline(account) : null),
-    canCheckout: selling && checkoutEligible(account, state),
+    canCheckout: selling && checkoutEligible(account, now),
     subscriptionCollectible: purchase?.collectible === true,
-    renewsAt: iso(purchase?.collectible ? paidEnd(purchase) : null),
+    renewalStatus,
+    renewsAt: iso(renewalStatus === 'renewing' ? deadline : null),
+    trialTerm: account.trial
+      ? account.trial.endsAt === undefined
+        ? '30-days'
+        : 'month'
+      : undefined,
     paymentFailedAt: iso(purchase?.renewalFailure?.firstAt ?? null),
     canSync: state !== 'expired' && state !== 'checking-renewal',
     accessUntil: iso(deadline),
@@ -588,7 +680,13 @@ function applySettlement(
     q.customerId === settlement.customerId &&
     q.dispatchedAt !== undefined &&
     sameOffer(q.offer, settlement.offer) &&
-    (!q.checkout || q.checkout.transactionId === settlement.transactionId);
+    (q.early
+      ? q.early.subscriptionId === settlement.subscriptionId &&
+        q.early.end === settlement.periodStart &&
+        (settlement.kind === 'paid' || settlement.kind === 'revoked') &&
+        settlement.occurredAt >= q.early.end &&
+        settlement.transactionId !== q.checkout?.transactionId
+      : !q.checkout || q.checkout.transactionId === settlement.transactionId);
   if (settlement.kind === 'checkout-canceled')
     return exactCheckout ? { ...account, reservation: q.replacement } : null;
   if (!sameSubscription && !exactCheckout) return null;
@@ -619,6 +717,12 @@ function applySettlement(
       : sameSubscription
         ? current.terminalCutoffEvidence
         : undefined,
+    confirmedRenewalAt:
+      !sameSubscription || newerSubscription
+        ? settlement.collectible
+          ? settlement.subscriptionBillingPeriod?.periodEnd
+          : undefined
+        : current.confirmedRenewalAt,
     verifiedBillingPeriod:
       ((!sameSubscription ||
         newerSubscription ||
@@ -742,6 +846,56 @@ function applySettlement(
   };
 }
 
+// A browser may still hold a link after a different device changed the plan.
+export async function checkoutDeadline(
+  store: StrongStore,
+  catalog: Catalog,
+  key: string,
+  transactionId: string,
+  offer: Offer,
+  now = Date.now,
+  currentEarly?: EarlyBilling['current'],
+) {
+  if (
+    !isAccountKey(key) ||
+    !Object.values(catalog).some((item) => item && sameOffer(item, offer))
+  )
+    return false;
+  const row = await store.read(`accounts/${key}`);
+  const account = row?.value as Account | undefined;
+  const held = account?.reservation;
+  const instant = now();
+  if (
+    !account ||
+    !held ||
+    held.replacement ||
+    held.checkout?.transactionId !== transactionId ||
+    !sameOffer(held.offer, offer)
+  )
+    return false;
+  if (held.early) {
+    const e = held.early;
+    const cutoff = e.end - methodLead;
+    if (
+      !offer.cardless ||
+      account.purchase ||
+      account.lifetime ||
+      trialEnd(account) !== e.end ||
+      e.state !== 'pending' ||
+      e.cancelRequested ||
+      instant >= cutoff ||
+      !(await currentEarly?.(key, held)) ||
+      now() >= cutoff
+    )
+      return false;
+    const latest = (await store.read('accounts/' + key))?.value as
+      Account | undefined;
+    return latest?.version === account.version ? cutoff : false;
+  }
+  if (offer.cardless || !checkoutEligible(account, instant)) return false;
+  return access(account, instant).retention ?? false;
+}
+
 export function createAccountService(options: AccountOptions) {
   const now = options.now ?? Date.now;
   const load = async (key: string) => {
@@ -808,6 +962,9 @@ export function createAccountService(options: AccountOptions) {
           subscriptionTerminal: fresh.terminal,
           subscriptionObservedAt: fresh.observedAt,
           terminalCutoffEvidence: settled?.terminalCutoffEvidence,
+          confirmedRenewalAt: fresh.collectible
+            ? fresh.billingPeriod?.periodEnd
+            : undefined,
           verifiedBillingPeriod: billingPeriod,
           scheduledCancellationPeriod: fresh.terminal
             ? current.scheduledCancellationPeriod
@@ -820,6 +977,7 @@ export function createAccountService(options: AccountOptions) {
       );
       if (
         matchesCoverage(purchase, current) &&
+        purchase.confirmedRenewalAt === current.confirmedRenewalAt &&
         purchase.collectible === current.collectible &&
         purchase.subscriptionTerminal === current.subscriptionTerminal &&
         purchase.subscriptionObservedAt === current.subscriptionObservedAt &&
@@ -913,9 +1071,264 @@ export function createAccountService(options: AccountOptions) {
     return outcome === 'unresolved' ? 'unresolved' : 'skipped';
   }
 
+  async function saveEarly(
+    key: string,
+    account: Account,
+    q: Reservation | undefined,
+  ) {
+    const result = await update(key, (current) =>
+      current?.version === account.version
+        ? { ...current, addressSetupUntil: undefined, reservation: q }
+        : null,
+    );
+    if (!result.wrote)
+      throw new RequestError(409, 'Checkout changed. Refresh your account.');
+    return result.account!;
+  }
+
+  async function bindEarly(key: string, account: Account, dispatch = false) {
+    const q = account.reservation!;
+    if (q.early!.subscriptionId) return account;
+    // A lost creation response is recovered by the original reservation. Never send a second POST.
+    const subscriptionId = await options.billing!.early!.setup(
+      key,
+      q,
+      dispatch,
+    );
+    if (!subscriptionId) return saveEarly(key, account, undefined);
+    return saveEarly(key, account, {
+      ...q,
+      early: { ...q.early!, subscriptionId },
+    });
+  }
+
+  async function refreshEarly(key: string, account: Account) {
+    const provider = options.billing?.early;
+    if (!provider) return account;
+    account = await bindEarly(key, account);
+    if (!account.reservation) return account;
+    const q = account.reservation!;
+    const early = q.early!;
+    if (early.cancelRequested && early.end > now() + cancellationLead)
+      await provider.cancel(key, q);
+    const observation = await provider.inspect(key, q);
+    if (observation.state === 'settled') {
+      const result = await update(key, (current) =>
+        current?.version === account.version &&
+        observation.payment.accountKey === key
+          ? applySettlement(current, observation.payment)
+          : null,
+      );
+      return result.account!;
+    }
+    if (observation.state === 'canceled')
+      return saveEarly(key, account, undefined);
+    const unlock =
+      early.cancelRequested && now() + cancellationLead >= early.end;
+    if (!unlock && early.state === observation.state) return account;
+    return saveEarly(key, account, {
+      ...q,
+      early: {
+        ...early,
+        state: observation.state,
+        ...(unlock && { cancelRequested: false }),
+      },
+    });
+  }
+
+  const checkoutConflict = () =>
+    new RequestError(
+      409,
+      'Refresh your account and confirm the checkout terms again.',
+    );
+
+  function earlyOffer(name: OfferName) {
+    const billing = options.billing;
+    const offer = billing?.early?.catalog[name];
+    if (
+      !options.enabled ||
+      !billing?.selling ||
+      !billing.early?.enabled ||
+      !offer?.cardless ||
+      !providerId(offer.priceId, 'pri') ||
+      offer.amount !== offers[name].amount ||
+      offer.interval !== offers[name].interval
+    )
+      return;
+    return offer;
+  }
+
+  async function eligibleTrial(key: string) {
+    const account = (await load(key))?.account;
+    if (
+      !account?.trial ||
+      account.purchase ||
+      account.lifetime ||
+      (account.addressSetupUntil ?? 0) > now() ||
+      trialEnd(account) <= now() + setupLead
+    )
+      return;
+    return account;
+  }
+
+  async function pendingTrial(intent: EarlyIntent) {
+    const account = await eligibleTrial(intent.accountKey);
+    if (
+      !account ||
+      account.reservation ||
+      account.version !== intent.version ||
+      trialEnd(account) !== intent.firstChargeAt ||
+      !(Object.keys(offers) as OfferName[]).some((name) => {
+        const offer = earlyOffer(name);
+        return offer && sameOffer(offer, intent.offer);
+      })
+    )
+      return;
+    return account;
+  }
+
+  async function pendingDeadline(intent: EarlyIntent): Promise<number | false> {
+    return (await pendingTrial(intent))
+      ? intent.firstChargeAt - setupLead
+      : false;
+  }
+
+  async function earlyCheckout(
+    key: string,
+    email: string,
+    body: Record<string, unknown>,
+    name: OfferName,
+  ) {
+    const offer = earlyOffer(name);
+    const account = await eligibleTrial(key);
+    if (!offer || !account || !options.paymentHandoff || !options.earlyHandoff)
+      throw checkoutConflict();
+    const end = trialEnd(account);
+    if (
+      body.firstChargeAt !== iso(end) ||
+      body.cancelBefore !== cancelBefore(end) ||
+      body.dueTodayCents !== 0 ||
+      'country' in body ||
+      'postalCode' in body
+    )
+      throw checkoutConflict();
+    const prior = account.reservation;
+    if (!prior)
+      return options.earlyHandoff({
+        accountKey: key,
+        email,
+        offer,
+        firstChargeAt: end,
+        version: account.version,
+      });
+    if (
+      !prior.early ||
+      prior.early.end !== end ||
+      prior.early.cancelRequested ||
+      !sameOffer(prior.offer, offer) ||
+      (prior.early.state && prior.early.state !== 'pending')
+    )
+      throw checkoutConflict();
+    const transactionId = await finishEarly(key, account, false);
+    return options.paymentHandoff(key, email, transactionId, offer, end);
+  }
+
+  // Only the server's claimed browser session supplies this immutable intent.
+  async function prepareEarly(
+    intent: EarlyIntent,
+    country: string,
+    postalCode: string,
+  ): Promise<EarlyPreparation> {
+    const { accountKey: key, email, offer, firstChargeAt: end } = intent;
+    const account = await pendingTrial(intent);
+    if (!account) throw checkoutConflict();
+    const billing = options.billing!;
+    await billing.validateOffer?.(offer);
+    // Distinct browser links can share a trial. Claim its version before either
+    // customer or address creation. An interrupted preflight expires on its own.
+    const claim = await update(key, (current) =>
+      current?.version === account.version && end > now() + setupLead
+        ? { ...current, addressSetupUntil: now() + 60_000 }
+        : null,
+    );
+    if (!claim.wrote) throw checkoutConflict();
+    const claimed = claim.account!;
+    let customerId: string, addressId: string;
+    try {
+      customerId = await billing.customer(email);
+      if (now() >= claimed.addressSetupUntil! || end <= now() + setupLead)
+        throw checkoutConflict();
+      addressId = await billing.early!.address(customerId, country, postalCode);
+      if (end <= now() + setupLead) throw checkoutConflict();
+    } catch (error) {
+      const released = await update(key, (current) =>
+        current?.version === claimed.version
+          ? { ...current, addressSetupUntil: undefined }
+          : null,
+      );
+      if (error instanceof InvalidBillingLocation && released.wrote)
+        return { retryVersion: released.account!.version };
+      throw error;
+    }
+    const reserved = await saveEarly(key, claimed, {
+      id: randomUUID(),
+      offer,
+      customerId,
+      early: { end, addressId },
+      createdAt: now(),
+      dispatchedAt: now(),
+    });
+    return finishEarly(key, reserved, true);
+  }
+
+  async function finishEarly(
+    key: string,
+    reserved: Account,
+    dispatch: boolean,
+  ) {
+    const account = await bindEarly(key, reserved, dispatch);
+    const held = account.reservation;
+    if (!held?.early) throw checkoutConflict();
+    const transactionId = await options.billing!.early!.method(key, held);
+    if (held.early.end <= now() + methodLead) throw checkoutConflict();
+    await saveEarly(key, account, {
+      ...held,
+      early: { ...held.early, state: 'pending' },
+      checkout: { transactionId, url: '' },
+    });
+    return transactionId;
+  }
+
   async function refreshDueAccount(key: string) {
     if (!isAccountKey(key)) return 'skipped';
     const account = (await load(key))?.account;
+    if (account?.reservation?.early) {
+      const current = await refreshEarly(key, account);
+      return current.reservation?.early && now() >= trialEnd(current)
+        ? 'unresolved'
+        : 'skipped';
+    }
+    // A payment page may have been left open past recovery. Only the provider
+    // can confirm an unpaid cancellation. A competing settlement still wins.
+    const held = account?.reservation;
+    const cutoff = account && access(account, now()).retention;
+    if (account && held && cutoff != null && now() >= cutoff) {
+      if (
+        held.dispatchedAt !== undefined &&
+        (await options.billing?.voidCheckout?.(key, held)) !== 'voided'
+      )
+        return 'unresolved';
+      const result = await update(key, (current) => {
+        if (
+          !current ||
+          current.version !== account.version ||
+          current.reservation?.id !== held.id
+        )
+          return null;
+        return { ...current, reservation: undefined };
+      });
+      return result.account?.reservation ? 'unresolved' : 'skipped';
+    }
     const purchase = account?.purchase;
     if (!purchase) return 'skipped';
     if (ended(purchase)) return 'terminal';
@@ -951,6 +1364,17 @@ export function createAccountService(options: AccountOptions) {
     const name = body?.offer;
     if (typeof name !== 'string' || !Object.hasOwn(offers, name))
       throw new RequestError(400, 'Choose a sync offer.');
+    if (body?.mode === 'deferred')
+      return earlyCheckout(key, email, body, name as OfferName);
+    if (
+      !body ||
+      (body.mode === undefined
+        ? Object.keys(body).length !== 1
+        : body.mode !== 'immediate' ||
+          body.firstChargeAt !== null ||
+          body.dueTodayCents !== offers[name as OfferName].amount)
+    )
+      throw new RequestError(409, 'Confirm your checkout again.');
     const offer = billing.catalog[name as OfferName];
     if (!offer) {
       options.checkoutDiagnostic?.({
@@ -976,7 +1400,7 @@ export function createAccountService(options: AccountOptions) {
         );
     }
     const allowed = (account: Account) =>
-      checkoutEligible(account, access(account, now()).state) &&
+      checkoutEligible(account, now()) &&
       (account.purchase
         ? !!original && sameBinding(account.purchase, original)
         : !original);
@@ -1157,7 +1581,7 @@ export function createAccountService(options: AccountOptions) {
   const handle = async (request: Request) => {
     const path = new URL(request.url).pathname;
     const route = path.match(
-      /^\/api\/account\/(status|setup|ready|checkout|manage|webhook)$/,
+      /^\/api\/account\/(status|setup|ready|checkout|cancel-early|manage|webhook)$/,
     )?.[1];
     const origin = request.headers.get('Origin') ?? '';
     const headers = new Headers({
@@ -1201,8 +1625,17 @@ export function createAccountService(options: AccountOptions) {
           identity,
           now(),
           options.billing?.selling === true,
+          !!options.billing?.manage,
+          options.billing?.early?.enabled === true &&
+            !!options.paymentHandoff &&
+            !!options.earlyHandoff,
         );
       if (route === 'status') {
+        // Only an explicit account refresh needs an extra provider read during a paid term.
+        const refresh =
+          request.body &&
+          record(JSON.parse((await readText(request, 1024)) || '{}'))
+            ?.refreshSubscription === true;
         const lifetime = identity.subject === options.lifetimeSubject;
         const reminderEmail =
           !lifetime && options.reminders?.accountKey === key
@@ -1228,14 +1661,39 @@ export function createAccountService(options: AccountOptions) {
             version: 0,
           };
         });
-        const account = result.account!;
+        let account = result.account!;
+        if (account.reservation?.early) {
+          try {
+            account = await refreshEarly(key, account);
+          } catch {
+            const latest = (await load(key))?.account ?? account;
+            return json({
+              ...grant(latest),
+              ...(latest.reservation?.early && {
+                firstChargeAt: null,
+                earlyStatus: 'unknown',
+                canSubscribeEarly: false,
+              }),
+            });
+          }
+        }
         const purchase = account.purchase;
-        if (purchase && needsSubscriptionRefresh(account, now())) {
+        if (
+          purchase &&
+          (needsSubscriptionRefresh(account, now()) ||
+            (refresh && !account.lifetime && !ended(purchase)))
+        ) {
           try {
             const refreshed = await refreshSubscription(key, purchase);
             if (refreshed.account) return json(grant(refreshed.account));
           } catch {
-            // Keep account management available while provider confirmation is unavailable.
+            // Keep settled coverage and management available without promising an unverified renewal.
+            if (refresh)
+              return json({
+                ...grant(account),
+                renewalStatus: 'unknown',
+                renewsAt: null,
+              });
           }
         }
         return json(grant(account));
@@ -1260,6 +1718,20 @@ export function createAccountService(options: AccountOptions) {
       }
       if (route === 'manage') {
         const row = await load(key);
+        const held = row?.account.reservation;
+        if (
+          held?.early &&
+          now() >= held.early.end &&
+          held.customerId &&
+          held.early.subscriptionId &&
+          options.billing?.manage
+        )
+          return json({
+            url: await options.billing.manage(
+              held.customerId,
+              held.early.subscriptionId,
+            ),
+          });
         const purchase = row?.account.purchase;
         if (!purchase || !options.billing?.manage)
           throw new RequestError(404, 'A subscription was not found.');
@@ -1278,6 +1750,24 @@ export function createAccountService(options: AccountOptions) {
       if (mediaType !== 'application/json')
         throw new RequestError(415, 'Use application/json.');
       const body = record(JSON.parse(await readText(request, 1024)));
+      if (route === 'cancel-early') {
+        let account = (await load(key))?.account;
+        const held = account?.reservation;
+        if (
+          !account ||
+          !held?.early ||
+          held.id !== body?.id ||
+          now() + cancellationLead >= held.early.end ||
+          !options.billing?.early
+        )
+          throw new RequestError(409, 'Refresh your account before canceling.');
+        if (!held.early.cancelRequested)
+          account = await saveEarly(key, account, {
+            ...held,
+            early: { ...held.early, cancelRequested: true },
+          });
+        return json(grant(await refreshEarly(key, account)));
+      }
       if (route === 'checkout')
         return json({ url: await checkout(key, identity.email, body) });
       const { libraryId, epoch } = body ?? {};
@@ -1308,7 +1798,15 @@ export function createAccountService(options: AccountOptions) {
           setupDeadline(account) <= startedAt
         )
           throw new RequestError(409, 'Setup has ended.');
-        return { ...account, trial: { startedAt, libraryId, epoch } };
+        return {
+          ...account,
+          trial: {
+            startedAt,
+            endsAt: calendarTrialEnd(startedAt),
+            libraryId,
+            epoch,
+          },
+        };
       });
       return json(grant(result.account!));
     } catch (error) {
@@ -1319,5 +1817,10 @@ export function createAccountService(options: AccountOptions) {
       return json({ error: 'Account service unavailable. Try again.' }, 503);
     }
   };
-  return Object.assign(handle, { processEvent, refreshDueAccount });
+  return Object.assign(handle, {
+    processEvent,
+    refreshDueAccount,
+    pendingDeadline,
+    prepareEarly,
+  });
 }

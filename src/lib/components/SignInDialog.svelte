@@ -30,8 +30,11 @@
   let email = $state(untrack(() => value.email));
   let code = $state('');
   let dialog: HTMLDialogElement;
-  let emailInput: HTMLInputElement;
-  let codeInput: HTMLInputElement;
+  let emailInput = $state<HTMLInputElement>();
+  let codeInput = $state<HTMLInputElement>();
+  const first = $derived(
+    value.phase === 'email' || value.phase === 'sending-code',
+  );
   let verificationStatus = $state<HTMLElement>();
   let syncStatus = $state<HTMLElement>();
   let joinButton = $state<HTMLButtonElement>();
@@ -43,7 +46,7 @@
     dialog = node;
     node.showModal();
     void tick().then(() => {
-      emailValid = emailInput.validity.valid;
+      emailValid = emailInput?.validity.valid ?? false;
       focusCurrent();
     });
     return { destroy: () => node.close() };
@@ -66,8 +69,8 @@
       void tick().then(() => verificationStatus?.focus());
     if (phase === 'email' && priorPhase !== 'email')
       void tick().then(() => {
-        emailValid = emailInput.validity.valid;
-        emailInput.focus();
+        emailValid = emailInput?.validity.valid ?? false;
+        emailInput?.focus();
       });
     priorPhase = phase;
   });
@@ -137,7 +140,7 @@
 </script>
 
 <dialog
-  class="auth-dialog"
+  class="auth-dialog account-dialog sign-in"
   use:mount
   aria-labelledby="auth-title"
   onkeydown={keydown}
@@ -163,91 +166,123 @@
       void submit();
     }}
   >
-    <h2 id="auth-title">Sign in / sign up</h2>
-    <p class="auth-instruction">
-      {value.registrationAvailable
-        ? 'Enter your email address to receive a sign-in code.'
-        : 'Sign in with an existing account. Sign-up is coming soon.'}
-    </p>
-    {#if native}<NativeKeychainNotice id="auth-keychain-notice" />{/if}
-    <label for="auth-email">Email</label>
-    <input
-      id="auth-email"
-      bind:this={emailInput}
-      type="email"
-      required
-      autocomplete="email"
-      aria-describedby={native ? 'auth-keychain-notice' : undefined}
-      bind:value={email}
-      disabled={value.phase !== 'email'}
-      oninput={(e) => (emailValid = e.currentTarget.validity.valid)}
-    />
-    <label for="auth-code">Code</label>
-    {#if value.phase === 'email' || value.phase === 'sending-code'}<p
-        class="auth-instruction"
-      >
-        Send a code to enable this field.
-      </p>{/if}
-    <input
-      id="auth-code"
-      bind:this={codeInput}
-      autocomplete="one-time-code"
-      bind:value={code}
-      disabled={value.phase !== 'code'}
-    />
-    {#if value.error}<p role="alert">{value.error}</p>{/if}
-    {#if value.phase === 'verifying'}<p
-        role="status"
-        tabindex="-1"
-        bind:this={verificationStatus}
-      >
-        {value.pendingRecovery
-          ? 'Sign-in is still pending. Close to keep working locally. A late response will not sign you in after closing.'
-          : 'Finishing sign in. Please wait.'}
-      </p>{/if}
-    {#if value.phase === 'syncing' && (!value.join || !value.canCancel || value.pendingRecovery)}<p
-        role="status"
-        tabindex="-1"
-        bind:this={syncStatus}
-      >
-        {value.pendingRecovery
-          ? 'Sync is still pending. You can close this dialog to return to your notes. The submitted change may still finish.'
-          : value.join
-            ? 'Merging notes. Please wait.'
-            : staged
-              ? 'Email verified. Preparing your synced notes.'
-              : 'Signed in. Initial sync is pending.'}
-      </p>{/if}
-    {#if value.phase === 'sending-code'}<p role="status">
-        Preparing sign-in…
-      </p>{/if}
-    {#if value.join}
-      <p>
-        {browser
-          ? 'This browser'
-          : supportFallback
-            ? 'This device'
-            : 'This Mac'} has
-        {value.join.localNotes} notes. Synced notes: {value.join.cloudNotes}.
-      </p>
-      <p>
-        Both sets of notes will sync to your account. If a note is in both sets,
-        the most recently changed version is kept.
-      </p>
-    {/if}
-    {#if supportFallback}
-      <p>
-        <button type="button" onclick={() => void openSupport()}
-          >Scratchtree Support</button
+    <header>
+      <h2 id="auth-title">Sign in to sync</h2>
+      {#if value.phase !== 'syncing'}
+        <ol aria-label="Sign-in progress">
+          <li aria-current={first ? 'step' : undefined}>
+            <span>{first ? '1' : '✓'}</span> Enter email
+          </li>
+          <li aria-current={!first ? 'step' : undefined}>
+            <span>2</span> Verify code
+          </li>
+        </ol>
+      {/if}
+    </header>
+    <div class="account-body">
+      {#if first}
+        <p>
+          {value.registrationAvailable
+            ? 'We’ll email you a sign-in code. You can keep writing locally for free.'
+            : 'Sign in with an existing account. Sign-up is coming soon.'}
+        </p>
+        <label for="auth-email">Email address</label>
+        <input
+          id="auth-email"
+          bind:this={emailInput}
+          type="email"
+          required
+          autocomplete="email"
+          aria-describedby={native ? 'auth-keychain-notice' : undefined}
+          bind:value={email}
+          disabled={value.phase !== 'email'}
+          oninput={(e) => (emailValid = e.currentTarget.validity.valid)}
+        />
+      {:else if value.phase === 'code' || value.phase === 'verifying'}
+        <h3>Check your email</h3>
+        <p id="code-destination">
+          Enter the sign-in code we sent to <strong>{value.email}</strong>.
+        </p>
+        <label for="auth-code">Email code</label>
+        <input
+          id="auth-code"
+          bind:this={codeInput}
+          autocomplete="one-time-code"
+          autocapitalize="off"
+          spellcheck="false"
+          aria-describedby={native
+            ? 'code-destination auth-keychain-notice'
+            : 'code-destination'}
+          bind:value={code}
+          disabled={value.phase !== 'code'}
+        />
+      {/if}
+      {#if native}<NativeKeychainNotice id="auth-keychain-notice" />{/if}
+      {#if value.error}<p role="alert">{value.error}</p>{/if}
+      {#if value.phase === 'verifying'}<p
+          role="status"
+          tabindex="-1"
+          bind:this={verificationStatus}
         >
-      </p>
-      {#if supportError}<p role="alert">
-          Could not open support. Visit
-          https://scratchtree.barbajoe.tech/support/ in your browser.
+          {value.pendingRecovery
+            ? 'Sign-in is still pending. Close to keep working locally. A late response will not sign you in after closing.'
+            : 'Finishing sign in. Please wait.'}
         </p>{/if}
-    {/if}
+      {#if value.phase === 'syncing' && (!value.join || !value.canCancel || value.pendingRecovery)}<p
+          role="status"
+          tabindex="-1"
+          bind:this={syncStatus}
+        >
+          {value.pendingRecovery
+            ? 'Sync is still pending. You can close this dialog to return to your notes. The submitted change may still finish.'
+            : value.join
+              ? 'Merging notes. Please wait.'
+              : staged
+                ? 'Email verified. Preparing your synced notes.'
+                : 'Signed in. Initial sync is pending.'}
+        </p>{/if}
+      {#if value.phase === 'sending-code'}<p role="status">
+          Preparing sign-in…
+        </p>{/if}
+      {#if value.join}
+        <p>
+          {browser
+            ? 'This browser'
+            : supportFallback
+              ? 'This device'
+              : 'This Mac'} has
+          {value.join.localNotes} notes. Synced notes: {value.join.cloudNotes}.
+        </p>
+        <p>
+          Both sets of notes will sync to your account. If a note is in both
+          sets, the most recently changed version is kept.
+        </p>
+      {/if}
+      {#if supportFallback}
+        <p>
+          <button type="button" onclick={() => void openSupport()}
+            >Scratchtree Support</button
+          >
+        </p>
+        {#if supportError}<p role="alert">
+            Could not open support. Visit
+            https://scratchtree.barbajoe.tech/support/ in your browser.
+          </p>{/if}
+      {/if}
+    </div>
     <div class="auth-actions">
-      {#if value.canCancel}<button type="button" onclick={dismiss}>Close</button
+      {#if value.phase === 'code' && auth.restartSignIn}
+        <button
+          type="button"
+          class="start-action"
+          onclick={() => {
+            code = '';
+            auth.restartSignIn?.();
+          }}>Change email</button
+        >
+      {/if}
+      {#if value.canCancel}<button type="button" onclick={dismiss}
+          >{first || value.phase === 'code' ? 'Cancel' : 'Close'}</button
         >{/if}
       {#if staged && value.phase === 'syncing' && value.authenticated && value.canCancel && !value.pendingRecovery && (value.error || value.join)}
         <button type="button" onclick={() => void auth.signOut()}
@@ -270,15 +305,14 @@
         >
       {:else if value.phase === 'email' || value.phase === 'sending-code'}<button
           type="submit"
+          class="primary"
           disabled={value.phase !== 'email' || !emailValid}>Send code</button
         >
       {:else if value.phase === 'code' || value.phase === 'verifying'}
-        {#if value.phase === 'code' && auth.restartSignIn}<button
-            type="button"
-            onclick={() => auth.restartSignIn?.()}>Start over</button
-          >{/if}
-        <button type="submit" disabled={value.phase !== 'code' || !code.trim()}
-          >Sign in</button
+        <button
+          type="submit"
+          class="primary"
+          disabled={value.phase !== 'code' || !code.trim()}>Verify code</button
         >{/if}
     </div>
   </form>

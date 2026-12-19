@@ -54,7 +54,11 @@ export async function run(which: string) {
   const stagingRestart = which === 'staging-setup-restart';
   const stagingOffline = which === 'staging-offline-startup';
   const stagingExpiryFault = which === 'staging-expiry-rebind';
+  const stagingEarly = which === 'staging-early-payment';
+  const end = Date.now() + 86400000;
+  let scheduled = false;
   const staging =
+    stagingEarly ||
     which === 'staging-access' ||
     stagingRestart ||
     stagingExpiryFault ||
@@ -258,10 +262,22 @@ export async function run(which: string) {
             firstOfflineStatus.release();
             return new Response(null, { status: 503 });
           }
-          if (path === '/api/account/checkout')
+          if (path === '/api/account/checkout') {
+            if (stagingEarly) {
+              const quote = JSON.parse(String(init?.body));
+              assert(
+                quote.mode === 'deferred' &&
+                  quote.firstChargeAt === new Date(end).toISOString() &&
+                  quote.dueTodayCents === 0 &&
+                  !scheduled,
+                'the session sends the exact original deadline once',
+              );
+              scheduled = true;
+            }
             return Response.json({
               url: 'https://account.example.invalid/payments/#synthetic',
             });
+          }
           if (path === '/api/account/setup') {
             restarts++;
             entitled = true;
@@ -292,6 +308,19 @@ export async function run(which: string) {
                           : 60000
                         : -60000),
                   ).toISOString(),
+            ...(stagingEarly &&
+              verified &&
+              billingState === 'trial' && {
+                trialEndsAt: new Date(end).toISOString(),
+                accessUntil: new Date(end).toISOString(),
+                canSubscribeEarly: !scheduled,
+                ...(scheduled && {
+                  earlyId: '00000000-0000-4000-8000-000000000001',
+                  earlyStatus: 'scheduled',
+                  offer: 'standard-monthly',
+                  firstChargeAt: new Date(end).toISOString(),
+                }),
+              }),
             retainUntil: null,
             automaticUpdates:
               entitled &&
@@ -511,6 +540,41 @@ export async function run(which: string) {
         return 'ok';
       }
       const billing = s.billing!;
+      if (stagingEarly) {
+        const receipts: Array<number | null | undefined> = [];
+        const unsubscribe = s.observeDesktopUpdateAccess((receipt) =>
+          receipts.push(receipt?.paidUntil),
+        );
+        await billing.checkout({
+          mode: 'deferred',
+          offer: 'standard-monthly',
+          dueTodayCents: 0,
+          firstChargeAt: new Date(end).toISOString(),
+          cancelBefore: new Date(end - 1800000).toISOString(),
+        });
+        await billing.refresh();
+        assert(
+          scheduled && receipts.at(-1) === null,
+          'card setup preserves trial-only access',
+        );
+        await edit('Written during trial');
+        billingState = 'paid';
+        await billing.refresh();
+        assert(
+          (receipts.at(-1) ?? 0) > Date.now() &&
+            state.authenticated &&
+            logouts === 0,
+          'only a paid grant unlocks updates and keeps the existing login',
+        );
+        assert(
+          transportModes.at(-1) === true &&
+            s.repository.viewEpoch === epoch &&
+            (await load()).items[0].markdown === 'Written during trial',
+          'first payment continues the same library with its trial edits',
+        );
+        unsubscribe();
+        return 'ok';
+      }
       const pullsBeforePause = pulls;
       entitled = false;
       if (stagingExpiryFault) {
@@ -587,8 +651,12 @@ export async function run(which: string) {
       );
       assert(pulls === pullsBeforePause, 'the paused editor does not pull');
       assert(
-        (await billing.checkout('standard-monthly')) ===
-          'https://account.example.invalid/payments/#synthetic',
+        (await billing.checkout({
+          offer: 'standard-monthly',
+          mode: 'immediate',
+          dueTodayCents: 200,
+          firstChargeAt: null,
+        })) === 'https://account.example.invalid/payments/#synthetic',
         'expired account can access checkout',
       );
       const buyer = updateReceipts.at(-1)?.account;

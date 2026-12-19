@@ -86,7 +86,10 @@ export class PersistentSession {
   private expiredRecovery = false;
   private accountService?: ReturnType<typeof createStagingAccount>;
   private grant?: StagingGrant;
-  private grantListeners = new Set<(grant: StagingGrant | undefined) => void>();
+  private grantRequestedAtMonotonic?: number;
+  private grantListeners = new Set<
+    Parameters<StagingBillingPort['subscribe']>[0]
+  >();
   private grantTimer?: ReturnType<typeof setTimeout>;
   private grantDeadline?: number;
   private receiptState: SyncState = {
@@ -114,26 +117,34 @@ export class PersistentSession {
       this.billing = {
         subscribe: (listener) => {
           this.grantListeners.add(listener);
-          listener(this.grant);
+          listener(this.grant, this.grantRequestedAtMonotonic);
           return () => {
             this.grantListeners.delete(listener);
           };
         },
-        refresh: () => this.lifecycle(() => this.refreshGrant()),
+        refresh: () => this.lifecycle(() => this.refreshGrant(true)),
         resumeSetup: () => this.resumeSetup(),
-        checkout: (offer) =>
+        cancelEarly: (id) =>
           this.lifecycle(async () => {
             await this.restorePausedCache();
-            return service.checkout(
-              this.identity(this.billingDatabase()),
-              offer,
-            );
+            const identity = this.identity(this.billingDatabase());
+            if (
+              !this.grant ||
+              this.grant.subject !== identity.subject ||
+              this.grant.earlyId !== id
+            )
+              throw inactive();
+            await service.cancelEarly(identity, id);
+            this.check();
+            if (
+              this.identity(this.billingDatabase()).subject !== identity.subject
+            )
+              throw inactive();
+            await this.refreshGrant(true);
           }),
-        manage: () =>
-          this.lifecycle(async () => {
-            await this.restorePausedCache();
-            return service.manage(this.identity(this.billingDatabase()));
-          }),
+        checkout: (quote) =>
+          this.paymentLink((identity) => service.checkout(identity, quote)),
+        manage: () => this.paymentLink((identity) => service.manage(identity)),
       };
     }
     const host: AuthHost = {
@@ -628,6 +639,22 @@ export class PersistentSession {
       },
     };
   }
+  private paymentLink(
+    request: (
+      identity: ReturnType<PersistentSession['identity']>,
+    ) => Promise<string>,
+  ) {
+    const grant = this.grant;
+    return this.lifecycle(async () => {
+      await this.restorePausedCache();
+      const identity = this.identity(this.billingDatabase());
+      if (!grant || this.grant !== grant || grant.subject !== identity.subject)
+        throw inactive();
+      const url = await request(identity);
+      if (this.grant !== grant) throw inactive();
+      return url;
+    });
+  }
   private billingDatabase() {
     this.check();
     const db =
@@ -636,15 +663,21 @@ export class PersistentSession {
       throw new Error('Sign in to manage your account.');
     return db;
   }
-  private setGrant(grant?: StagingGrant, requestedAt = Date.now()) {
+  private setGrant(
+    grant?: StagingGrant,
+    requestedAt = Date.now(),
+    requestedAtMonotonic = performance.now(),
+  ) {
     this.grant = grant;
+    this.grantRequestedAtMonotonic = requestedAtMonotonic;
     this.grantDeadline = grant?.accessUntil
       ? requestedAt +
         Date.parse(grant.accessUntil) -
         Date.parse(grant.serverTime)
       : undefined;
     this.scheduleGrantCheck();
-    for (const listener of this.grantListeners) listener(grant);
+    for (const listener of this.grantListeners)
+      listener(grant, requestedAtMonotonic);
     this.presentStatus();
   }
   private scheduleGrantCheck() {
@@ -713,25 +746,37 @@ export class PersistentSession {
       await this.lifecycle(() => this.restorePausedCache());
     return this.engine;
   }
-  private async requestGrant(db: ScratchtreeDatabase, account: string | null) {
+  private async requestGrant(
+    db: ScratchtreeDatabase,
+    account: string | null,
+    refreshSubscription = false,
+  ) {
     const identity = this.identity(db);
     const requestedAt = Date.now();
-    const grant = await this.accountService!.status(identity);
+    const requestedAtMonotonic = performance.now();
+    const grant = await this.accountService!.status(
+      identity,
+      refreshSubscription,
+    );
     this.check();
     await this.requireUser(db, account);
     if (this.identity(db).subject !== identity.subject) throw inactive();
     const pause = !grant.canSync && this.automatic;
     if (pause) this.pauseTransport();
-    this.setGrant(grant, requestedAt);
+    this.setGrant(grant, requestedAt, requestedAtMonotonic);
     if (pause) await this.restorePausedCache();
     return grant;
   }
-  private async refreshGrant() {
+  private async refreshGrant(refreshSubscription = false) {
     this.check();
     await this.restorePausedCache();
     await this.options.prepareTransport?.();
     const account = this.activation.account;
-    const grant = await this.requestGrant(this.billingDatabase(), account);
+    const grant = await this.requestGrant(
+      this.billingDatabase(),
+      account,
+      refreshSubscription,
+    );
     if (this.activation.mode !== 'attached' || !account) return;
     if (grant.canSync && !this.automatic) await this.enableTransport(account);
     else if (!grant.canSync) {
@@ -748,6 +793,7 @@ export class PersistentSession {
       const account = this.activation.account;
       const identity = this.identity(db);
       const requestedAt = Date.now();
+      const requestedAtMonotonic = performance.now();
       const grant = await this.accountService!.resumeSetup(identity);
       this.check();
       await this.requireUser(db, account);
@@ -758,7 +804,7 @@ export class PersistentSession {
         throw inactive();
       if (grant.state !== 'setup' || !grant.canSync)
         throw new Error('Sync setup could not restart. Your work is retained.');
-      this.setGrant(grant, requestedAt);
+      this.setGrant(grant, requestedAt, requestedAtMonotonic);
       if (this.activation.mode === 'attached') {
         await this.enableTransport(account!);
         return false;
@@ -792,6 +838,7 @@ export class PersistentSession {
     checkReady();
     const identity = this.identity(repo.db, checkReady);
     const requestedAt = Date.now();
+    const requestedAtMonotonic = performance.now();
     const grant = await this.accountService!.ready(
       identity,
       {
@@ -805,7 +852,7 @@ export class PersistentSession {
     if (this.repo !== repo || repo.viewEpoch !== epoch) throw inactive();
     if (grant.state === 'setup' || !grant.canSync)
       throw new Error('Could not confirm the trial. Your work is retained.');
-    this.setGrant(grant, requestedAt);
+    this.setGrant(grant, requestedAt, requestedAtMonotonic);
   }
   private async mark(next: Activation) {
     this.check();

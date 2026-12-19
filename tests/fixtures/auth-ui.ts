@@ -1,4 +1,7 @@
-import type { StagingBillingPort } from '../../src/lib/sync/staging-account';
+import type {
+  StagingBillingPort,
+  StagingGrant,
+} from '../../src/lib/sync/staging-account';
 import type {
   AuthPort,
   AuthState,
@@ -148,6 +151,10 @@ export function install() {
     authUiFixture: {
       setAuth,
       setSync,
+      setGrant(patch: Partial<StagingGrant>) {
+        currentGrant = { ...currentGrant, ...patch };
+        for (const listener of grantListeners) listener(currentGrant);
+      },
       delayBilling() {
         billingDelay = new Promise<void>(
           (resolve) => (finishBilling = resolve),
@@ -190,26 +197,52 @@ export function install() {
   });
 }
 
+const grantListeners = new Set<(grant: StagingGrant) => void>();
+let currentGrant: StagingGrant = {
+  canCheckout: true,
+  subject: 'verified-identity',
+  email: 'staging@example.invalid',
+  state: 'expired',
+  canSync: false,
+  accessUntil: '2026-12-01T00:00:00.000Z',
+  trialEndsAt: '2026-12-01T00:00:00.000Z',
+  retainUntil: '2027-06-01T00:00:00.000Z',
+  automaticUpdates: false,
+  version: 2,
+  serverTime: '2026-12-02T00:00:00.000Z',
+  canManage: true,
+};
 export const stagedBilling: StagingBillingPort = {
   subscribe(listener) {
-    listener({
-      subject: 'verified-identity',
-      email: 'staging@example.invalid',
-      state: 'expired',
-      canSync: false,
-      accessUntil: '2026-12-01T00:00:00.000Z',
-      trialEndsAt: '2026-12-01T00:00:00.000Z',
-      retainUntil: '2027-06-01T00:00:00.000Z',
-      automaticUpdates: false,
-      version: 2,
-      serverTime: '2026-12-02T00:00:00.000Z',
-      canManage: true,
-    });
-    return () => {};
+    grantListeners.add(listener);
+    listener(currentGrant);
+    return () => {
+      grantListeners.delete(listener);
+    };
   },
   async refresh() {},
   async resumeSetup() {},
-  async checkout(offer) {
+  async cancelEarly(id) {
+    if (id !== 'synthetic') throw Error();
+    currentGrant = {
+      ...currentGrant,
+      earlyId: undefined,
+      earlyStatus: undefined,
+      firstChargeAt: null,
+      offer: null,
+      canSubscribeEarly: true,
+    };
+    for (const listener of grantListeners) listener(currentGrant);
+  },
+  async checkout({ offer, ...quote }) {
+    if (
+      quote.mode === 'deferred' &&
+      (quote.firstChargeAt !== currentGrant.trialEndsAt ||
+        quote.dueTodayCents !== 0 ||
+        'country' in quote ||
+        'postalCode' in quote)
+    )
+      throw Error('Wrong quote.');
     await billingDelay;
     if (offer !== 'generous-annual') throw Error('Wrong offer.');
     return 'https://account.example.invalid/payments/#synthetic';
