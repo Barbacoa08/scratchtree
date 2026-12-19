@@ -431,8 +431,18 @@
             Online reporting is unavailable in this build. You can still review
             local diagnostics.
           </p>{/if}
+        <p class="foot" id="sharing-retention">
+          <span id="summary-retention"
+            >Sentry keeps daily summaries and location samples for 30 days.</span
+          >
+          <span id="error-retention"
+            >Errors are kept for 30 days, or up to 90 days if sent during our
+            trial through Jan 1, 2027.</span
+          >
+          Backups may last longer.
+        </p>
         {#if !customize}
-          <dl class="sharing-overview">
+          <dl class="sharing-overview" id="sharing-purposes">
             <div>
               <dt>App health <span>{view.health ? 'On' : 'Off'}</span></dt>
               <dd>
@@ -464,8 +474,8 @@
           </dl>
           <p class="foot">
             Health and storage include app version and platform. Stored reports
-            omit your city and IP address. Sentry keeps reports for 30 days.
-            Backups may last longer. You can change your choices here anytime.
+            omit your city and IP address. You can change your choices here
+            anytime.
           </p>
         {:else}
           <p id="sharing-choices" tabindex="-1">
@@ -485,7 +495,9 @@
                   role="switch"
                   aria-checked={view[key]}
                   aria-label={title}
-                  aria-describedby={'sharing-choices describe-' + key}
+                  aria-describedby={health
+                    ? 'sharing-choices describe-health summary-retention error-retention'
+                    : 'sharing-choices describe-storage summary-retention'}
                   disabled={!configured ||
                     (view.withdrawalPending && !view[key])}
                   onclick={() => d.enable(key, !d[key])}><span></span></button
@@ -532,7 +544,7 @@
                 role="switch"
                 aria-checked={view.location}
                 aria-label="Share approximate location"
-                aria-describedby="sharing-choices describe-location"
+                aria-describedby="sharing-choices describe-location summary-retention"
                 disabled={!locationConfigured ||
                   (view.withdrawalPending && !view.location)}
                 onclick={toggleLocation}><span></span></button
@@ -557,7 +569,6 @@
           </section>
           <p class="foot">
             Sentry receives connection details including your IP address.
-            Reports are available for 30 days. Backups may last longer.
             Switching off stops future reports and clears unsent summaries.
             Reports already sent stay until expiry.
           </p>
@@ -776,13 +787,15 @@
               >
               <small>Used only for this report. We won’t remember it.</small
               >{/if}
-            <p class="foot">
-              Sentry processes reports in the US and keeps reports and
-              attachments for 30 days. Your connection reveals your IP address.
+            <p class="foot" id="support-retention">
+              Sentry processes reports in the US. Reports and attachments are
+              kept for 30 days, or up to 90 days if sent during our Sentry trial
+              through Jan 1, 2027. Your connection reveals your IP address.
               Backups and email correspondence may last longer.
             </p>
             <button
               class="primary"
+              aria-describedby="support-retention"
               disabled={!configured || !message.trim() || busy}
               >{busy
                 ? 'Sending…'
@@ -801,6 +814,7 @@
     {#if page === 'Sharing' && !customize}
       <div class="sharing-actions">
         <button
+          aria-describedby="sharing-purposes sharing-retention"
           disabled={!configured ||
             view.withdrawalPending ||
             (view.health &&

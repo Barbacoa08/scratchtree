@@ -12,15 +12,21 @@ test('diagnostics invitation, private history, support, and keyboard dismissal',
   await button('Review').click();
   const dialog = page.getByRole('dialog');
   await expect(dialog).toBeVisible();
+  await expect(dialog).toContainText(/errors[^.]*90 days/i);
   await expect(dialog.getByRole('switch')).toHaveCount(0);
   for (const name of ['Share all', 'No thanks', 'Customize'])
     await expect(
       dialog.getByRole('button', { name, exact: true }),
     ).toBeVisible();
+  await expect(button('Share all')).toHaveAccessibleDescription(
+    /errors[^.]*90 days/i,
+  );
   await button('Customize').click();
   await expect(dialog.getByRole('switch')).toHaveCount(3);
+  await expect(dialog).toContainText(/errors[^.]*90 days/i);
   const health = dialog.getByRole('switch', { name: 'Share app health' });
   await expect(health).not.toBeChecked();
+  await expect(health).toHaveAccessibleDescription(/errors[^.]*90 days/i);
   await expect(health).toHaveAccessibleDescription(/takes effect immediately/);
   if (process.env.SCRATCHTREE_HEALTH_DSN) await expect(health).toBeFocused();
   await expect(health).not.toHaveAccessibleDescription(/country/);
@@ -60,6 +66,9 @@ test('diagnostics invitation, private history, support, and keyboard dismissal',
   await button('Confirm clear').click();
   await expect(button('Start troubleshooting')).toBeFocused();
   await button('Support').click();
+  await expect(button('Send message')).toHaveAccessibleDescription(
+    /attachments[^.]*90 days/i,
+  );
   await expect(dialog.getByRole('textbox')).toHaveCount(1);
   await dialog.getByRole('checkbox', { name: /email me/i }).check();
   await expect(dialog.getByRole('textbox')).toHaveCount(2);

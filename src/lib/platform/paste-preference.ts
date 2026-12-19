@@ -2,6 +2,9 @@ import { createContext } from 'svelte';
 
 export const [getPastePreference, providePastePreference] =
   createContext<() => boolean>();
+export const [getPasteOverflow, providePasteOverflow] =
+  createContext<(text: string, refocus: () => void) => void>();
+
 const key = 'scratchtree.keepFormattingOnPaste';
 export function readPastePreference() {
   try {

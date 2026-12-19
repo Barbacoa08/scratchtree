@@ -30,31 +30,34 @@ function fixture() {
     advance: (n: number) => (now += n),
   };
 }
-test('a health opt-in without the current notice cannot authorize pending or new reports', async () => {
-  const { d, values, create, send } = fixture();
-  d.enable('storage', true);
-  d.enable('health', true);
-  d.record('open');
-  const key = 'scratchtree.diagnostics.v1.health';
-  const old = JSON.parse(values.get(key)!);
-  expect(old.pending.open).toBeTruthy();
-  delete old.notice;
-  values.set(key, JSON.stringify(old));
-  await d.flush();
-  expect(d.health).toBe(false);
-  const next = create();
-  expect(next.health).toBe(false);
-  expect(next.storage).toBe(true);
-  expect(values.has(key)).toBe(false);
-  next.record('render');
-  next.enable('health', true);
-  await next.flush();
-  expect(send).not.toHaveBeenCalled();
-  const current = create();
-  current.record('open');
-  await current.flush();
-  expect(send).toHaveBeenCalledTimes(1);
-});
+test.each([undefined, 'health-v2'])(
+  'a prior health notice (%s) cannot authorize pending or new reports',
+  async (notice) => {
+    const { d, values, create, send } = fixture();
+    d.enable('storage', true);
+    d.enable('health', true);
+    d.record('open');
+    const key = 'scratchtree.diagnostics.v1.health';
+    const old = JSON.parse(values.get(key)!);
+    expect(old.pending.open).toBeTruthy();
+    old.notice = notice;
+    values.set(key, JSON.stringify(old));
+    await d.flush();
+    expect(d.health).toBe(false);
+    const next = create();
+    expect(next.health).toBe(false);
+    expect(next.storage).toBe(true);
+    expect(values.has(key)).toBe(false);
+    next.record('render');
+    next.enable('health', true);
+    await next.flush();
+    expect(send).not.toHaveBeenCalled();
+    const current = create();
+    current.record('open');
+    await current.flush();
+    expect(send).toHaveBeenCalledTimes(1);
+  },
+);
 
 test('local failures are bounded and never backfilled or attached by consent', async () => {
   const { d, send, advance, create } = fixture();

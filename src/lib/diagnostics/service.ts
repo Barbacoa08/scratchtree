@@ -20,7 +20,7 @@ export { day, measure, type Sink } from './model';
 type Store = Pick<Storage, 'getItem' | 'setItem' | 'removeItem'>;
 const prefix = 'scratchtree.diagnostics.v1.';
 // A change of purpose must never silently extend an existing opt-in.
-const notices = { health: 'health-v2', location: 'country-subdivision-v2' };
+const notices = { health: 'health-v3', location: 'country-subdivision-v2' };
 const validNumber = (v: unknown): v is number =>
   typeof v === 'number' && Number.isSafeInteger(v) && v >= 0;
 function read(store: Store, key: string) {

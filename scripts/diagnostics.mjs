@@ -21,9 +21,14 @@ export function diagnosticsConfig(env) {
   const health = env.SCRATCHTREE_HEALTH_DSN,
     support = env.SCRATCHTREE_SUPPORT_DSN;
   if (!health && !support) return null;
-  if (!health || !support || env.SCRATCHTREE_SENTRY_DEVELOPER !== 'confirmed')
+  const retention = env.SCRATCHTREE_SENTRY_RETENTION;
+  if (
+    !health ||
+    !support ||
+    (retention !== 'trial-90' && retention !== 'developer-30')
+  )
     throw Error(
-      'Both public DSNs and confirmed Sentry Developer retention are required.',
+      'Both public DSNs and verified Sentry retention (trial-90 or developer-30) are required.',
     );
   const config = {
     health: endpoint(health),

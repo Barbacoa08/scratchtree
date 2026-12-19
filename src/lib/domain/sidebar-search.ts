@@ -247,7 +247,7 @@ function combinePostings(words: readonly Word[]): Postings {
   return union;
 }
 
-const visibleLimit = 20;
+const visibleLimit = 50;
 const termCacheLimit = 24;
 
 /** Incremental line index over the immutable, scope-filtered saved snapshot. */

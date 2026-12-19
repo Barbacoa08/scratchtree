@@ -472,3 +472,233 @@ test('italic runs on both sides of bold use consistent delimiters', async ({
     'three',
   ]);
 });
+
+const limit = 1024 * 1024;
+const pasteDialog = (page: Page) =>
+  page.getByRole('dialog', { name: 'Paste exceeds the note limit' });
+
+test('an oversized paste leaves the selection and undo history intact on cancel and Markdown download', async ({
+  page,
+}) => {
+  const editor = composer(page);
+  await editor.pressSequentially('draft');
+  await editor.press('Shift+ArrowLeft');
+  const incoming = '😀'.repeat(limit / 4) + '\r\n# End';
+  await paste(editor, '', incoming);
+  const dialog = pasteDialog(page);
+  await expect(dialog).toBeVisible();
+  await expect(dialog.getByRole('button')).toHaveCount(2);
+  await dialog.getByRole('button', { name: 'Cancel' }).click();
+  await expect(editor).toBeFocused();
+  expect(await source(page)).toBe('draft');
+  expect(await page.evaluate(() => window.getSelection()?.toString())).toBe(
+    't',
+  );
+  await paste(editor, '', incoming);
+  const download = page.waitForEvent('download');
+  await dialog.getByRole('button', { name: 'Save as Markdown' }).click();
+  const file = await download;
+  expect(file.suggestedFilename()).toMatch(/\.md$/);
+  const { readFile } = await import('node:fs/promises');
+  expect(await readFile(await file.path(), 'utf8')).toBe(incoming);
+  await expect(editor).toBeFocused();
+  expect(await source(page)).toBe('draft');
+  expect(await page.evaluate(() => window.getSelection()?.toString())).toBe(
+    't',
+  );
+  await editor.press('ControlOrMeta+z');
+  expect(await source(page)).toBe('');
+});
+
+test('typed UTF-8 bytes and replacement selections respect the exact boundary', async ({
+  page,
+}) => {
+  const editor = composer(page);
+  await paste(editor, '', 'a'.repeat(limit - 4));
+  await expect(
+    page.getByText('Approaching the 1 MiB note limit'),
+  ).toBeVisible();
+  await page.keyboard.insertText('😀');
+  await expect(page.getByText('1 MiB note limit reached')).toBeVisible();
+  await page.keyboard.insertText('x');
+  expect(
+    await page.evaluate(() =>
+      (window as any).__test.controller.sourceFor('compose').slice(-2),
+    ),
+  ).toBe('😀');
+  await editor.press('Shift+ArrowLeft');
+  await paste(editor, '', '1234');
+  await expect(pasteDialog(page)).toHaveCount(0);
+  await editor.press('Backspace');
+  await expect(
+    page.getByText('Approaching the 1 MiB note limit'),
+  ).toBeVisible();
+  await paste(editor, '<strong>x</strong>', 'x');
+  await expect(pasteDialog(page)).toBeVisible();
+  await page.keyboard.press('Escape');
+  await expect(editor).toBeFocused();
+  expect(
+    await page.evaluate(() =>
+      (window as any).__test.controller.sourceFor('compose').slice(-3),
+    ),
+  ).toBe('123');
+});
+
+test('oversized paste in an inline edit stays in edit mode and recovers from a failed download', async ({
+  page,
+}) => {
+  await composer(page).fill('original');
+  await page.getByRole('button', { name: 'Save note', exact: true }).click();
+  await page.locator('.note-card').first().dblclick();
+  const editor = page.getByRole('textbox', { name: 'Edit Markdown' });
+  await editor.press('End');
+  await paste(editor, '', 'a'.repeat(limit));
+  const dialog = pasteDialog(page);
+  await expect(dialog).toBeVisible();
+  await page.evaluate(() => {
+    URL.createObjectURL = () => {
+      throw new Error('test failure');
+    };
+  });
+  await dialog.getByRole('button', { name: 'Save as Markdown' }).click();
+  await expect(dialog.getByRole('alert')).toBeVisible();
+  await dialog.getByRole('button', { name: 'Cancel' }).click();
+  await expect(editor).toBeFocused();
+  await expect(editor).toHaveText('original');
+});
+
+test('a canceled native save picker keeps the converted paste available without changing the draft', async ({
+  page,
+}) => {
+  const editor = composer(page);
+  await paste(editor, '', 'a'.repeat(limit - 3));
+  await paste(editor, '<strong>x</strong>', 'x');
+  const dialog = pasteDialog(page);
+  await expect(dialog).toBeVisible();
+  await page.evaluate(() => {
+    Object.assign(window, {
+      isTauri: true,
+      __TAURI_INTERNALS__: {
+        invoke: async (command: string, args: { text: string }) => {
+          (window as any).lastWrite = [command, args.text];
+          return false;
+        },
+      },
+    });
+  });
+  await dialog.getByRole('button', { name: 'Save as Markdown' }).click();
+  await expect(dialog).toBeVisible();
+  expect(await page.evaluate(() => (window as any).lastWrite)).toEqual([
+    'save_markdown',
+    '**x**',
+  ]);
+  await dialog.getByRole('button', { name: 'Cancel' }).click();
+  await expect(editor).toBeFocused();
+  expect(
+    await page.evaluate(
+      () => (window as any).__test.controller.sourceFor('compose').length,
+    ),
+  ).toBe(limit - 3);
+});
+
+test('HTML wrapper bytes do not hide converted Markdown overflow', async ({
+  page,
+}) => {
+  const editor = composer(page);
+  const plain = 'a'.repeat(limit);
+  await paste(editor, '<strong>' + plain + '</strong>', plain);
+  const dialog = pasteDialog(page);
+  await expect(dialog).toBeVisible();
+  const download = page.waitForEvent('download');
+  await dialog.getByRole('button', { name: 'Save as Markdown' }).click();
+  const file = await download;
+  const { readFile } = await import('node:fs/promises');
+  expect(await readFile(await file.path(), 'utf8')).toBe('**' + plain + '**');
+  expect(await source(page)).toBe('');
+});
+
+test('a multiline IME replacement cannot checkpoint a partial deletion at the byte limit', async ({
+  page,
+  browserName,
+}) => {
+  test.skip(
+    browserName !== 'chromium',
+    'Composition injection requires Chromium CDP.',
+  );
+  const editor = composer(page);
+  await paste(editor, '', 'a\nb' + 'x'.repeat(limit - 3));
+  await editor.press('ControlOrMeta+a');
+  await editor.press('ArrowLeft');
+  await editor.press('Shift+ArrowRight');
+  await editor.press('Shift+ArrowRight');
+  const selection = () =>
+    page.evaluate(() => window.getSelection()?.toString());
+  expect(await selection()).toBe('a\n');
+  const cdp = await page.context().newCDPSession(page);
+  const start = (text: string) =>
+    cdp.send('Input.imeSetComposition', {
+      text,
+      selectionStart: 1,
+      selectionEnd: 1,
+    });
+  const prefix = () =>
+    page.evaluate(() =>
+      (window as any).__test.controller.sourceFor('compose').slice(0, 3),
+    );
+  await start('漢');
+  await cdp.send('Input.insertText', { text: '漢' });
+  await expect.poll(selection).toBe('a\n');
+  expect(await prefix()).toBe('a\nb');
+  // The overflow dialog must not commit an unfinished candidate on blur.
+  await start('é');
+  await paste(editor, '', 'x'.repeat(limit + 1));
+  await pasteDialog(page).getByRole('button', { name: 'Cancel' }).click();
+  await expect(editor).toBeFocused();
+  expect(await prefix()).toBe('a\nb');
+  expect(await selection()).toBe('a\n');
+  await start('é');
+  await cdp.send('Input.insertText', { text: 'é' });
+  await expect.poll(prefix).toBe('ébx');
+});
+
+test('composition ending inside CodeMirror cannot strand later edits', async ({
+  page,
+}) => {
+  const editor = composer(page);
+  await editor.fill('original');
+  await editor.press('ControlOrMeta+a');
+  // Reproduce an internal composition end that the host never receives.
+  await editor.evaluate((el) => {
+    el.addEventListener('compositionend', (event) => event.stopPropagation(), {
+      once: true,
+    });
+    el.dispatchEvent(
+      new CompositionEvent('compositionstart', { bubbles: true }),
+    );
+  });
+  await page.keyboard.insertText('new');
+  await editor.dispatchEvent('compositionend', { bubbles: false });
+  await expect.poll(() => source(page)).toBe('new');
+  await editor.press('x');
+  await expect.poll(() => source(page)).toBe('newx');
+});
+
+test('a paste can shrink an externally supplied oversized buffer', async ({
+  page,
+}) => {
+  const editor = composer(page);
+  await page.evaluate(
+    (n) =>
+      (window as any).__test.controller.editContext('compose', 'a'.repeat(n)),
+    limit + 8,
+  );
+  await expect(page.getByText('1 MiB note limit reached')).toBeVisible();
+  await editor.press('ControlOrMeta+a');
+  await paste(editor, '', 'b'.repeat(limit + 1));
+  await expect(pasteDialog(page)).toHaveCount(0);
+  expect(
+    await page.evaluate(
+      () => (window as any).__test.controller.sourceFor('compose').length,
+    ),
+  ).toBe(limit + 1);
+});

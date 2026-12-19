@@ -16,7 +16,29 @@ test('activation requires two separate public projects and confirmed plan settin
   };
   expect(diagnosticsConfig({})).toBeNull();
   expect(() => diagnosticsConfig(settings)).toThrow();
-  const confirmed = { ...settings, SCRATCHTREE_SENTRY_DEVELOPER: 'confirmed' };
+  const confirmed = {
+    ...settings,
+    SCRATCHTREE_SENTRY_RETENTION: 'developer-30',
+  };
+  const trial = { ...settings, SCRATCHTREE_SENTRY_RETENTION: 'trial-90' };
+  expect(diagnosticsConfig(trial)).toEqual(diagnosticsConfig(confirmed));
+  for (const retention of [
+    'confirmed',
+    'trial-30',
+    'trial-90 ',
+    'unconfirmed',
+  ]) {
+    expect(() =>
+      diagnosticsConfig({
+        ...settings,
+        SCRATCHTREE_SENTRY_RETENTION: retention,
+      }),
+    ).toThrow();
+  }
+  expect(() =>
+    diagnosticsConfig({ ...trial, SCRATCHTREE_SUPPORT_DSN: '' }),
+  ).toThrow();
+
   for (const bad of [
     health,
     support.replace('/2', '/1'),
@@ -89,7 +111,7 @@ test('location uses no third endpoint', () => {
       'https://aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa@o0.ingest.us.sentry.io/1',
     SCRATCHTREE_SUPPORT_DSN:
       'https://bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb@o0.ingest.us.sentry.io/2',
-    SCRATCHTREE_SENTRY_DEVELOPER: 'confirmed',
+    SCRATCHTREE_SENTRY_RETENTION: 'trial-90',
     SCRATCHTREE_SENTRY_LOCATION: 'confirmed',
   });
   expect(Object.keys(endpoints!)).toEqual(['health', 'support']);
