@@ -1,6 +1,8 @@
 import TurndownService from 'turndown';
 import { externalUrl } from '../domain/markdown';
-import { MAX_SOURCE } from '../domain/notes';
+// Bound synchronous HTML parsing separately from the final Markdown byte
+// count. Allow room for rich-text wrappers around a full-size note.
+const maxClipboardHtmlUnits = 2 * 1024 * 1024;
 
 const converter = new TurndownService({
   headingStyle: 'atx',
@@ -184,7 +186,7 @@ const blocks = 'blockquote,ul,ol,li,h1,h2,h3,h4,h5,h6,pre,hr,p ~ p';
 
 /** Return null to keep CodeMirror's exact plain-text paste path. */
 export function pastedMarkdown(html: string) {
-  if (!html || html.length > MAX_SOURCE) return null;
+  if (!html || html.length > maxClipboardHtmlUnits) return null;
   try {
     // A template keeps resources, scripts, and custom elements inert. Only
     // pass the detached fragment to Turndown, never a live DOM or HTML string.
@@ -221,9 +223,7 @@ export function pastedMarkdown(html: string) {
     const block = !!root.querySelector(blocks);
     if (!block && !root.querySelector('strong,em,s,a[href],code')) return null;
     const text = converter.turndown(root);
-    return text && new TextEncoder().encode(text).length <= MAX_SOURCE
-      ? { text, block: block || text.includes('\n\n') }
-      : null;
+    return text ? { text, block: block || text.includes('\n\n') } : null;
   } catch {
     return null;
   }

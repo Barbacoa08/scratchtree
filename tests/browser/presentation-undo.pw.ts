@@ -245,6 +245,7 @@ test('workspace Command-Z restores the exact deletion once and selects it', asyn
 
 test('inline Undo and Redo share one history with the workspace shortcuts', async ({
   page,
+  browserName,
 }) => {
   const ids = await seed(page);
   const history = page.getByRole('group', { name: 'Workspace history' });
@@ -268,7 +269,7 @@ test('inline Undo and Redo share one history with the workspace shortcuts', asyn
   await page
     .getByRole('button', { name: 'Restore backup', exact: true })
     .focus();
-  await page.keyboard.press('Tab');
+  await page.keyboard.press(browserName === 'webkit' ? 'Alt+Tab' : 'Tab');
   await expect(undo).toBeFocused();
   await expect(undo).toHaveCSS('outline-style', 'solid');
   await undo.click();
@@ -424,15 +425,18 @@ test('capture, inline editor, and Search keep text history separate from workspa
   const ids = await deleted(page);
   await capture(page).fill('capture baseline');
   await capture(page).press('ControlOrMeta+End');
-  await page.keyboard.insertText(' appended');
+  // Firefox treats insertText as composition and may combine Undo steps.
+  await page.keyboard.press('x');
+  await expect(capture(page)).toHaveText('capture baselinex');
   await capture(page).press('ControlOrMeta+z');
   await expect(capture(page)).toHaveText('capture baseline');
   await capture(page).press(editorRedoKey);
-  await expect(capture(page)).toHaveText('capture baseline appended');
+  await expect(capture(page)).toHaveText('capture baselinex');
   await card(page, ids[1]).dblclick();
   const edit = page.getByRole('textbox', { name: 'Edit Markdown' });
   await edit.press('ControlOrMeta+End');
-  await page.keyboard.insertText(' appended');
+  await page.keyboard.press('x');
+  await expect(edit).toHaveText('second surviving sourcex');
   await edit.press('ControlOrMeta+z');
   await expect(edit).toHaveText('second surviving source');
   const search = page.getByRole('searchbox');

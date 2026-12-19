@@ -87,7 +87,7 @@ type HistoryEntry =
       promotionCandidate?: string;
     }
   | { id: string; action: GroupHistoryAction; groupEdit: GroupHistoryEdit };
-const WORKSPACE_HISTORY_LIMIT = 10;
+const WORKSPACE_HISTORY_LIMIT = 100;
 
 type CompletionIntent =
   { id: string; done: boolean } | { ids: string[]; done: boolean };

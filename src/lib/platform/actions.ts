@@ -14,3 +14,20 @@ export async function openExternal(source: string): Promise<void> {
   // noopener can return null on success, so do not infer success from the handle.
   else window.open(url, '_blank', 'noopener,noreferrer');
 }
+
+/** Export only the rejected paste, independently of library backup limits. */
+export async function saveMarkdown(text: string): Promise<boolean> {
+  if (isTauri()) return invoke<boolean>('save_markdown', { text });
+  const link = document.createElement('a');
+  link.download = 'scratchtree-paste.md';
+  const url = URL.createObjectURL(
+    new Blob([text], { type: 'text/markdown;charset=utf-8' }),
+  );
+  try {
+    link.href = url;
+    link.click();
+    return true;
+  } finally {
+    setTimeout(() => URL.revokeObjectURL(url), 30000);
+  }
+}

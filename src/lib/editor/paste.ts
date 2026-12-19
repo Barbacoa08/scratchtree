@@ -2,6 +2,8 @@ import { ensureSyntaxTree } from '@codemirror/language';
 import { EditorState } from '@codemirror/state';
 import { isolateHistory } from '@codemirror/commands';
 import { EditorView } from '@codemirror/view';
+import { editorSource, incomingPaste } from './source';
+import { oversized } from './source-limit';
 import { codeSelection } from './policy';
 import { pastedMarkdown } from './pasted-markdown';
 
@@ -69,7 +71,10 @@ function separateBlock(state: EditorState, markdown: string) {
   return left + markdown + right;
 }
 
-export function formattedPaste(enabled: () => boolean) {
+export function formattedPaste(
+  enabled: () => boolean,
+  offerExport: (text: string) => void,
+) {
   let plain = false;
   return [
     EditorState.transactionExtender.of((tr) =>
@@ -94,26 +99,40 @@ export function formattedPaste(enabled: () => boolean) {
         const bypass = plain;
         plain = false;
         const { state } = view;
+        if (state.readOnly) return false;
+        const html =
+          !bypass &&
+          enabled() &&
+          !view.composing &&
+          state.selection.ranges.length === 1
+            ? event.clipboardData?.getData('text/html')
+            : null;
+        const markdown =
+          html && !codeSelection(state, 'paste') ? pastedMarkdown(html) : null;
+        const formatted =
+          markdown && !conflictsWithSource(state, markdown) ? markdown : null;
+        // A replacement in an oversized buffer may shrink it. In that case
+        // the final transaction decides, including any block separators.
+        const incoming =
+          formatted?.text ?? event.clipboardData?.getData('text/plain');
         if (
-          bypass ||
-          !enabled() ||
-          state.readOnly ||
-          view.composing ||
-          state.selection.ranges.length !== 1
-        )
-          return false;
-        const html = event.clipboardData?.getData('text/html');
-        if (!html || codeSelection(state, 'paste')) return false;
-        const markdown = pastedMarkdown(html);
-        if (!markdown || conflictsWithSource(state, markdown)) return false;
+          incoming &&
+          oversized(incoming) &&
+          (state.selection.main.empty || !oversized(editorSource(state)))
+        ) {
+          offerExport(incoming);
+          return true;
+        }
+        if (!formatted) return false;
         view.dispatch(
           state.replaceSelection(
-            markdown.block
-              ? separateBlock(state, markdown.text)
-              : markdown.text,
+            formatted.block
+              ? separateBlock(state, formatted.text)
+              : formatted.text,
           ),
           {
             userEvent: 'input.paste',
+            annotations: incomingPaste.of(formatted.text),
             scrollIntoView: true,
           },
         );

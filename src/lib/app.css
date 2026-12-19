@@ -2057,3 +2057,17 @@ html[data-theme='light'] .note-card.done .markdown-view {
   gap: 0.5rem;
   text-align: left;
 }
+
+.markdown-editor.near-limit {
+  display: flex;
+  flex-direction: column;
+}
+.source-warning {
+  order: 1;
+  flex: none;
+  font-size: 0.8rem;
+  color: var(--muted);
+}
+.composer .source-warning:not(:empty) {
+  padding: 0.25rem 0.75rem;
+}
