@@ -87,14 +87,14 @@
   let applyingSource = false;
   // CodeMirror deletes a multiline selection before the IME supplies its
   // replacement. Treat that whole composition as one checkpoint.
-  let composition: EditorState | undefined;
+  let composition: { state: EditorState; discard: boolean } | undefined;
   function beginComposition() {
     if (
       view &&
       !view.state.readOnly &&
       (!view.state.selection.main.empty || warning)
     )
-      composition = view.state;
+      composition = { state: view.state, discard: false };
   }
   function endComposition() {
     // Let the browser and CodeMirror settle the final DOM selection first.
@@ -107,11 +107,11 @@
     const pending = composition;
     if (!pending || !view) return;
     composition = undefined;
-    if (exceedsLimit(pending, view.state)) {
-      view.setState(pending);
+    if (pending.discard || exceedsLimit(pending.state, view.state)) {
+      view.setState(pending.state);
       reportContext(view.state);
       measure(view);
-    } else if (view.state.doc !== pending.doc) {
+    } else if (view.state.doc !== pending.state.doc) {
       onchange(editorSource(view.state));
     }
   }
@@ -121,6 +121,9 @@
   const overflow = getPasteOverflow();
   const warning = $derived(sizeWarning(source));
   function offerExport(text: string) {
+    // Moving focus to the dialog can commit a provisional IME replacement.
+    // Let the browser end composition, then restore the original selection.
+    if (composition && view?.compositionStarted) composition.discard = true;
     const key = currentKey;
     overflow(text, () => {
       if (currentKey === key) view?.focus();
@@ -333,7 +336,8 @@
       host.removeEventListener('keydown', composingEnter, true);
       host.removeEventListener('compositionstart', beginComposition, true);
       host.removeEventListener('compositionend', endComposition);
-      if (view) currentStates?.set(currentKey, composition ?? view.state);
+      if (view)
+        currentStates?.set(currentKey, composition?.state ?? view.state);
       composition = undefined;
       view?.destroy();
       view = undefined;
@@ -345,7 +349,7 @@
       disabled = readOnly;
     if (!view) return;
     if (key !== currentKey || states !== currentStates) {
-      currentStates?.set(currentKey, composition ?? view.state);
+      currentStates?.set(currentKey, composition?.state ?? view.state);
       composition = undefined;
       currentStates = states;
       const saved = currentStates?.get(key);
@@ -354,7 +358,7 @@
       lastContext = undefined;
       reportContext(view.state);
       measure(view);
-    } else if (editorSource(composition ?? view.state) !== text) {
+    } else if (editorSource(composition?.state ?? view.state) !== text) {
       composition = undefined;
       applyingSource = true;
       view.dispatch({

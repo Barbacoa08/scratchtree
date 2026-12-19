@@ -2,8 +2,8 @@ import { ensureSyntaxTree } from '@codemirror/language';
 import { EditorState } from '@codemirror/state';
 import { isolateHistory } from '@codemirror/commands';
 import { EditorView } from '@codemirror/view';
-import { incomingPaste } from './source';
-import { MAX_SOURCE } from '../domain/notes';
+import { editorSource, incomingPaste } from './source';
+import { oversized } from './source-limit';
 import { codeSelection } from './policy';
 import { pastedMarkdown } from './pasted-markdown';
 
@@ -111,15 +111,14 @@ export function formattedPaste(
           html && !codeSelection(state, 'paste') ? pastedMarkdown(html) : null;
         const formatted =
           markdown && !conflictsWithSource(state, markdown) ? markdown : null;
-        // Avoid building a CodeMirror document if the incoming text alone
-        // already exceeds the limit. Leave ordinary plain paste to CodeMirror.
+        // A replacement in an oversized buffer may shrink it. In that case
+        // the final transaction decides, including any block separators.
         const incoming =
           formatted?.text ?? event.clipboardData?.getData('text/plain');
         if (
           incoming &&
-          incoming.length * 3 > MAX_SOURCE &&
-          (incoming.length > MAX_SOURCE ||
-            new TextEncoder().encode(incoming).length > MAX_SOURCE)
+          oversized(incoming) &&
+          (state.selection.main.empty || !oversized(editorSource(state)))
         ) {
           offerExport(incoming);
           return true;

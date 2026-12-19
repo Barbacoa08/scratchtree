@@ -17,6 +17,14 @@ export function sizeWarning(source: string) {
       : '';
 }
 
+export function oversized(source: string) {
+  return (
+    source.length > MAX_SOURCE ||
+    (source.length * 3 > MAX_SOURCE &&
+      encoder.encode(source).length > MAX_SOURCE)
+  );
+}
+
 export function exceedsLimit(before: EditorState, after: EditorState) {
   if (after.doc.length * 3 <= MAX_SOURCE) return false;
   const bytes = encoder.encode(editorSource(after)).length;

@@ -649,6 +649,13 @@ test('a multiline IME replacement cannot checkpoint a partial deletion at the by
   await cdp.send('Input.insertText', { text: '漢' });
   await expect.poll(selection).toBe('a\n');
   expect(await prefix()).toBe('a\nb');
+  // The overflow dialog must not commit an unfinished candidate on blur.
+  await start('é');
+  await paste(editor, '', 'x'.repeat(limit + 1));
+  await pasteDialog(page).getByRole('button', { name: 'Cancel' }).click();
+  await expect(editor).toBeFocused();
+  expect(await prefix()).toBe('a\nb');
+  expect(await selection()).toBe('a\n');
   await start('é');
   await cdp.send('Input.insertText', { text: 'é' });
   await expect.poll(prefix).toBe('ébx');
@@ -674,4 +681,24 @@ test('composition ending inside CodeMirror cannot strand later edits', async ({
   await expect.poll(() => source(page)).toBe('new');
   await editor.press('x');
   await expect.poll(() => source(page)).toBe('newx');
+});
+
+test('a paste can shrink an externally supplied oversized buffer', async ({
+  page,
+}) => {
+  const editor = composer(page);
+  await page.evaluate(
+    (n) =>
+      (window as any).__test.controller.editContext('compose', 'a'.repeat(n)),
+    limit + 8,
+  );
+  await expect(page.getByText('1 MiB note limit reached')).toBeVisible();
+  await editor.press('ControlOrMeta+a');
+  await paste(editor, '', 'b'.repeat(limit + 1));
+  await expect(pasteDialog(page)).toHaveCount(0);
+  expect(
+    await page.evaluate(
+      () => (window as any).__test.controller.sourceFor('compose').length,
+    ),
+  ).toBe(limit + 1);
 });
