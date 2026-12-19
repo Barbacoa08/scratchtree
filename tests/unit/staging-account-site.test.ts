@@ -1,5 +1,11 @@
 import { execFileSync } from 'node:child_process';
-import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import {
+  existsSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  rmSync,
+} from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { expect, it } from 'vitest';
@@ -15,7 +21,7 @@ it('packages policy drafts and payment links in the isolated account staging sit
         env: {
           ...process.env,
           CONTEXT: 'production',
-          SCRATCHTREE_LANDING_CRONITOR_CLIENT_KEY: 'ck_staging_test',
+          SCRATCHTREE_LANDING_HEALTH_DSN: 'unusable-on-staging',
         },
       },
     );
@@ -41,11 +47,14 @@ it('packages policy drafts and payment links in the isolated account staging sit
       '_headers',
     ])
       expect(existsSync(join(output, asset))).toBe(true);
+    expect(readdirSync(output).filter((file) => /\.m?js$/.test(file))).toEqual(
+      [],
+    );
     const landing = readFileSync(join(output, 'index.html'), 'utf8');
     expect(landing).toContain('Scratchtree');
     for (const route of ['pricing', 'privacy', 'terms', 'refunds', 'support'])
       expect(landing).toContain(`href="/${route}/"`);
-    expect(landing).not.toContain('analytics.js');
+    expect(landing).not.toMatch(/<script\b|data-analytics-event/i);
   } finally {
     rmSync(root, { recursive: true, force: true });
   }

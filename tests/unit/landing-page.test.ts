@@ -1,5 +1,11 @@
 import { execFileSync } from 'node:child_process';
-import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import {
+  existsSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  rmSync,
+} from 'node:fs';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 
@@ -11,7 +17,7 @@ beforeEach(() => {
 });
 afterEach(() => rmSync(outputRoot, { recursive: true, force: true }));
 
-function build(context?: string, clientKey?: string, policies = false) {
+function build(policies = false, dsn = '', context = 'production') {
   execFileSync(
     process.execPath,
     [
@@ -21,10 +27,11 @@ function build(context?: string, clientKey?: string, policies = false) {
       ...(policies ? ['--include-policy-pages'] : []),
     ],
     {
+      stdio: 'pipe',
       env: {
         ...process.env,
         CONTEXT: context,
-        SCRATCHTREE_LANDING_CRONITOR_CLIENT_KEY: clientKey,
+        SCRATCHTREE_LANDING_HEALTH_DSN: dsn,
       },
     },
   );
@@ -53,37 +60,28 @@ describe('built landing page', () => {
   });
 });
 
-it.each([
-  ['production', 'ck_test_landing', true],
-  ['production', '', false],
-  ['production', 'private-looking-key', false],
-  ['deploy-preview', 'ck_test_landing', false],
-  [undefined, 'ck_test_landing', false],
-])(
-  'only publishes tracking for configured production builds (%s, %s)',
-  (context, clientKey, enabled) => {
-    const html = build(context, clientKey);
-    expect(html.includes('src="/analytics.js"')).toBe(enabled);
-    expect(html.includes('data-client-key="ck_test_landing"')).toBe(enabled);
-    expect(existsSync(join(output, 'analytics.js'))).toBe(enabled);
-    expect(existsSync(join(output, 'cronitor.js'))).toBe(enabled);
-    expect(html).toContain('href="https://app.scratchtree.barbajoe.tech/"');
-    if (enabled) {
-      expect(html).toContain('data-analytics-event="OpenWebApp"');
-      expect(html).toContain('data-analytics-event="DownloadMac"');
-      expect(html).toContain('data-analytics-event="DownloadArch"');
-    }
-  },
-);
+it('keeps unconfigured builds static and limits connections to the health project', () => {
+  const html = build();
+  expect(html).not.toMatch(
+    /<script\b|data-analytics-event|data-client-key|landing-analytics/i,
+  );
+  expect(readdirSync(output).filter((file) => /\.m?js$/.test(file))).toEqual(
+    [],
+  );
+  const config = readFileSync('netlify.toml', 'utf8');
+  expect(config).toContain(
+    'connect-src https://o4512625337434112.ingest.us.sentry.io/api/4512625356111872/envelope/;',
+  );
+});
 
 it('builds signed-out information routes with a complete footer', () => {
-  const landing = build(undefined, undefined, true);
+  const landing = build(true);
   const routes = ['pricing', 'privacy', 'terms', 'refunds', 'support'];
   for (const route of routes) {
     const page = readFileSync(join(output, route, 'index.html'), 'utf8');
     expect(landing).toContain(`href="/${route}/"`);
     expect(page).toContain('<h1>');
-    expect(page).not.toContain('analytics.js');
+    expect(page).not.toContain('<script');
     for (const destination of routes)
       expect(page).toContain(`href="/${destination}/"`);
   }
@@ -100,4 +98,26 @@ it('does not publish draft policy routes or footer links by default', () => {
     expect(landing).not.toContain(`href="/${route}/"`);
   }
   expect(landing).toContain('inspired by Stashpad Lists');
+});
+
+const publicDsn =
+  'https://' +
+  '0'.repeat(32) +
+  '@o4512625337434112.ingest.us.sentry.io/4512625356111872';
+it.each(['deploy-preview', 'branch-deploy', 'dev'])(
+  'does not publish reporting assets in %s',
+  (context) => {
+    expect(build(false, publicDsn, context)).not.toContain('consent.js');
+    expect(existsSync(join(output, 'destination.js'))).toBe(false);
+  },
+);
+it('keeps the production landing choice independent of policy publication', () => {
+  expect(build(true, publicDsn)).toContain('consent.js');
+  const policy = readFileSync(join(output, 'privacy/index.html'), 'utf8');
+  expect(policy).not.toContain('<script');
+});
+it('rejects any other project even on the same ingest host', () => {
+  expect(() =>
+    build(false, publicDsn.replace('4512625356111872', '4512625356177408')),
+  ).toThrow();
 });
