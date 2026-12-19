@@ -41,14 +41,16 @@ test('diagnostics invitation, private history, support, and keyboard dismissal',
   await button('No thanks').click();
   await button('Privacy & diagnostics').click();
   await button('History').click();
-  await button('Start troubleshooting').click();
+  // WebKit does not necessarily focus buttons on a pointer click.
+  await button('Start troubleshooting').focus();
+  await page.keyboard.press('Enter');
   await expect(
     dialog.getByRole('button', { name: 'Stop', exact: true }),
   ).toBeVisible();
   await expect(
     dialog.getByRole('button', { name: 'Stop', exact: true }),
   ).toBeFocused();
-  await dialog.getByRole('button', { name: 'Stop', exact: true }).click();
+  await page.keyboard.press('Space');
   await expect(button('Start troubleshooting')).toBeFocused();
   await button('Clear history').click();
   await expect(dialog.getByRole('button', { name: 'Cancel' })).toBeFocused();
