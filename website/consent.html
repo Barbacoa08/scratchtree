@@ -1,0 +1,105 @@
+<aside hidden aria-labelledby="banner-heading" id="banner" class="privacy">
+  <div>
+    <h2 id="banner-heading">Help improve Scratchtree</h2>
+    <p id="invitation">
+      May we use Sentry to check site performance, count visits and clicks on
+      the app and download links, and estimate your country and state or
+      province?
+    </p>
+    <p id="terms">
+      Optional. Sentry processes data in the US. Change your choices under
+      Website privacy in the footer.
+    </p>
+  </div>
+  <div class="actions">
+    <button id="allow" aria-describedby="invitation terms">Allow all</button>
+    <button id="decline">Decline all</button>
+    <button id="custom" class="plain" aria-haspopup="dialog">Customize</button>
+  </div>
+</aside>
+<dialog
+  class="privacy"
+  id="choices"
+  aria-labelledby="choices-heading"
+  aria-describedby="site-only"
+>
+  <h2 id="choices-heading" tabindex="-1" autofocus>Website privacy</h2>
+  <p id="site-only">
+    These choices apply only to this site. The editor has separate settings. You
+    can use all links without sharing.
+  </p>
+  <form method="dialog">
+    <section>
+      <label
+        >Website performance<input
+          name="performance"
+          type="checkbox"
+          role="switch"
+          aria-describedby="perf"
+      /></label>
+      <p id="perf">
+        Help us find slow pages and errors. Share load times, responsiveness, a
+        generic error signal, and browser and operating system families.
+      </p>
+    </section>
+    <section>
+      <label
+        >Website usage<input
+          name="usage"
+          type="checkbox"
+          role="switch"
+          aria-describedby="usage"
+      /></label>
+      <p id="usage">
+        Count page views and clicks on Open web app and the Mac and Arch
+        download links.
+      </p>
+    </section>
+    <section>
+      <label
+        >Share approximate location<input
+          name="location"
+          type="checkbox"
+          role="switch"
+          aria-describedby="geo"
+      /></label>
+      <p id="geo">
+        Help us decide where to focus improvements. Sentry uses your IP address
+        to estimate your country and state or province when available. Stored
+        samples omit your city and IP address. This browser sends a separate
+        sample at most once every 30 days for this site address.
+      </p>
+    </section>
+    <details>
+      <summary>How sharing works</summary>
+      <p>
+        Joe at Barbajoe.tech uses Sentry with your consent. Your connection
+        reveals your IP address. We disable IP storage and keep location
+        separate. We don’t record screens, keystrokes, notes, or visitor IDs.
+      </p>
+      <p>
+        Sentry processes reports in the US under its
+        <a href="https://sentry.io/legal/dpa/"
+          >data processing agreement and transfer safeguards</a
+        >. Timing, usage, and location records last 30 days. Errors last 30
+        days, or up to 90 days if received during our trial through January 1,
+        2027. Backups may last longer.
+      </p>
+      <p>
+        This browser applies your choices for 180 days and remembers the last
+        location attempt to avoid repeat samples. Each site address has its own
+        settings. Clearing site data resets both. Stop sharing in Website
+        privacy at any time. This won’t recall reports already sent. For access,
+        correction, deletion, or other privacy requests, contact
+        <a href="mailto:support@barbajoe.tech">support@barbajoe.tech</a>. You
+        may also contact your local data protection authority.
+      </p>
+    </details>
+    <p id="preference-warning" role="status"></p>
+    <div class="actions">
+      <button type="button" id="stop">Stop sharing</button
+      ><button type="button" id="cancel">Cancel</button
+      ><button class="save" type="submit">Save choices</button>
+    </div>
+  </form>
+</dialog>

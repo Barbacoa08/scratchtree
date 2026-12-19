@@ -1,0 +1,201 @@
+.privacy {
+  box-sizing: border-box;
+  color: var(--barba-color-text);
+  background: var(--barba-color-surface);
+  border: 1px solid var(--barba-color-border);
+  border-radius: 1rem;
+  padding: 1.35rem;
+  box-shadow: 0 0.75rem 3rem #10182924;
+  line-height: 1.48;
+  font-size: 1rem;
+}
+.privacy h2 {
+  margin: 0;
+  line-height: 1.25;
+  font-size: 1.18rem;
+  letter-spacing: -0.02em;
+}
+.privacy p {
+  margin: 0.4rem 0 0;
+  color: var(--barba-color-text-muted);
+  font-size: 0.95rem;
+}
+.privacy .actions {
+  display: flex;
+  gap: 0.6rem;
+  align-items: center;
+  flex-wrap: wrap;
+}
+.privacy button,
+#revisit {
+  font: inherit;
+  cursor: pointer;
+  border-radius: 0.5rem;
+  background: transparent;
+  color: var(--barba-color-link);
+  min-height: 2.75rem;
+  padding: 0.55rem 0.9rem;
+  font-weight: 600;
+  border: 1px solid currentColor;
+}
+.privacy button:hover,
+#revisit:hover {
+  background: color-mix(in srgb, var(--barba-color-link) 8%, transparent);
+}
+#revisit,
+.privacy .plain {
+  border: 0;
+  text-decoration: underline;
+  text-underline-offset: 0.2em;
+}
+#banner:not([hidden]) {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 1rem;
+  margin: 1rem auto 0;
+  width: min(69rem, 100% - 2rem);
+}
+#banner .actions {
+  flex: none;
+}
+#choices {
+  width: min(34rem, 100% - 1.5rem);
+  max-height: 92dvh;
+  overflow: auto;
+  padding: clamp(1rem, 4vw, 1.75rem);
+  margin: auto;
+}
+#choices::backdrop {
+  background: #0c142c6b;
+}
+#choices h2 {
+  font-size: 1.55rem;
+}
+#choices section {
+  margin-block: 0.95rem 0;
+  padding-top: 1rem;
+  border-top: 1px solid var(--barba-color-border);
+}
+#choices label {
+  display: flex;
+  justify-content: space-between;
+  gap: 0.5rem;
+  align-items: center;
+  font-weight: 650;
+  cursor: pointer;
+}
+#choices input {
+  margin: 0;
+  appearance: none;
+  flex: none;
+  width: 2.75rem;
+  height: 1.55rem;
+  border-radius: 2rem;
+  padding: 0.18rem;
+  box-sizing: border-box;
+  cursor: pointer;
+  background: var(--barba-color-text-muted);
+  border: 1px solid transparent;
+}
+#choices input::before {
+  content: '';
+  display: block;
+  aspect-ratio: 1;
+  height: 100%;
+  background: var(--barba-color-surface);
+  border-radius: 50%;
+}
+#choices input:checked {
+  background: var(--barba-color-link);
+}
+#choices input:checked::before {
+  margin-left: auto;
+}
+#choices details {
+  margin-top: 1rem;
+  font-size: 0.92rem;
+}
+#choices summary {
+  cursor: pointer;
+  color: var(--barba-color-link);
+}
+#choices .actions {
+  margin-top: 1.3rem;
+  justify-content: flex-end;
+}
+#choices .save {
+  background: var(--barba-color-link);
+  color: var(--barba-color-surface);
+}
+.privacy :focus-visible {
+  outline: 3px solid var(--barba-color-link);
+  outline-offset: 3px;
+}
+@media (max-width: 58rem) {
+  #banner:not([hidden]) {
+    align-items: start;
+    flex-direction: column;
+    gap: 0.6rem;
+    padding: 1rem;
+  }
+  #banner button {
+    font-size: 0.9rem;
+    padding: 0.45rem 0.4rem;
+  }
+  #banner .actions {
+    gap: 0.35rem;
+  }
+}
+@media (forced-colors: active) {
+  #choices input {
+    appearance: auto;
+  }
+}
+
+.privacy h2 {
+  border: 0;
+  padding: 0;
+}
+.privacy section {
+  margin-bottom: 0;
+}
+.privacy label {
+  font-size: 1rem;
+}
+
+body.app-shell {
+  grid-template: 'header' 'privacy' 'main' minmax(0, 1fr) 'footer' / minmax(
+      0,
+      1fr
+    );
+}
+#banner {
+  grid-area: privacy;
+}
+
+#choices #stop {
+  margin-inline-end: auto;
+}
+.privacy [hidden],
+.privacy[hidden],
+#revisit[hidden] {
+  display: none;
+}
+#choices #preference-warning:empty {
+  display: none;
+}
+#choices input:disabled {
+  opacity: 0.65;
+  cursor: default;
+}
+#choices-heading:focus {
+  outline: none;
+}
+#choices button:disabled {
+  opacity: 0.65;
+  cursor: default;
+}
+#banner #terms {
+  font-size: 0.875rem;
+}

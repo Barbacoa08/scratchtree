@@ -13,12 +13,8 @@ try {
     process.execPath,
     ['website/build.mjs', '--output', site, '--include-policy-pages'],
     {
-      stdio: 'pipe',
-      env: {
-        ...process.env,
-        CONTEXT: 'deploy-preview',
-        SCRATCHTREE_LANDING_CRONITOR_CLIENT_KEY: '',
-      },
+      // Netlify calls the staging site's default deployment production, too.
+      env: { ...process.env, SCRATCHTREE_LANDING_HEALTH_DSN: '' },
     },
   );
   if (values.output === undefined)

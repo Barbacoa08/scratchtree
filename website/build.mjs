@@ -2,7 +2,7 @@ import { cp, mkdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { resolve, sep } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { parseArgs } from 'node:util';
-import { cronitorClientKey } from './cronitor.js';
+import { endpoint } from '../scripts/diagnostics.mjs';
 
 const here = new URL('./', import.meta.url);
 const { values } = parseArgs({
@@ -66,6 +66,15 @@ if (
   throw new Error(
     'Review the macOS update manifest before publishing the site.',
   );
+// The dedicated account builder clears this setting even in production context.
+const dsn = process.env.SCRATCHTREE_LANDING_HEALTH_DSN;
+const destination =
+  process.env.CONTEXT === 'production' && dsn ? endpoint(dsn) : null;
+if (destination) {
+  const policy = await readFile(new URL('../netlify.toml', here), 'utf8');
+  if (!policy.includes('connect-src ' + destination.split('?')[0] + ';'))
+    throw Error('Expected the approved landing health destination.');
+}
 let html = await readFile(new URL('index.html', here), 'utf8');
 html = html.replace(
   '{{policyLinks}}',
@@ -73,18 +82,25 @@ html = html.replace(
     ? await readFile(new URL('footer-links.html', here), 'utf8')
     : '',
 );
+html = html
+  .replace(
+    '{{consentAssets}}',
+    destination
+      ? '<link rel="stylesheet" href="/consent.css" /><script type="module" src="/consent.js"></script>'
+      : '',
+  )
+  .replace(
+    '{{websiteConsent}}',
+    destination ? await readFile(new URL('consent.html', here), 'utf8') : '',
+  )
+  .replace(
+    '{{privacyButton}}',
+    destination
+      ? '<button hidden id="revisit" aria-haspopup="dialog">Website privacy</button>'
+      : '',
+  );
 for (const [key, value] of Object.entries(release))
   html = html.replaceAll(`{{${key}}}`, String(value));
-const analyticsKey =
-  process.env.CONTEXT === 'production'
-    ? cronitorClientKey(process.env.SCRATCHTREE_LANDING_CRONITOR_CLIENT_KEY)
-    : undefined;
-html = html.replace(
-  '{{analyticsScript}}',
-  analyticsKey
-    ? `<script id="landing-analytics" type="module" src="/analytics.js" data-client-key="${analyticsKey}"></script>`
-    : '',
-);
 if (html.includes('{{')) throw new Error('Unresolved landing-page content.');
 // Only the normal publish directory is replaceable. Alternate builds use a fresh path.
 if (values.output === undefined)
@@ -102,9 +118,13 @@ if (values['include-policy-pages'])
       new URL(`${page}/index.html`, output),
     );
   }
-if (analyticsKey) {
-  await cp(new URL('analytics.js', here), new URL('analytics.js', output));
-  await cp(new URL('cronitor.js', here), new URL('cronitor.js', output));
+if (destination) {
+  for (const file of ['consent.css', 'consent.js', 'reports.js'])
+    await cp(new URL(file, here), new URL(file, output));
+  await writeFile(
+    new URL('destination.js', output),
+    'export default ' + JSON.stringify(destination) + ';\n',
+  );
 }
 await cp(new URL('site.css', here), new URL('site.css', output));
 await cp(
