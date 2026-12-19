@@ -237,7 +237,7 @@ class Desktop:
         # WebKitGTK can expose a modal's contents without a named dialog node.
         # Both controls are unique within this installed application's window.
         wait_for(lambda: self.control("Close", button=True))
-        wait_for(lambda: self.text(f"{account} · Subscription active"), 90)
+        wait_for(lambda: self.text(account) and self.text("Subscription active"), 90)
         self.press("Close")
         wait_for(lambda: not self.control("Close", button=True))
 
@@ -322,11 +322,11 @@ def run():
                 ui.press("Sign in / sign up")
                 phase = "app-code-request"
                 report(phase)
-                dialog = wait_for(lambda: ui.dialog("Sign in / sign up"))
-                ui.fill("Email", account, dialog)
+                dialog = wait_for(lambda: ui.dialog("Sign in to sync"))
+                ui.fill("Email address", account, dialog)
                 ui.press("Send code", dialog)
                 wait_for(
-                    lambda: ui.control("Code", editable=True, showing=True, root=dialog),
+                    lambda: ui.control("Email code", editable=True, showing=True, root=dialog),
                     90,
                 )
                 mark("need-code")
@@ -337,10 +337,10 @@ def run():
                 (PROBE / "code").unlink()
                 phase = "sign-in"
                 report(phase)
-                ui.fill("Code", code, dialog)
+                ui.fill("Email code", code, dialog)
                 del code
-                ui.press("Sign in", dialog)
-                wait_for(lambda: not ui.dialog("Sign in / sign up"), 120)
+                ui.press("Verify code", dialog)
+                wait_for(lambda: not ui.dialog("Sign in to sync"), 120)
                 wait_for(lambda: ui.control("Sign out", button=True), 90)
                 report("signed-in")
 
@@ -379,7 +379,7 @@ def run():
                 close(ui.pid)
                 ui.pid = launch(previous_pid=ui.pid)
                 wait_for(lambda: ui.control("Sign out", button=True), 90)
-                if ui.dialog("Sign in / sign up"):
+                if ui.dialog("Sign in to sync"):
                     raise RuntimeError
                 phase = "persisted-paid-session-and-notes"
                 report(phase)

@@ -13,35 +13,54 @@ export const stagingOffers = [
     id: 'standard-monthly',
     name: 'Standard',
     price: 'US$2',
+    cents: 200,
     cadence: 'monthly',
   },
   {
     id: 'standard-annual',
     name: 'Standard',
     price: 'US$18',
+    cents: 1800,
     cadence: 'annually',
   },
   {
     id: 'generous-monthly',
     name: 'Generous',
     price: 'US$3',
+    cents: 300,
     cadence: 'monthly',
   },
   {
     id: 'generous-annual',
     name: 'Generous',
     price: 'US$20',
+    cents: 2000,
     cadence: 'annually',
   },
 ] as const;
 
 export type StagingOffer = (typeof stagingOffers)[number]['id'];
 
+export type CheckoutQuote = { offer: StagingOffer } & (
+  | {
+      mode: 'deferred';
+      dueTodayCents: 0;
+      firstChargeAt: string;
+      cancelBefore: string;
+    }
+  | { mode: 'immediate'; dueTodayCents: number; firstChargeAt: null }
+);
 export interface StagingBillingPort {
-  subscribe(listener: (grant: StagingGrant | undefined) => void): () => void;
+  subscribe(
+    listener: (
+      grant: StagingGrant | undefined,
+      requestedAtMonotonic?: number,
+    ) => void,
+  ): () => void;
   refresh(): Promise<void>;
   resumeSetup(): Promise<void>;
-  checkout(offer: StagingOffer): Promise<string>;
+  cancelEarly(id: string): Promise<void>;
+  checkout(quote: CheckoutQuote): Promise<string>;
   manage(): Promise<string>;
 }
 
@@ -56,11 +75,19 @@ export interface StagingGrant {
   version: number;
   serverTime: string;
   trialEndsAt?: string | null;
+  firstChargeAt?: string | null;
+  renewalStatus?: 'renewing' | 'ending' | 'unknown';
+  cloudCopy?: 'unavailable' | 'unknown';
+  trialTerm?: 'month' | '30-days';
   renewsAt?: string | null;
   paymentFailedAt?: string | null;
   offer?: StagingOffer | null;
   canManage?: boolean;
   canCheckout?: boolean;
+  canSubscribeEarly?: boolean;
+  earlyId?: string;
+  earlyStatus?:
+    'pending' | 'scheduled' | 'collecting' | 'failed' | 'unknown' | 'canceling';
   canResumeSetup?: boolean;
   setupEndsAt?: string | null;
 }
@@ -95,15 +122,37 @@ function validGrant(value: unknown, subject: string): value is StagingGrant {
     instant(grant.serverTime) &&
     [
       grant.trialEndsAt,
+      grant.firstChargeAt,
       grant.renewsAt,
       grant.paymentFailedAt,
       grant.setupEndsAt,
     ].every((date) => date === undefined || date === null || instant(date)) &&
+    (grant.renewalStatus === undefined ||
+      ['renewing', 'ending', 'unknown'].includes(grant.renewalStatus)) &&
+    (grant.cloudCopy === undefined ||
+      ['unavailable', 'unknown'].includes(grant.cloudCopy)) &&
+    (grant.trialTerm === undefined ||
+      ['month', '30-days'].includes(grant.trialTerm)) &&
     (grant.offer == null ||
       stagingOffers.some(({ id }) => id === grant.offer)) &&
-    [grant.canManage, grant.canCheckout, grant.canResumeSetup].every(
-      (value) => value === undefined || typeof value === 'boolean',
-    ) &&
+    (grant.earlyId === undefined ||
+      (typeof grant.earlyId === 'string' &&
+        /^[a-f0-9-]{36}$/.test(grant.earlyId))) &&
+    (grant.earlyStatus === undefined ||
+      [
+        'pending',
+        'scheduled',
+        'collecting',
+        'failed',
+        'unknown',
+        'canceling',
+      ].includes(grant.earlyStatus)) &&
+    [
+      grant.canSubscribeEarly,
+      grant.canManage,
+      grant.canCheckout,
+      grant.canResumeSetup,
+    ].every((value) => value === undefined || typeof value === 'boolean') &&
     (grant.accessUntil === null || instant(grant.accessUntil)) &&
     (grant.retainUntil === null || instant(grant.retainUntil)) &&
     (!grant.canSync ||
@@ -115,12 +164,13 @@ function validGrant(value: unknown, subject: string): value is StagingGrant {
 
 export function createStagingAccount(endpoint: string, request = fetch) {
   async function post(
-    action: 'status' | 'ready' | 'setup' | 'checkout' | 'manage',
+    action:
+      'status' | 'ready' | 'setup' | 'checkout' | 'manage' | 'cancel-early',
     identity: Identity,
     body: object,
     pending?: AbortSignal,
   ): Promise<unknown> {
-    const budget = AbortSignal.timeout(8000);
+    const budget = AbortSignal.timeout(action === 'checkout' ? 20000 : 8000);
     const signal = pending ? AbortSignal.any([pending, budget]) : budget;
     const send = (token: string) => {
       signal.throwIfAborted();
@@ -153,23 +203,25 @@ export function createStagingAccount(endpoint: string, request = fetch) {
       throw new Error(
         response.status === 401
           ? 'Your sign-in expired. Sign out and sign in again.'
-          : action === 'checkout' && response.status === 409
-            ? 'Checkout is unavailable for this account right now. Refresh your account status.'
-            : action === 'status' || action === 'ready'
-              ? 'Could not check sync access. Try again when connected.'
-              : action === 'setup'
-                ? 'Could not restart sync setup. Refresh your account status.'
-                : 'Could not open payments. Try again when connected.',
+          : action === 'cancel-early'
+            ? 'Cancellation is unconfirmed. Refresh your account before trying again.'
+            : action === 'checkout' && response.status === 409
+              ? 'Checkout is unavailable for this account right now. Refresh your account status.'
+              : action === 'status' || action === 'ready'
+                ? 'Could not check sync access. Try again when connected.'
+                : action === 'setup'
+                  ? 'Could not restart sync setup. Refresh your account status.'
+                  : 'Could not open payments. Try again when connected.',
       );
     return response.json();
   }
   async function grant(
     action: 'status' | 'ready' | 'setup',
     identity: Identity,
-    library?: Library,
+    body?: Library | { refreshSubscription: true },
     signal?: AbortSignal,
   ) {
-    const value = await post(action, identity, library ?? {}, signal);
+    const value = await post(action, identity, body ?? {}, signal);
     if (!validGrant(value, identity.subject))
       throw new Error('Account status could not be verified.');
     return value;
@@ -202,12 +254,26 @@ export function createStagingAccount(endpoint: string, request = fetch) {
     return target.href;
   }
   return {
-    status: (identity: Identity) => grant('status', identity),
+    status: (identity: Identity, refreshSubscription = false) =>
+      grant(
+        'status',
+        identity,
+        refreshSubscription ? { refreshSubscription: true } : undefined,
+      ),
     resumeSetup: (identity: Identity) => grant('setup', identity),
     ready: (identity: Identity, library: Library, signal?: AbortSignal) =>
       grant('ready', identity, library, signal),
-    checkout: (identity: Identity, offer: StagingOffer) =>
-      payment('checkout', identity, { offer }),
+    cancelEarly: async (identity: Identity, id: string) => {
+      const value = await post('cancel-early', identity, { id });
+      if (!validGrant(value, identity.subject) || value.earlyId === id)
+        throw Error('Cancellation is unconfirmed. Refresh your account.');
+    },
+    checkout: (identity: Identity, quote: CheckoutQuote | StagingOffer) =>
+      payment(
+        'checkout',
+        identity,
+        typeof quote === 'string' ? { offer: quote } : quote,
+      ),
     manage: (identity: Identity) => payment('manage', identity, {}),
   };
 }

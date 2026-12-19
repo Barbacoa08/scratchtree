@@ -1,3 +1,4 @@
+import { cancelBefore } from '../../src/lib/sync/checkout-policy';
 import { createHash, randomBytes, timingSafeEqual } from 'node:crypto';
 import {
   isAccountKey,
@@ -5,6 +6,8 @@ import {
   readText,
   record,
   type Offer,
+  type EarlyIntent,
+  type EarlyPreparation,
   type StrongStore,
 } from './service';
 
@@ -19,9 +22,11 @@ const credential = /^([A-Za-z0-9_-]{43})\.([A-Za-z0-9_-]{43})$/;
 interface PaymentRecord {
   accountKey: string;
   email: string;
-  transactionId: string;
-  amount: number;
-  interval: 'month' | 'year';
+  transactionId?: string;
+  version?: number;
+  preparing?: boolean;
+  offer: Offer;
+  firstChargeAt?: number;
   claimHash: string;
   expiresAt: number;
   session?: { hash: string; expiresAt: number };
@@ -31,6 +36,20 @@ export function createPaymentHandoff(options: {
   store: StrongStore;
   checkoutUrl: string;
   clientToken: string;
+  current: (
+    accountKey: string,
+    transactionId: string,
+    offer: Offer,
+    firstChargeAt?: number,
+  ) => Promise<number | false>;
+  early?: {
+    pendingDeadline(intent: EarlyIntent): Promise<number | false>;
+    prepareEarly(
+      intent: EarlyIntent,
+      country: string,
+      postal: string,
+    ): Promise<EarlyPreparation>;
+  };
   now?: () => number;
 }) {
   const paymentUrl = new URL(options.checkoutUrl);
@@ -53,44 +72,107 @@ export function createPaymentHandoff(options: {
     );
   const cookie = (value: string, seconds: number) =>
     `${cookieName}=${value}; Path=/; Max-Age=${seconds}; Secure; HttpOnly; SameSite=Strict`;
-  const visible = ({
+  function pending(row: PaymentRecord): EarlyIntent | undefined {
+    const { accountKey, email, offer, version, firstChargeAt } = row;
+    if (
+      row.transactionId ||
+      row.preparing ||
+      !offer?.cardless ||
+      version === undefined ||
+      firstChargeAt === undefined
+    )
+      return;
+    return { accountKey, email, offer, version, firstChargeAt };
+  }
+  function current(row: PaymentRecord) {
+    const intent = pending(row);
+    if (intent) return options.early?.pendingDeadline(intent);
+    return (
+      row.offer &&
+      row.transactionId &&
+      options.current(
+        row.accountKey,
+        row.transactionId,
+        row.offer,
+        ...(row.firstChargeAt !== undefined ? [row.firstChargeAt] : []),
+      )
+    );
+  }
+  const visible = (
+    {
+      email,
+      transactionId,
+      offer: { amount, interval },
+      firstChargeAt,
+    }: PaymentRecord,
+    checkoutId: string,
+  ) => ({
+    checkoutId,
     email,
     transactionId,
     amount,
     interval,
-  }: PaymentRecord) => ({
-    email,
-    transactionId,
-    amount,
-    interval,
+    ...(firstChargeAt !== undefined && {
+      firstChargeAt: new Date(firstChargeAt).toISOString(),
+      cancelBefore: cancelBefore(firstChargeAt),
+      dueTodayCents: 0,
+      mode: 'deferred',
+    }),
     clientToken: options.clientToken,
   });
 
+  async function issueLink(
+    terms:
+      | EarlyIntent
+      | {
+          accountKey: string;
+          email: string;
+          transactionId: string;
+          offer: Offer;
+          firstChargeAt?: number;
+        },
+  ) {
+    if (!!terms.offer.cardless !== (terms.firstChargeAt !== undefined))
+      throw Error('Invalid payment terms.');
+    if (
+      !isAccountKey(terms.accountKey) ||
+      ('transactionId' in terms
+        ? !providerId(terms.transactionId, 'txn')
+        : !options.early)
+    )
+      throw Error('Invalid purchase handoff.');
+    const id = secret();
+    const claim = secret();
+    const data: PaymentRecord = {
+      ...terms,
+      claimHash: digest(claim),
+      expiresAt: now() + handoffDuration,
+    };
+    if (!(await options.store.write(storageKey(id), data, null)))
+      throw Error('Could not reserve purchase handoff.');
+    const url = new URL(paymentUrl);
+    url.hash = `${id}.${claim}`;
+    return url.href;
+  }
+
   return {
-    async issue(
+    issue(
       accountKey: string,
       email: string,
       transactionId: string,
       offer: Offer,
+      firstChargeAt?: number,
     ) {
-      if (!isAccountKey(accountKey) || !providerId(transactionId, 'txn'))
-        throw Error('Invalid purchase handoff.');
-      const id = secret();
-      const claim = secret();
-      const data: PaymentRecord = {
+      return issueLink({
         accountKey,
         email,
         transactionId,
-        amount: offer.amount,
-        interval: offer.interval,
-        claimHash: digest(claim),
-        expiresAt: now() + handoffDuration,
-      };
-      if (!(await options.store.write(storageKey(id), data, null)))
-        throw Error('Could not reserve purchase handoff.');
-      const url = new URL(paymentUrl);
-      url.hash = `${id}.${claim}`;
-      return url.href;
+        offer,
+        firstChargeAt,
+      });
+    },
+    issueEarly(intent: EarlyIntent) {
+      return issueLink(intent);
     },
     async handle(request: Request) {
       const headers = new Headers({
@@ -126,16 +208,33 @@ export function createPaymentHandoff(options: {
           valid(proof[2], previousSession.hash)
             ? previous?.value
             : undefined;
-        if (request.method === 'GET')
-          return active
-            ? json(visible(active))
+        if (request.method === 'GET') {
+          const deadline = active && (await current(active));
+          const remainingMs =
+            deadline && previousSession
+              ? Math.min(deadline, previousSession.expiresAt) - now()
+              : 0;
+          return active && remainingMs > 0
+            ? json({ ...visible(active, proof![1]), remainingMs })
             : json({ error: 'Open a fresh checkout from Scratchtree.' }, 401);
+        }
         if (request.method === 'DELETE') {
-          if (active && proof && previous)
-            await options.store.write(
+          const expected = request.headers.get('X-Checkout-Id');
+          if (!expected || expected !== proof?.[1])
+            return json({ error: 'This checkout has changed.' }, 409);
+          if (
+            active &&
+            proof &&
+            previous &&
+            !(await options.store.write(
               storageKey(proof[1]),
               { ...active, session: undefined, expiresAt: 0 },
               previous.etag,
+            ))
+          )
+            return json(
+              { error: 'Checkout changed. Try clearing it again.' },
+              409,
             );
           headers.set('Set-Cookie', cookie('', 0));
           return json({ cleared: true });
@@ -149,7 +248,89 @@ export function createPaymentHandoff(options: {
           .toLowerCase();
         if (mediaType !== 'application/json')
           return json({ error: 'Use application/json.' }, 415);
-        const input = record(JSON.parse(await readText(request, 256)))?.handoff;
+        const body = record(JSON.parse(await readText(request, 256)));
+        if (body?.action === 'prepare') {
+          const stale = () =>
+            json(
+              {
+                error:
+                  'Checkout changed or expired. Refresh your account in Scratchtree.',
+              },
+              409,
+            );
+          if (
+            !active ||
+            !previous ||
+            !proof ||
+            proof[1] !== body.checkoutId ||
+            !options.early
+          )
+            return stale();
+          const intent = pending(active);
+          if (!intent) return stale();
+          const { country, postalCode } = body;
+          if (
+            typeof country !== 'string' ||
+            !/^[A-Z]{2}$/.test(country) ||
+            typeof postalCode !== 'string' ||
+            !/^[a-zA-Z0-9 -]{0,16}$/.test(postalCode) ||
+            (country === 'US' && !/^\d{5}(-\d{4})?$/.test(postalCode))
+          )
+            return json(
+              { error: 'Check your billing country and postal code.' },
+              400,
+            );
+          const path = storageKey(proof[1]);
+          // Claim once before any provider writes. Never persist the location.
+          if (
+            !(await options.early.pendingDeadline(intent)) ||
+            previousSession!.expiresAt <= now() ||
+            !(await options.store.write(
+              path,
+              { ...active, preparing: true },
+              previous.etag,
+            ))
+          )
+            return stale();
+          const claimed = await load(proof[1]);
+          if (
+            !claimed?.value.preparing ||
+            claimed.value.session?.hash !== previousSession!.hash
+          )
+            return stale();
+          const result = await options.early.prepareEarly(
+            intent,
+            country,
+            postalCode,
+          );
+          if (typeof result !== 'string') {
+            if (
+              !(await options.store.write(
+                path,
+                { ...active, version: result.retryVersion },
+                claimed.etag,
+              ))
+            )
+              return stale();
+            return json(
+              {
+                error:
+                  'Paddle could not verify that billing country and postal code. Check both and try again.',
+              },
+              400,
+            );
+          }
+          const transactionId = result;
+          const bound = { ...active, transactionId, version: undefined };
+          if (
+            !providerId(transactionId, 'txn') ||
+            previousSession!.expiresAt <= now() ||
+            !(await options.store.write(path, bound, claimed.etag))
+          )
+            return stale();
+          return json(visible(bound, proof[1]));
+        }
+        const input = body?.handoff;
         const matched =
           typeof input === 'string' ? credential.exec(input) : null;
         if (!matched)
@@ -158,12 +339,13 @@ export function createPaymentHandoff(options: {
             400,
           );
         const [, id, claim] = matched;
-        const pending = await load(id);
+        const link = await load(id);
         if (
-          !pending ||
-          pending.value.session ||
-          pending.value.expiresAt <= now() ||
-          !valid(claim, pending.value.claimHash)
+          !link ||
+          link.value.session ||
+          link.value.expiresAt <= now() ||
+          !valid(claim, link.value.claimHash) ||
+          !(await current(link.value))
         )
           return json(
             {
@@ -172,11 +354,12 @@ export function createPaymentHandoff(options: {
             },
             409,
           );
-        if (active && active.accountKey !== pending.value.accountKey)
+        if (active && active.accountKey !== link.value.accountKey)
           return json(
             {
               error:
                 'An active checkout belongs to a different account. Clear that checkout and return to Scratchtree.',
+              checkoutId: proof![1],
             },
             409,
           );
@@ -185,13 +368,13 @@ export function createPaymentHandoff(options: {
           !(await options.store.write(
             storageKey(id),
             {
-              ...pending.value,
+              ...link.value,
               session: {
                 hash: digest(session),
                 expiresAt: now() + sessionDuration,
               },
             },
-            pending.etag,
+            link.etag,
           ))
         )
           return json(
@@ -205,7 +388,7 @@ export function createPaymentHandoff(options: {
           'Set-Cookie',
           cookie(`${id}.${session}`, sessionDuration / 1000),
         );
-        return json(visible(pending.value));
+        return json(visible(link.value, id));
       } catch {
         return json(
           {

@@ -1,0 +1,212 @@
+import { expect, test } from '@playwright/test';
+import { readFileSync } from 'node:fs';
+const payment = 'https://payment.example.invalid/payments/';
+const session = {
+  email: 'writer@example.invalid',
+  checkoutId: 'first-tab',
+  amount: 200,
+  interval: 'month',
+  transactionId: 'synthetic',
+  clientToken: 'test_fixture',
+  remainingMs: 60000,
+};
+for (const scenario of [
+  'clear',
+  'retry',
+  'changed',
+  'deadline',
+  'clear-open',
+  'deferred',
+  'date-changed',
+  'cutoff-changed',
+  'billing location',
+  'other tab',
+  'prepare failed',
+] as const)
+  test('Paddle rechecks before launch — ' + scenario, async ({ page }) => {
+    if (scenario === 'deadline') await page.clock.install();
+    const started = Promise.withResolvers<void>();
+    const release = Promise.withResolvers<void>();
+    const deleted = Promise.withResolvers<void>();
+    const pending = [
+      'billing location',
+      'other tab',
+      'prepare failed',
+    ].includes(scenario);
+    const early =
+      pending ||
+      ['deferred', 'date-changed', 'cutoff-changed'].includes(scenario);
+    const terms = early
+      ? {
+          ...session,
+          mode: 'deferred',
+          checkoutId: 'first-tab',
+          firstChargeAt: '2027-02-01T16:00:00Z',
+          cancelBefore: '2027-02-01T15:30:00Z',
+          dueTodayCents: 0,
+        }
+      : session;
+    let gets = 0,
+      submissions = 0,
+      loads = 0;
+    await page.route('**/*', async (r) => {
+      const request = r.request();
+      const url = request.url();
+      if (url === payment || url === payment + 'payment.js')
+        return r.fulfill({
+          body: readFileSync(
+            'deploy/account/public/payments/' +
+              (url === payment ? 'index.html' : 'payment.js'),
+          ),
+          contentType: url === payment ? 'text/html' : 'application/javascript',
+        });
+      if (url === 'https://cdn.paddle.com/paddle/v2/paddle.js') {
+        loads++;
+        return r.fulfill({
+          contentType: 'application/javascript',
+          body: 'window.Paddle={Environment:{set(){}},Initialize(o){window.submitted=o.eventCallback},Checkout:{open(p){document.title=p.settings.variant||"opened"},close(){document.title="closed"}}}',
+        });
+      }
+      if (url !== payment + 'session') return r.abort();
+      if (request.method() === 'DELETE') {
+        expect(request.headers()['x-checkout-id']).toBe('first-tab');
+        await deleted.promise;
+        return r.fulfill({ json: { cleared: true } });
+      }
+      if (request.method() === 'POST') {
+        if (scenario === 'clear') {
+          expect(request.postDataJSON()).toMatchObject({
+            handoff: expect.any(String),
+          });
+          return r.fulfill({
+            status: 409,
+            json: { error: 'Link already used.' },
+          });
+        }
+        submissions++;
+        expect(request.postDataJSON()).toEqual({
+          action: 'prepare',
+          checkoutId: 'first-tab',
+          country: 'US',
+          postalCode: submissions === 2 ? '01001' : '60601',
+        });
+        if (scenario === 'billing location' && submissions === 1)
+          return r.fulfill({
+            status: 400,
+            json: { error: 'Check both fields and try again.' },
+          });
+        if (scenario === 'other tab')
+          return r.fulfill({ json: { ...terms, checkoutId: 'second-tab' } });
+        if (scenario === 'prepare failed')
+          return r.fulfill({ status: 503, json: { error: 'Unavailable' } });
+        return r.fulfill({ json: terms });
+      }
+      if (pending && !gets) {
+        gets++;
+        return r.fulfill({ json: { ...terms, transactionId: undefined } });
+      }
+      if (++gets === 2) {
+        started.resolve();
+        await release.promise;
+        if (scenario === 'retry')
+          return r.fulfill({ status: 503, json: { error: 'Retry' } });
+        if (scenario === 'date-changed')
+          return r.fulfill({
+            json: { ...terms, firstChargeAt: '2027-02-02T16:00:00Z' },
+          });
+        if (scenario === 'cutoff-changed')
+          return r.fulfill({
+            json: { ...terms, cancelBefore: '2027-02-01T14:30:00Z' },
+          });
+        if (scenario === 'changed')
+          return r.fulfill({ json: { ...session, transactionId: 'other' } });
+      }
+      return r.fulfill({ json: terms });
+    });
+    await page.goto(payment);
+    const checkout = page.getByRole('button', {
+      name: early ? 'Add payment method in Paddle' : 'Continue to Paddle',
+    });
+    if (early) {
+      await expect(page.getByText(/\$0.00 USD today/)).toBeVisible();
+      await expect(page.getByText(/To avoid your first payment/)).toContainText(
+        'Paddle locks changes 30 minutes before billing',
+      );
+    }
+    const country = page.getByLabel(/Billing country/);
+    if (pending) {
+      await country.fill('us');
+      await checkout.click();
+      await expect(page.getByLabel(/Postal code/)).toBeFocused();
+      expect(submissions).toBe(0);
+      expect(loads).toBe(0);
+      await page.getByLabel(/Postal code/).fill('60601');
+      await page.keyboard.press('Enter');
+      if (scenario === 'billing location') {
+        await expect(country).toBeFocused();
+        await expect(page.getByRole('status')).toContainText(
+          'Check both fields',
+        );
+        expect(loads).toBe(0);
+        await page.getByLabel(/Postal code/).fill('01001');
+        await checkout.click();
+      }
+      await expect(country).toHaveCount(0);
+      expect(submissions).toBe(scenario === 'billing location' ? 2 : 1);
+      if (scenario !== 'billing location') {
+        await expect(page.getByRole('status')).toContainText(
+          'refresh your account',
+        );
+        expect(loads).toBe(0);
+        await expect(checkout).toBeHidden();
+        return;
+      }
+    } else {
+      await expect(country).toBeHidden();
+      await checkout.click();
+    }
+    await started.promise;
+    if (scenario === 'clear')
+      await page.getByRole('button', { name: 'Clear this checkout' }).click();
+    release.resolve();
+    if (scenario === 'deferred' || scenario === 'billing location') {
+      await expect(page).toHaveTitle('one-page');
+      await page.evaluate(() =>
+        (window as any).submitted({ name: 'checkout.completed' }),
+      );
+      await expect(page.getByRole('status')).toContainText(
+        'Payment method submitted',
+      );
+      await expect(checkout).toBeHidden();
+    } else if (scenario === 'deadline') {
+      await expect(page).toHaveTitle('opened');
+      await page.clock.fastForward(61000);
+      await expect(page).toHaveTitle('closed');
+      await expect(checkout).toBeHidden();
+    } else if (scenario === 'clear-open') {
+      await expect(page).toHaveTitle('opened');
+      await page.getByRole('button', { name: 'Clear this checkout' }).click();
+      await expect(page).toHaveTitle('closed');
+      deleted.resolve();
+      await expect(page.getByRole('status')).toContainText('cleared');
+    } else if (scenario === 'retry') {
+      await expect(page.getByRole('status')).toContainText('Try again');
+      await checkout.click();
+      await expect(page).toHaveTitle('opened');
+    } else {
+      await expect(checkout).toBeHidden();
+      deleted.resolve();
+      if (scenario === 'clear') {
+        await expect(page.getByRole('status')).toContainText('cleared');
+        await page.goto(payment + '#' + 'a'.repeat(43) + '.' + 'b'.repeat(43));
+        await expect(page.getByRole('status')).toContainText(
+          'Link already used.',
+        );
+        await expect(
+          page.getByRole('button', { name: 'Clear this checkout' }),
+        ).toBeHidden();
+        expect(page.url()).toBe(payment);
+      }
+      await expect(page).not.toHaveTitle('opened');
+    }
+  });

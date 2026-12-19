@@ -1,3 +1,4 @@
+import { InvalidBillingLocation } from '../../server/billing/service';
 import { expect, it } from 'vitest';
 import { createPaddleBilling } from '../../server/billing/paddle';
 
@@ -707,4 +708,187 @@ it('still reads and settles an existing subscription without a checkout URL', as
     kind: 'paid',
     subscriptionTerminal: false,
   });
+});
+
+function cardlessFixture() {
+  const { sub, transfer } = fixture();
+  const end = Date.parse(sub.current_billing_period.ends_at);
+  const addressId = id('add');
+  const trialOffer = { ...offer, cardless: true as const };
+  const price = {
+    ...sub.items[0].price,
+    status: 'active',
+    quantity: { minimum: 1, maximum: 1 },
+    trial_period: {
+      interval: 'month',
+      frequency: 1,
+      requires_payment_method: false,
+    },
+  };
+  const items = [
+    {
+      quantity: 1,
+      price,
+      trial_dates: { ends_at: sub.current_billing_period.ends_at },
+    },
+  ];
+  const subscription = {
+    ...sub,
+    items,
+    status: 'trialing',
+    address_id: addressId,
+    next_billed_at: null as string | null,
+  };
+  const q = {
+    id: reservation,
+    offer: trialOffer,
+    customerId,
+    createdAt: 0,
+    dispatchedAt: 1,
+    early: { addressId, subscriptionId, end },
+    checkout: { transactionId, url: '' },
+  };
+  const method = {
+    ...transfer,
+    address_id: addressId,
+    status: 'ready',
+    origin: 'subscription_payment_method_change',
+    details: { totals: { total: '0', grand_total: '0', currency_code: 'USD' } },
+  };
+  const setup = {
+    ...method,
+    items,
+    origin: 'api',
+    status: 'completed',
+    id: id('txn', '2'),
+  };
+  const history: unknown[] = [setup, method];
+  const client = createPaddleBilling({
+    key: 'pdl_sdbx_apikey_synthetic',
+    catalog: {},
+    early: { enabled: true, catalog: { 'standard-monthly': trialOffer } },
+    fetch: async (input, init) => {
+      expect(init?.method).toEqual('GET');
+      const url = new URL(String(input));
+      if (url.pathname === '/transactions')
+        return Response.json({
+          data: history,
+          meta: { pagination: { has_more: false } },
+        });
+      if (url.pathname === '/transactions/' + transactionId)
+        return Response.json({ data: method });
+      if (url.pathname === '/subscriptions/' + subscriptionId)
+        return Response.json({ data: subscription });
+      if (url.pathname === '/prices/' + priceId)
+        return Response.json({ data: price });
+      throw Error('Unexpected provider call');
+    },
+  });
+  const provider = client.early!;
+  return {
+    subscription,
+    q,
+    method,
+    price,
+    provider,
+    history,
+    setup,
+    client,
+    trialOffer,
+  };
+}
+it('recovers only a unique completed cardless setup and excludes the card update', async () => {
+  const { provider, history, setup, q } = cardlessFixture();
+  await expect(provider.setup(key, q, false)).resolves.toBe(subscriptionId);
+  await expect(provider.setup('b'.repeat(64), q, false)).rejects.toThrow();
+  history.push(setup);
+  await expect(provider.setup(key, q, false)).rejects.toThrow();
+});
+it('checks exact trial policy, unpaid method, and unchanged schedule before collecting a card', async () => {
+  const { provider, price, q, method, subscription, client, trialOffer } =
+    cardlessFixture();
+  await client.validateOffer(trialOffer);
+  await expect(client.validateOffer(offer)).rejects.toThrow();
+  expect(await provider.current!(key, q)).toBe(true);
+  method.details.totals.total = '1';
+  await expect(provider.current!(key, q)).rejects.toThrow();
+  method.details.totals.total = '0';
+  subscription.items[0].trial_dates.ends_at = '2027-01-01T00:00:00Z';
+  expect(await provider.current!(key, q)).toBe(false);
+  price.trial_period.requires_payment_method = true;
+  await expect(client.validateOffer(trialOffer)).rejects.toThrow();
+});
+it('requires terminal evidence before releasing a pending trial and never grants from a card update', async () => {
+  const { provider, q, subscription, history } = cardlessFixture();
+  expect(await provider.inspect(key, q)).toEqual({ state: 'pending' });
+  subscription.next_billed_at = subscription.current_billing_period.ends_at;
+  expect(await provider.inspect(key, q)).toEqual({ state: 'scheduled' });
+  subscription.status = 'past_due';
+  expect(await provider.inspect(key, q)).toEqual({ state: 'failed' });
+  subscription.status = 'canceled';
+  subscription.next_billed_at = null;
+  expect(await provider.inspect(key, q)).toEqual({ state: 'canceled' });
+  history.push({
+    origin: 'subscription_recurring',
+    subscription_id: subscriptionId,
+    status: 'billed',
+  });
+  expect(await provider.inspect(key, q)).toEqual({ state: 'collecting' });
+});
+it('reuses an outstanding zero-value payment update and holds incomplete history', async () => {
+  const { provider, q, subscription, history } = cardlessFixture();
+  expect(await provider.method(key, q)).toEqual(transactionId);
+  subscription.status = 'canceled';
+  history.length = 0;
+  expect(await provider.inspect(key, q)).toEqual({ state: 'collecting' });
+});
+it('requires terminal evidence of the original unpaid invoice with no live attempt', async () => {
+  const { provider, q, subscription, history, setup } = cardlessFixture();
+  subscription.status = 'canceled';
+  subscription.canceled_at = '2027-01-06T00:00:00Z';
+  const failed = {
+    ...setup,
+    id: id('txn', '3'),
+    origin: 'subscription_recurring',
+    status: 'past_due',
+    billing_period: {
+      starts_at: '2027-01-03T23:59:00Z',
+      ends_at: '2027-02-03T23:59:00Z',
+    },
+    details: {
+      totals: {
+        currency_code: 'USD',
+        total: '200',
+        grand_total: '200',
+        discount: '0',
+        tax: '0',
+        subtotal: '200',
+      },
+    },
+    payments: [{ status: 'error', created_at: '2027-01-04T00:00:00Z' }],
+  };
+  history.push(failed);
+  expect(await provider.inspect(key, q)).toEqual({ state: 'canceled' });
+  failed.payments.push({
+    status: 'authorized',
+    created_at: '2027-01-04T06:00:00Z',
+  });
+  expect(await provider.inspect(key, q)).toEqual({ state: 'collecting' });
+});
+
+it('distinguishes a rejected billing address from an uncertain provider failure', async () => {
+  for (const status of [400, 503]) {
+    const provider = createPaddleBilling({
+      key: 'pdl_sdbx_apikey_synthetic',
+      catalog: {},
+      early: { enabled: true, catalog: {} },
+      fetch: async () =>
+        Response.json({ error: { code: 'invalid_field' } }, { status }),
+    }).early!;
+    const failure = provider.address(customerId, 'US', '00000');
+    if (status === 400)
+      await expect(failure).rejects.toBeInstanceOf(InvalidBillingLocation);
+    else
+      await expect(failure).rejects.not.toBeInstanceOf(InvalidBillingLocation);
+  }
 });

@@ -46,7 +46,23 @@ The current picker offers nine fixed colors and Reset. Decide whether arbitrary 
 
 See the [current sync and backup guidance](README.md#accounts-and-synchronization) for the private existing-account alpha and its evidence limits, and the [alpha.5 transfer procedure](README.md#transfer-from-alpha5) for older notes.
 
-Personal sync is planned for the web editor and direct-download Mac. Local writing and backup stay free. The launch billing provider is Paddle. Standard costs US$2 monthly or US$18 annually. Generous costs US$3 monthly or US$20 annually and includes the same access. Start one card-free 30-day trial when the person's first library is confirmed usable. Allow seven days from the first failed renewal in a billing period and 180 days to recover the cloud copy after coverage ends. Keep the sole private alpha account's lifetime grant independent of billing.
+Personal sync is planned for the web editor and direct-download Mac. Local writing and backup stay free. The launch billing provider is Paddle. Standard costs US$2 monthly or US$18 annually. Generous costs US$3 monthly or US$20 annually and includes the same access.
+
+The planned card-free trial lasts one calendar month from the moment the person's first library is confirmed usable. Use the same UTC time in the following month, clamping to its last day when necessary. Keep previously issued deadlines. Let people subscribe early and keep the full trial. Show the first charge date before confirmation. Collect nothing at early checkout and start paid billing when the original trial ends. Canceling before the first charge preserves the rest of the trial. Without a subscription, the trial ends without a charge.
+
+**Accepted checkout flow.** Keep plan selection, the first payment date, and one short cancellation deadline in Sync account. The separate Scratchtree checkout page in the browser collects billing country and postal code and explains the 30-minute Paddle cancellation lock. Paddle collects the card. Allow more than 62 minutes for a new setup and close payment entry one hour before billing. Keep the full trial. Verify the final flow in Sandbox before enabling early checkout.
+
+A failed first charge does not grant extra sync time. While collection is unresolved, keep payment management available and hold duplicate purchases. Allow seven days from the first failed renewal in a billing period and 180 days to recover the cloud copy after coverage ends. Keep the sole private alpha account's lifetime grant independent of billing.
+
+### Agreed sync account screens
+
+1. **Sign-in.** Show a numbered two-step sequence for email and code. Show only the current field. Put Change email at the left of the verification footer, styled like Cancel.
+2. **Trial.** Show the trial deadline and free local editing. Put the Standard and Generous monthly and yearly prices in an expandable comparison table. Explain the first charge before early subscription.
+3. **Subscription.** Use a compact plan summary with one relevant date for renewal, first payment, or the end of coverage. Keep Manage subscription prominent.
+4. **Payment failed.** Keep the plan summary, show the grace deadline and payment action, and explain that notes remain editable on this device if sync pauses.
+5. **Sync paused.** Show the recovery deadline while the cloud copy is recoverable and explain that local editing and export remain free. Expand the plan table after an unpaid trial. After a paid subscription, preselect the previous plan when available and collapse the table. Require explicit checkout confirmation. When the recovery period ends, remove the recovery promise, report only verified availability, and preserve local work.
+
+### Distribution and support
 
 Host pricing, privacy, terms, refunds, and support pages on the download site. Link to support from the Mac Help menu and the Arch account dialog. Verify paid sync on the packaged Arch build before advertising it there. Plan RevenueCat integration and purchase restoration ahead of native storefront releases. Precise cutoff for an already-open connection is tracked in [issue #113](https://github.com/Barbacoa08/scratchtree/issues/113). Invitations, sharing, note version history, and historical backups remain open.
 

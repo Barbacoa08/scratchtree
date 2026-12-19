@@ -197,10 +197,12 @@ async function requestAndCancelOtp(page: Page) {
   await page.getByRole('button', { name: 'Sign in / sign up' }).click();
   const dialog = page.getByRole('dialog');
   await dialog
-    .getByRole('textbox', { name: 'Email' })
+    .getByRole('textbox', { name: 'Email address' })
     .fill('synthetic@example.test');
   await dialog.getByRole('button', { name: 'Send code' }).click();
-  await expect(dialog.getByRole('textbox', { name: 'Code' })).toBeEnabled();
-  await dialog.getByRole('button', { name: 'Close' }).click();
+  await expect(
+    dialog.getByRole('textbox', { name: 'Email code' }),
+  ).toBeEnabled();
+  await dialog.getByRole('button', { name: 'Cancel' }).click();
   await expect(dialog).toHaveCount(0);
 }

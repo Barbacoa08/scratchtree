@@ -18,8 +18,41 @@
         <dt>Subscription</dt>
         <dd id="price"></dd>
       </dl>
-      <button hidden id="checkout" type="button">Continue to Paddle</button>
-      <button hidden id="clear" type="button">Clear this checkout</button>
+      <p id="cancellation" hidden></p>
+      <form id="payment">
+        <fieldset id="billing" hidden>
+          <legend>Billing location</legend>
+          <p id="tax">
+            Scratchtree sends these details to Paddle to calculate tax. You’ll
+            enter your card in Paddle.
+          </p>
+          <div class="fields">
+            <div>
+              <label for="country">Billing country</label>
+              <input
+                id="country"
+                autocomplete="country"
+                autocapitalize="characters"
+                maxlength="2"
+                aria-describedby="country-hint"
+              />
+              <span id="country-hint">Two letters, such as US or CA</span>
+            </div>
+            <div>
+              <label for="postal">Postal code</label>
+              <input
+                id="postal"
+                autocomplete="postal-code"
+                maxlength="16"
+                aria-describedby="postal-hint"
+              />
+              <span id="postal-hint">If your country uses one</span>
+            </div>
+          </div>
+        </fieldset>
+        <button hidden id="checkout" type="submit">Continue to Paddle</button>
+        <button hidden id="clear" type="button">Clear this checkout</button>
+      </form>
       <nav aria-label="Scratchtree information">
         <a href="/pricing/">Pricing</a>
         <a href="/terms/">Terms</a>
