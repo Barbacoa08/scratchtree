@@ -9,9 +9,11 @@
   import { isTauri } from '@tauri-apps/api/core';
   import {
     providePastePreference,
+    providePasteOverflow,
     readPastePreference,
     writePastePreference,
   } from '../platform/paste-preference';
+  import PasteLimitDialog from './PasteLimitDialog.svelte';
   import MarkdownEditor from './MarkdownEditor.svelte';
   import ItemCard, { type PendingNote } from './ItemCard.svelte';
   import ColorPalette from './ColorPalette.svelte';
@@ -297,6 +299,16 @@
   }
   let keepFormatting = $state(true);
   providePastePreference(() => keepFormatting);
+  let overflow = $state.raw<{ text: string; refocus: () => void } | null>(null);
+  providePasteOverflow((text, refocus) => {
+    if (!overflow) overflow = { text, refocus };
+  });
+  async function closeOverflow() {
+    const previous = overflow;
+    overflow = null;
+    await tick();
+    if (!modal && document.activeElement === document.body) previous?.refocus();
+  }
   let composer = $state<MarkdownEditor>();
   let composerHeight = $state(0);
   let noteBodies = $state<Record<string, ItemCard | undefined>>({});
@@ -832,7 +844,8 @@
   let billingOpen = $state(false);
   const stagedSetup = $derived(!!billing && authState.phase === 'syncing');
   let workspaceModal = $derived(
-    !!viewState.preview ||
+    !!overflow ||
+      !!viewState.preview ||
       !!groupPicker ||
       closeFailed ||
       !!moveSession ||
@@ -3308,7 +3321,7 @@
               onsource={(source) => controller.editContext(entry.id, source)}
               onsubmit={() => void submit(entry.id)}
               onfinish={() => void finishEdit()}
-              onblur={() => leaveEdit(entry.id)}
+              onblur={() => !overflow && leaveEdit(entry.id)}
               onfocus={() => controller.retainEdit(entry.id)}
               oncontext={(fenced) => {
                 inlineFenced = fenced;
@@ -3788,6 +3801,10 @@
     onadd={(id) => submitGroupChoice({ groupId: id })}
     oncreate={(name) => submitGroupChoice({ name })}
   />
+{/if}
+
+{#if overflow}
+  <PasteLimitDialog text={overflow.text} onclose={closeOverflow} />
 {/if}
 
 {#if moveSession}

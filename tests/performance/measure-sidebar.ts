@@ -103,13 +103,13 @@ export async function measureSidebar(
     if (start <= 0)
       throw new Error(phase + ' did not receive an acknowledgment.');
     const total = expected.length;
-    const ids = expected.slice(0, 20);
+    const ids = expected.slice(0, 50);
     function ready() {
       const result = displayed();
       return (
         result.total === total &&
-        (total > 20
-          ? result.shown === 20
+        (total > 50
+          ? result.shown === 50
           : result.shown === null || result.shown === total) &&
         result.ids.length === ids.length &&
         result.ids.every((id, index) => id === ids[index]) &&

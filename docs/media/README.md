@@ -40,3 +40,7 @@ The [search excerpt before](card-alignment/before-chromium-search.png) and [sear
 ## Quotes and formatted paste
 
 The [before](markdown-clipboard/before.png) and [after](markdown-clipboard/after.png) Chromium captures show the same synthetic notes and clipboard payload. The saved note and composer both show a quote. The pasted link and bold text become editable Markdown when **Keep formatting on paste** is checked.
+
+## Note size and paste
+
+[Warning near 1 MiB](near-limit.png) and [saving an oversized paste as Markdown](paste-limit.png) show synthetic notes in the 0.4.15 development build in Chromium. The desktop save dialog and browser download UI are outside these captures.

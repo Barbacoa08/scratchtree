@@ -3,12 +3,12 @@ import { WorkspaceController } from '../../src/lib/workspace/controller';
 import { MemoryRepository } from '../fixtures/memory';
 import { item } from '../fixtures/items';
 
-it('publishes an exact count and 20 newest same-line matches, and reconciles the current query on refresh', async () => {
+it('publishes an exact count and 50 newest same-line matches, and reconciles the current query on refresh', async () => {
   const repo = new MemoryRepository();
-  repo.snapshot.items = Array.from({ length: 27 }, (_, i) =>
+  repo.snapshot.items = Array.from({ length: 52 }, (_, i) =>
     item({
       id: String(i).padStart(3, '0'),
-      markdown: i === 26 ? 'Quick\nNotes' : '**Quick** meeting notes',
+      markdown: i === 51 ? 'Quick\nNotes' : '**Quick** meeting notes',
       position: i,
       createdAt: 0,
       updatedAt: i,
@@ -18,15 +18,16 @@ it('publishes an exact count and 20 newest same-line matches, and reconciles the
   await controller.start();
   controller.setQuery('notes **quik**');
   const results = () => controller.state.searchResults;
-  expect(results()?.total).toBe(26);
-  expect(results()?.matches).toHaveLength(20);
-  expect(results()?.matches[0].item.id).toBe('025');
-  repo.snapshot.items[25].markdown = 'unrelated';
+  expect(results()?.total).toBe(51);
+  expect(results()?.matches).toHaveLength(50);
+  expect(results()?.matches[0].item.id).toBe('050');
+  repo.snapshot.items[50].markdown = 'unrelated';
   repo.snapshot.items[0].updatedAt = 75;
   await controller.refreshFromRepository();
-  expect(results()?.total).toBe(25);
+  expect(results()?.total).toBe(50);
+  expect(results()?.matches).toHaveLength(50);
   expect(results()?.matches[0].item.id).toBe('000');
-  expect(results()?.matches.some((m) => m.item.id === '025')).toBe(false);
+  expect(results()?.matches.some((m) => m.item.id === '050')).toBe(false);
   controller.setQuery('  ');
   expect(results()).toBeNull();
   controller.dispose();

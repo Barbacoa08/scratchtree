@@ -73,8 +73,8 @@ it('allows one Unicode code point edit on complete words for terms of four or mo
   expect(index.search(items, 'spinx').matches).toEqual([]);
 });
 
-it('returns up to twenty results in modified time order with exact ID ties and a full note count', () => {
-  const notes = Array.from({ length: 23 }, (_, i) =>
+it('returns up to fifty results in modified time order with exact ID ties and a full note count', () => {
+  const notes = Array.from({ length: 48 }, (_, i) =>
     item({
       id: String(i + 10),
       markdown: 'Report\nReport',
@@ -92,28 +92,12 @@ it('returns up to twenty results in modified time order with exact ID ties and a
     'report',
   );
 
-  expect(result.total).toBe(26);
+  expect(result.total).toBe(51);
   expect(result.matches.map(({ item }) => item.id)).toEqual([
     'A',
     'a',
     'older',
-    '10',
-    '11',
-    '12',
-    '13',
-    '14',
-    '15',
-    '16',
-    '17',
-    '18',
-    '19',
-    '20',
-    '21',
-    '22',
-    '23',
-    '24',
-    '25',
-    '26',
+    ...notes.slice(0, 47).map((note) => note.id),
   ]);
   expect(result.matches.every(({ lineIndex }) => lineIndex === 0)).toBe(true);
 });

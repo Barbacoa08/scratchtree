@@ -41,7 +41,15 @@
   import { enterKey, fencedSelection, captureBoundary } from '../editor/policy';
   import { quoteBars } from '../editor/quote-bars';
   import { formattedPaste } from '../editor/paste';
-  import { getPastePreference } from '../platform/paste-preference';
+  import {
+    dispatchWithinLimit,
+    exceedsLimit,
+    sizeWarning,
+  } from '../editor/source-limit';
+  import {
+    getPasteOverflow,
+    getPastePreference,
+  } from '../platform/paste-preference';
   import { fenceCompletion } from '../editor/fences';
   let {
     contextKey,
@@ -77,9 +85,47 @@
   let host: HTMLDivElement;
   let view = $state.raw<EditorView>();
   let applyingSource = false;
+  // CodeMirror deletes a multiline selection before the IME supplies its
+  // replacement. Treat that whole composition as one checkpoint.
+  let composition: EditorState | undefined;
+  function beginComposition() {
+    if (
+      view &&
+      !view.state.readOnly &&
+      (!view.state.selection.main.empty || warning)
+    )
+      composition = view.state;
+  }
+  function endComposition() {
+    // Let the browser and CodeMirror settle the final DOM selection first.
+    const ending = composition;
+    queueMicrotask(() => {
+      if (composition === ending) finishComposition();
+    });
+  }
+  function finishComposition() {
+    const pending = composition;
+    if (!pending || !view) return;
+    composition = undefined;
+    if (exceedsLimit(pending, view.state)) {
+      view.setState(pending);
+      reportContext(view.state);
+      measure(view);
+    } else if (view.state.doc !== pending.doc) {
+      onchange(editorSource(view.state));
+    }
+  }
   let currentStates: Map<string, EditorState> | undefined;
   let currentKey = '';
   const keepFormatting = getPastePreference();
+  const overflow = getPasteOverflow();
+  const warning = $derived(sizeWarning(source));
+  function offerExport(text: string) {
+    const key = currentKey;
+    overflow(text, () => {
+      if (currentKey === key) view?.focus();
+    });
+  }
   const editable = new Compartment();
   let lastContext: boolean | undefined;
   function reportContext(state: EditorState) {
@@ -130,7 +176,7 @@
       formattingExtensions,
       sourceExtensions(text),
       quoteBars,
-      formattedPaste(keepFormatting),
+      formattedPaste(keepFormatting, offerExport),
       fenceCompletion,
       indentOnInput(),
       Prec.highest(
@@ -197,6 +243,7 @@
           onfocus?.();
         },
         blur: (event) => {
+          finishComposition();
           if (
             !(event.relatedTarget instanceof Node) ||
             !host.contains(event.relatedTarget)
@@ -213,7 +260,7 @@
         if (update.docChanged || update.selectionSet || update.viewportChanged)
           reportContext(update.state);
         if (update.docChanged || update.geometryChanged) measure(update.view);
-        if (update.docChanged && !applyingSource)
+        if (update.docChanged && !applyingSource && !composition)
           onchange(editorSource(update.state));
       }),
       editable.of([
@@ -242,19 +289,52 @@
       )
         event.stopPropagation();
     }
+    // WebKit sometimes omits compositionend after a dead key. CodeMirror
+    // ends that composition internally shortly after the next input.
+    let settlement: number | undefined;
+    function checkComposition() {
+      if (!composition) return;
+      clearTimeout(settlement);
+      const pending = composition;
+      settlement = window.setTimeout(() => {
+        if (composition === pending && view && !view.compositionStarted)
+          finishComposition();
+      }, 50);
+    }
+    host.addEventListener('input', checkComposition, true);
     host.addEventListener('keydown', composingEnter, true);
+    host.addEventListener('compositionstart', beginComposition, true);
+    host.addEventListener('compositionend', endComposition);
     currentKey = contextKey;
     currentStates = states;
     const saved = currentStates?.get(contextKey);
     view = new EditorView({
       state: restoreState(saved, source),
       parent: host,
+      dispatchTransactions(transactions, editor) {
+        // The IME owns provisional text until compositionend. Rejecting its
+        // intermediate DOM mutation can suppress the browser's commit event.
+        if (
+          applyingSource ||
+          (composition &&
+            transactions.every(
+              (tr) => !tr.docChanged || tr.isUserEvent('input.type.compose'),
+            ))
+        )
+          editor.update(transactions);
+        else dispatchWithinLimit(transactions, editor, offerExport);
+      },
     });
     reportContext(view.state);
     measure(view);
     return () => {
+      clearTimeout(settlement);
+      host.removeEventListener('input', checkComposition, true);
       host.removeEventListener('keydown', composingEnter, true);
-      if (view) currentStates?.set(currentKey, view.state);
+      host.removeEventListener('compositionstart', beginComposition, true);
+      host.removeEventListener('compositionend', endComposition);
+      if (view) currentStates?.set(currentKey, composition ?? view.state);
+      composition = undefined;
       view?.destroy();
       view = undefined;
     };
@@ -265,7 +345,8 @@
       disabled = readOnly;
     if (!view) return;
     if (key !== currentKey || states !== currentStates) {
-      currentStates?.set(currentKey, view.state);
+      currentStates?.set(currentKey, composition ?? view.state);
+      composition = undefined;
       currentStates = states;
       const saved = currentStates?.get(key);
       view.setState(restoreState(saved, text));
@@ -273,7 +354,8 @@
       lastContext = undefined;
       reportContext(view.state);
       measure(view);
-    } else if (editorSource(view.state) !== text) {
+    } else if (editorSource(composition ?? view.state) !== text) {
+      composition = undefined;
       applyingSource = true;
       view.dispatch({
         ...sourceReplacement(view.state, text),
@@ -292,6 +374,7 @@
   // Submission starts a different document, including a fresh Undo history.
   export function startDraft() {
     if (!view) return;
+    composition = undefined;
     currentStates?.delete(currentKey);
     view.setState(makeEditorState(''));
     reportContext(view.state);
@@ -311,5 +394,8 @@
 <div
   class="markdown-editor"
   class:empty-capture={label === 'New note Markdown' && !source}
+  class:near-limit={!!warning}
   bind:this={host}
-></div>
+>
+  <div class="source-warning" aria-live="polite">{warning}</div>
+</div>

@@ -245,14 +245,14 @@ test('a result removed during navigation leaves the departure tree open', async 
   ).toHaveAttribute('aria-current', 'page');
 });
 
-test('the count covers every match while keyboard navigation stops at the twentieth shown', async ({
+test('the count covers every match while keyboard navigation stops at the fiftieth shown', async ({
   page,
 }) => {
   await seed(page);
   await page.evaluate(async () => {
     const { repo, controller } = (window as any).__test;
     const base = repo.snapshot.items[0];
-    const rows = Array.from({ length: 24 }, (_, i) => ({
+    const rows = Array.from({ length: 54 }, (_, i) => ({
       ...base,
       id: `20000000-0000-4000-8000-${String(i).padStart(12, '0')}`,
       kind: 'note',
@@ -268,15 +268,19 @@ test('the count covers every match while keyboard navigation stops at the twenti
   await search(page).fill('**notes** decisin');
   const results = stream(page).getByRole('article');
   await expect(page.locator('.stream-header').getByRole('status')).toHaveText(
-    '24 results found · 20 shown',
+    '54 results found · 50 shown',
   );
-  await expect(results).toHaveCount(20);
-  await expect(results.first()).toContainText('Decision notes 23');
+  await expect(results).toHaveCount(50);
+  await expect(results.first()).toContainText('Decision notes 53');
   await expect(results.last()).toContainText('Decision notes 4');
   await search(page).press('Tab');
-  for (let i = 0; i < 20; i++) await page.keyboard.press('ArrowDown');
+  for (let i = 0; i < 50; i++) await page.keyboard.press('ArrowDown');
   await expect(results.last()).toHaveClass(/selected/);
   await page.keyboard.press('Enter');
   await expect(search(page)).toHaveValue('');
-  await expect(card(page, 'Decision notes 4')).toHaveClass(/selected/);
+  await expect(
+    stream(page).locator(
+      '[data-entry-id="20000000-0000-4000-8000-000000000004"]',
+    ),
+  ).toHaveClass(/selected/);
 });

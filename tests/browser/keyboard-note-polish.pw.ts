@@ -538,9 +538,8 @@ test('palette tooltip fits the viewport at 200% text without covering swatches',
   await page.keyboard.press('l');
   await page.addStyleTag({ content: ':root { font-size:32px!important }' });
   const palette = page.getByRole('dialog', { name: 'Assign color' });
-  await palette
-    .getByRole('button', { name: 'Gray', exact: true })
-    .dispatchEvent('pointerenter');
+  // Move the actual pointer after reflow so it cannot select another swatch.
+  await palette.getByRole('button', { name: 'Gray', exact: true }).hover();
   const tip = page.getByRole('tooltip');
   await expect(tip).toHaveText('#a0a0a0 (gray)');
   const box = (await tip.boundingBox())!;

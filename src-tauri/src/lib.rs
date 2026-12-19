@@ -64,6 +64,23 @@ async fn backup_write_text(app: tauri::AppHandle, text: String) -> Result<Option
 }
 
 #[tauri::command]
+async fn save_markdown(app: tauri::AppHandle, text: String) -> Result<bool> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let path = app
+            .dialog()
+            .file()
+            .add_filter("Markdown", &["md"])
+            .set_file_name("scratchtree-paste.md")
+            .blocking_save_file();
+        let Some(path) = path else { return Ok(false) };
+        files::atomic_write(&path.into_path().map_err(storage_error)?, text.as_bytes())?;
+        Ok(true)
+    })
+    .await
+    .map_err(storage_error)?
+}
+
+#[tauri::command]
 async fn backup_safety_text(app: tauri::AppHandle, text: String) -> Result<()> {
     tauri::async_runtime::spawn_blocking(move || {
         let folder = app
@@ -266,6 +283,7 @@ pub fn run() {
             clipboard_write_text,
             backup_read_text,
             backup_write_text,
+            save_markdown,
             backup_safety_text,
             recovery_begin,
             recovery_append,

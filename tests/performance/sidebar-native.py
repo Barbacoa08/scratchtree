@@ -226,7 +226,7 @@ def validate(report, commit, fingerprint):
         total, ids = sample.get("total"), sample.get("ids")
         if (
             total != PHASE_TOTALS[phase] or not isinstance(ids, list)
-            or len(ids) != min(20, total) or len(set(ids)) != len(ids)
+            or len(ids) != min(50, total) or len(set(ids)) != len(ids)
             or any(not re.fullmatch(r"[a-f0-9-]{36}", item_id) for item_id in ids)
         ):
             raise ValueError(f"Invalid rendered IDs or result count for {phase}.")

@@ -1,4 +1,5 @@
 import {
+  Annotation,
   EditorState,
   StateField,
   StateEffect,
@@ -9,6 +10,8 @@ import {
 } from '@codemirror/state';
 import { invertedEffects } from '@codemirror/commands';
 import { EditorView } from '@codemirror/view';
+
+export const incomingPaste = Annotation.define<string>();
 
 type Separator = '\n' | '\r\n' | '\r';
 interface SourceBreak {
@@ -151,7 +154,14 @@ export function sourceExtensions(source: string): Extension {
             })),
           );
       });
-      return overrides.length ? { effects: restoreBreaks.of(overrides) } : null;
+      return {
+        effects: overrides.length ? restoreBreaks.of(overrides) : undefined,
+        annotations:
+          tr.isUserEvent('input.paste') &&
+          tr.annotation(incomingPaste) === undefined
+            ? incomingPaste.of(raw)
+            : undefined,
+      };
     }),
   ];
 }

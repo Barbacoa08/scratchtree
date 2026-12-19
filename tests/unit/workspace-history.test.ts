@@ -50,13 +50,16 @@ it('undoes and redoes deletes, reorders, and a noncontiguous move in chronologic
   expect(order(trash)).toEqual([id(2)]);
 });
 
-it('keeps only ten actions, discards the redo branch after a new action, and starts empty on reopen', async () => {
+it('keeps only 100 actions, discards the redo branch after a new action, and starts empty on reopen', async () => {
   const { repo, controller: c, order } = await start();
-  for (let i = 0; i < 11; i++)
+  for (let i = 0; i < 101; i++)
     await c.reorderItem({ id: id(1), group: root, toIndex: i % 2 ? 0 : 1 });
-  for (let i = 0; i < 10; i++) expect(await c.undoRemove()).toBe(true);
+  for (let i = 0; i < 100; i++) expect(await c.undoRemove()).toBe(true);
   expect(await c.undoRemove()).toBe(false);
   expect(order()[1]).toBe(id(1));
+  for (let i = 0; i < 100; i++) expect(await c.redo()).toBe(true);
+  expect(await c.redo()).toBe(false);
+  expect(await c.undoRemove()).toBe(true);
   await c.remove(id(3));
   expect(await c.redo()).toBe(false);
   const reopened = new WorkspaceController(repo);
