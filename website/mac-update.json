@@ -1,10 +1,10 @@
 {
-  "version": "0.4.14",
-  "notes": "The Save note button now lines up with the keyboard hints and paste checkbox. On narrow windows, the checkbox and Save button stay together.",
+  "version": "0.5.0",
+  "notes": "Review recent problems and contact support in Privacy & diagnostics. Sharing app health, approximate location, and storage trends is optional and starts off. Search shows up to 50 results, and workspace Undo remembers up to 100 changes.",
   "platforms": {
     "darwin-aarch64": {
-      "url": "https://github.com/Barbacoa08/scratchtree/releases/download/v0.4.14/Scratchtree-0.4.14-aarch64.app.tar.gz",
-      "signature": "dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIHRhdXJpIHNlY3JldCBrZXkKUlVUaW83ZFZDaDRveFBWZnNBejdNeVhNSmQyUzlnVnFMMWtzYXRsQjdibVJhL3FSeVNjK1VEWWl5SWQ4WHRPVmkwNFZlWFA4aUpUOU4xNm5JQ1liTFdvS3paODBMdHcyYmdzPQp0cnVzdGVkIGNvbW1lbnQ6IHRpbWVzdGFtcDoxNzk3NjE2NTA3CWZpbGU6U2NyYXRjaHRyZWUtMC40LjE0LWFhcmNoNjQuYXBwLnRhci5negl2ZXJzaW9uOjAuNC4xNApENHBHWnhJNE5lWTk2eVdhWXUvL1RqN3YvazAramwweUhvbFY1K1k3N0RlclRFQTJ0bTdpWHEvazRFNWNSdm9NbHZMbjZQcFJTSERxdWM1Mm1SR05Bdz09Cg=="
+      "url": "https://github.com/Barbacoa08/scratchtree/releases/download/v0.5.0/Scratchtree-0.5.0-aarch64.app.tar.gz",
+      "signature": "dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIHRhdXJpIHNlY3JldCBrZXkKUlVUaW83ZFZDaDRveEs4SFhnYmQxNDJxeWlaYXRqZzU3UzNnaDlXZGpNRzFpZ2hDU2p4UDc3QUQ0UldUejFsd1k0ejBVdkhMZTlSelhnemIwUVlzZDNFSENidzF0aWdUVGdRPQp0cnVzdGVkIGNvbW1lbnQ6IHRpbWVzdGFtcDoxNzk3NjUyODE0CWZpbGU6U2NyYXRjaHRyZWUtMC41LjAtYWFyY2g2NC5hcHAudGFyLmd6CXZlcnNpb246MC41LjAKaTJxTFFZOEw2SGlUVlppRmcvem5PaDQ3Mnh6Q2lTQWIwZjVXeXdHb1NzYURMRUh5OWg0WHN2dVJuTlJXaGcvdHhoMThOeGhvZGhvNVNKNkp4cllDQ1E9PQo="
     }
   }
 }
