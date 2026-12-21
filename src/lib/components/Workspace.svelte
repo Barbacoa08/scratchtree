@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { observeActivity } from '../diagnostics/workspace-activity';
   import HelpPanel from './HelpPanel.svelte';
   import DiagnosticsPanel from './DiagnosticsPanel.svelte';
   import * as health from '../diagnostics/runtime';
@@ -169,13 +170,22 @@
   // Repository snapshots are immutable. Track their identity once, rather than
   // turning every saved item and its fields into reactive proxies.
   let savedSnapshot = $state.raw(initialSnapshot);
+  let sessionActivity: ReturnType<typeof observeActivity> | undefined;
   let mouseSelection = $state<MouseSelection>(emptyMouseSelection());
+  function selectItems(next: MouseSelection) {
+    sessionActivity?.selection(
+      mouseSelection,
+      next,
+      controller.state.snapshot.items,
+    );
+    mouseSelection = next;
+  }
   let selected = $derived(mouseSelection.primary);
   let selectedIds = $derived(new Set(mouseSelection.ids));
   function setSelected(id: string) {
-    mouseSelection = id
-      ? { ids: [id], primary: id, anchor: id }
-      : emptyMouseSelection();
+    selectItems(
+      id ? { ids: [id], primary: id, anchor: id } : emptyMouseSelection(),
+    );
   }
   let undoPending = $state(false);
   let undoButton = $state<HTMLButtonElement>();
@@ -852,7 +862,7 @@
     untrack(() => {
       const next = reconcileMouseSelection(mouseSelection, valid);
       if (JSON.stringify(next) !== JSON.stringify(mouseSelection))
-        mouseSelection = next;
+        selectItems(next);
     });
   });
   let windowClosePending = $state(false);
@@ -1159,9 +1169,11 @@
       startupSync = 'waiting';
     const detachMouseHistory = attachMouseHistory(window, traverseHistory);
     reorderMotion = createReorderMotion(() => stream);
+    sessionActivity = observeActivity(health.diagnostics());
     let previous = controller.state;
     navigation.reset(previous.location);
     const unsubscribe = controller.subscribe((next) => {
+      sessionActivity?.transition(previous, next);
       const replaced = next.cacheGeneration !== previous.cacheGeneration;
       if (next.moveConfirmation !== previous.moveConfirmation)
         moveToast = next.moveConfirmation;
@@ -1416,6 +1428,7 @@
       unsubscribeSync?.();
       unsubscribe();
       moveSearch.clear();
+      sessionActivity?.destroy();
       health.resetSyncTiming();
       controller.dispose();
     };
@@ -1641,13 +1654,14 @@
     if (selectionBlocked) return;
     ++interaction;
     const siblings = siblingEntries.map((entry) => entry.id);
-    mouseSelection =
+    selectItems(
       viewState.query.trim() || !siblings.includes(id)
         ? { ids: [id], primary: id, anchor: id }
         : mouseSelect(mouseSelection, siblings, id, {
             metaKey: primaryModifier(event),
             shiftKey: event.shiftKey,
-          });
+          }),
+    );
     selection.remember(viewState.location, selected);
     if (activeNote && activeNote.id !== id) leaveEdit(activeNote.id);
     stream?.focus();
@@ -2091,13 +2105,13 @@
         moving = new Set(request.ids),
         ids = valid.filter((id) => moving.has(id));
       if (ids.length)
-        mouseSelection = {
+        selectItems({
           ids,
           primary: ids.includes(primary) ? primary : ids[0],
           anchor: ids.includes(mouseSelection.anchor)
             ? mouseSelection.anchor
             : ids[0],
-        };
+        });
       else
         setSelected(
           entries[Math.min(Math.max(ordinal, 0), entries.length - 1)]?.id ?? '',
@@ -2539,7 +2553,7 @@
         );
         if (next === mouseSelection) return;
         ++interaction;
-        mouseSelection = next;
+        selectItems(next);
         selection.remember(viewState.location, next.primary);
         scrollSelection();
       }
@@ -3744,8 +3758,7 @@
         visible={helpOpen}
         blocked={operationBlocked}
         onactive={(running) => (troubleshooting = running)}
-        onopen={(page, source, section) =>
-          diagnosticsPanel?.open(page, source, section)}
+        onopen={(source, session) => diagnosticsPanel?.open(source, session)}
       />
     </div>
     {#if viewState.preview}<section

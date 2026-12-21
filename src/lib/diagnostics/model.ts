@@ -39,15 +39,80 @@ export interface Incident {
   duration?: number;
   queue?: number;
 }
+// Interaction vocabulary is deliberately separate from reportable health codes.
+export const actions = {
+  note: 'Selected a note',
+  tree: 'Selected a tree',
+  cleared: 'Cleared selection',
+  multiple: 'Changed note selection',
+  enter: 'Entered a tree',
+  promote: 'Entered selected note, turning it into a tree',
+  leave: 'Left a tree',
+  demote: 'Left empty tree, turning it back into a note',
+  trash: 'Opened Trash',
+  root: 'Opened Root',
+  color: 'Note color changed',
+  resetColor: 'Note color removed',
+  composer: 'Focus moved to composer',
+  notes: 'Focus moved to notes',
+  editor: 'Focus moved to note editor',
+  search: 'Focus moved to search',
+  sidebar: 'Focus moved to sidebar',
+  details: 'Focus moved to Details',
+  groups: 'Focus moved to Favorites and groups',
+  palette: 'Focus moved to color picker',
+  toolbar: 'Focus moved to toolbar',
+  help: 'Focus moved to Help',
+  dialog: 'Focus moved to dialog',
+  completed: 'Marked done',
+  reopened: 'Marked incomplete',
+} as const;
+export type Action = keyof typeof actions;
+export type InputMethod = 'keyboard' | 'pointer';
+export type SessionEvent =
+  Incident | { at: number; action: Action; input?: InputMethod };
+export const sessionLimit = 500;
+export const sessionLength = 15 * 60_000;
 export interface Troubleshooting {
   start: number;
-  events: Incident[];
+  end?: number;
+  total: number;
+  events: SessionEvent[];
+}
+export function problemKind(event: SessionEvent) {
+  if ('action' in event) return;
+  if (['capture', 'edit', 'draft'].includes(event.code))
+    return (event.duration ?? 0) >= 3 || (event.queue ?? 0) >= 3
+      ? 'slow'
+      : undefined;
+  if (
+    !['syncStarted', 'confirmed', 'recovered', 'attempts', 'failures'].includes(
+      event.code,
+    )
+  )
+    return 'error';
+}
+export function eventCount(n: number) {
+  return n + ' event' + (n === 1 ? '' : 's');
+}
+export function sessionLabel(s: Troubleshooting) {
+  return (
+    new Date(s.start).toLocaleString(undefined, {
+      dateStyle: 'medium',
+      timeStyle: 'short',
+    }) +
+    ' · ' +
+    eventCount(s.total)
+  );
 }
 export interface Totals {
   notes: number;
   trash: number;
   characters: number;
   bytes: number | null;
+  savedBytes?: number;
+  trashBytes?: number;
+  diskBytes?: number;
 }
 export type Reading = Totals & { date: number };
 export const channels = ['health', 'storage', 'location'] as const;
@@ -88,16 +153,29 @@ export function measure(
 ): Totals {
   const scopes = scopeIndex(snapshot.items);
   let notes = 0,
-    characters = 0;
-  for (const item of snapshot.items)
+    characters = 0,
+    savedBytes = 0,
+    trashBytes = 0;
+  const encoder = new TextEncoder();
+  for (const item of snapshot.items) {
+    const size = encoder.encode(item.markdown).byteLength;
     if (scopes.get(item.id) === 'live') {
+      savedBytes += size;
       notes++;
       for (let i = 0; i < item.markdown.length; i++) {
         characters++;
         if (item.markdown.codePointAt(i)! > 0xffff) i++;
       }
-    }
-  return { notes, characters, trash: snapshot.items.length - notes, bytes };
+    } else trashBytes += size;
+  }
+  return {
+    notes,
+    characters,
+    trash: snapshot.items.length - notes,
+    bytes,
+    savedBytes,
+    trashBytes,
+  };
 }
 export const ranges = {
   notes: [10, 100, 500, 1000, 5000, 10000],
@@ -124,7 +202,15 @@ export function storageSummary(current: Totals, previous?: Totals): Counts {
   }
   return summary;
 }
-export function describe(event: Incident) {
+export function describe(event: SessionEvent) {
+  if ('action' in event)
+    return (
+      (event.input === 'keyboard'
+        ? 'Keyboard · '
+        : event.input === 'pointer'
+          ? 'Pointer · '
+          : '') + actions[event.action]
+    );
   return (
     labels[event.code] +
     (event.duration === undefined ? '' : ' · ' + bands[event.duration]) +
@@ -161,7 +247,7 @@ export function summaryLabel(key: string) {
 }
 export function attachment(
   filename: Attachment['filename'],
-  events: Incident[],
+  events: SessionEvent[],
 ): Attachment {
   return {
     filename,

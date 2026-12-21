@@ -12,23 +12,14 @@ test('diagnostics invitation, private history, support, and keyboard dismissal',
   await button('Review').click();
   const dialog = page.getByRole('dialog');
   await expect(dialog).toBeVisible();
-  await expect(dialog).toContainText(/errors[^.]*90 days/i);
-  await expect(dialog.getByRole('switch')).toHaveCount(0);
-  for (const name of ['Share all', 'No thanks', 'Customize'])
-    await expect(
-      dialog.getByRole('button', { name, exact: true }),
-    ).toBeVisible();
-  await expect(button('Share all')).toHaveAccessibleDescription(
-    /errors[^.]*90 days/i,
-  );
-  await button('Customize').click();
+  await expect(dialog).not.toContainText(/Sentry|trial/i);
   await expect(dialog.getByRole('switch')).toHaveCount(3);
-  await expect(dialog).toContainText(/errors[^.]*90 days/i);
+  await expect(button('Share all')).toHaveAccessibleDescription(/30 days/);
   const health = dialog.getByRole('switch', { name: 'Share app health' });
   await expect(health).not.toBeChecked();
-  await expect(health).toHaveAccessibleDescription(/errors[^.]*90 days/i);
-  await expect(health).toHaveAccessibleDescription(/takes effect immediately/);
-  if (process.env.SCRATCHTREE_HEALTH_DSN) await expect(health).toBeFocused();
+  await expect(health).toHaveAccessibleDescription(/30 days/i);
+  await expect(health).toHaveAccessibleDescription(/take effect immediately/);
+
   await expect(health).not.toHaveAccessibleDescription(/country/);
   const location = dialog.getByRole('switch', {
     name: 'Share approximate location',
@@ -47,9 +38,11 @@ test('diagnostics invitation, private history, support, and keyboard dismissal',
   await button('No thanks').click();
   await button('Show Help & support').click();
   await button('Start troubleshooting').press('Enter');
-  await expect(button('Stop and review')).toBeFocused();
-  await button('Stop and review').press('Space');
-  await expect(button('Review results')).toBeFocused();
+  await expect(button('Stop')).toBeFocused();
+  await button('Stop').press('Space');
+  await expect(dialog).toContainText('Session results');
+  await button('Done').click();
+  await expect(button('Start troubleshooting')).toBeFocused();
   await button('Privacy & diagnostics').click();
   await button('History').click();
   await button('Clear history').click();
@@ -61,12 +54,11 @@ test('diagnostics invitation, private history, support, and keyboard dismissal',
   await expect(
     dialog.getByRole('heading', { name: 'Troubleshooting sessions' }),
   ).toBeFocused();
-  await button('Support').click();
-  await expect(button('Send message')).toHaveAccessibleDescription(
-    /attachments[^.]*90 days/i,
-  );
+  await button('Overview').click();
+  await button('Contact support').click();
+  await expect(button('Send message')).toHaveAccessibleDescription(/30 days/i);
   await expect(dialog.getByRole('textbox')).toHaveCount(1);
-  await dialog.getByRole('checkbox', { name: /email me/i }).check();
+  await dialog.getByRole('checkbox', { name: /like a reply/i }).check();
   await expect(dialog.getByRole('textbox')).toHaveCount(2);
   await page.keyboard.press('Escape');
   await page.reload();
@@ -87,7 +79,7 @@ test('support sends just the reviewed attachment and optional editable reply add
     if (req.method() === 'POST')
       posts.push({ url: req.url(), body: req.postData() ?? '' });
     return route.fulfill({
-      status: 200,
+      status: req.method() === 'POST' && posts.length === 1 ? 503 : 200,
       headers: { 'access-control-allow-origin': '*' },
       body: '{}',
     });
@@ -95,7 +87,6 @@ test('support sends just the reviewed attachment and optional editable reply add
   await page.goto('/?fixture&authFixture');
   const b = (name: string) => page.getByRole('button', { name, exact: true });
   await b('Review').click();
-  await b('Customize').click();
   await page.getByRole('switch', { name: 'Share app health' }).click();
   await expect(
     page.getByRole('switch', { name: 'Share storage trends' }),
@@ -116,11 +107,13 @@ test('support sends just the reviewed attachment and optional editable reply add
   await expect(
     page.getByText('PRIVATE_SYNTHETIC_NOTE', { exact: true }),
   ).toBeVisible();
+  await b('Stop').click();
+  await b('Done').click();
   await b('Privacy & diagnostics').click();
-  await b('Support').click();
+  await b('Contact support').click();
   const dialog = page.getByRole('dialog');
   await dialog.getByLabel('What happened?').fill('Synthetic report');
-  const reply = dialog.getByRole('checkbox', { name: /email me/i });
+  const reply = dialog.getByRole('checkbox', { name: /like a reply/i });
   await reply.check();
   await expect(
     dialog.getByRole('textbox', { name: /Reply address/ }),
@@ -129,14 +122,21 @@ test('support sends just the reviewed attachment and optional editable reply add
     .getByRole('textbox', { name: /Reply address/ })
     .fill('reply@example.invalid');
   await dialog.getByLabel('Include a troubleshooting session').check();
-  const reviewed = await dialog.locator('pre').innerText();
-  expect(reviewed).toContain('New note saved');
+  await dialog
+    .getByRole('checkbox', { name: /events?$/ })
+    .first()
+    .check();
   expect(posts).toHaveLength(0);
-  await b('Send with 1 attachment').click();
+  await b('Send with session').click();
+  await expect(
+    dialog.getByRole('checkbox', { name: /events?$/ }).first(),
+  ).toBeChecked();
+  await b('Retry').click();
   await expect(dialog.getByText(/Report sent/)).toBeVisible();
-  expect(posts).toHaveLength(1);
+  expect(posts).toHaveLength(2);
+  expect(posts[1]).toEqual(posts[0]);
   expect(posts[0].url).toContain('/api/2/');
-  expect(posts[0].body).toContain(reviewed);
+  expect(posts[0].body).toContain('New note saved');
   expect(posts[0].body).toContain('reply@example.invalid');
   expect(posts[0].body).not.toMatch(
     /PRIVATE_|private@|user_id|breadcrumb|replay|stacktrace/,
@@ -146,10 +146,10 @@ test('support sends just the reviewed attachment and optional editable reply add
   await reply.check();
   await reply.uncheck();
   await b('Send message').click();
-  await expect.poll(() => posts.length).toBe(2);
-  expect(posts[1].body).not.toMatch(/attachment|email|@/);
-  await b('Sharing').click();
-  await b('Customize').click();
+  await expect.poll(() => posts.length).toBe(3);
+  expect(posts[2].body).not.toMatch(/attachment|email|@/);
+  await b('Overview').click();
+  await b('Sharing preferences').click();
   await page.getByRole('switch', { name: 'Share app health' }).click();
   expect(
     await page.evaluate(() =>
@@ -184,12 +184,13 @@ test('Share all, individual changes, and Stop sharing persist across restarts', 
   await expect(dialog).toContainText('30 days');
   expect(posts).toEqual([]);
   await b('Share all').click();
+  await b('Done').click();
   await expect(b('Show Help & support')).toBeFocused();
   await b('Show Help & support').click();
   await page.reload();
   await b('Privacy & diagnostics').click();
   await expect(dialog.getByRole('switch')).toHaveCount(0);
-  await b('Customize').click();
+  await b('Sharing preferences').click();
   await expect(dialog.getByRole('switch', { checked: true })).toHaveCount(3);
   await dialog
     .getByRole('switch', { name: 'Share approximate location' })
@@ -197,7 +198,7 @@ test('Share all, individual changes, and Stop sharing persist across restarts', 
   await b('Done').click();
   await page.reload();
   await b('Privacy & diagnostics').click();
-  await b('Customize').click();
+  await b('Sharing preferences').click();
   await expect(dialog.getByRole('switch', { checked: true })).toHaveCount(2);
   await expect(
     dialog.getByRole('switch', { name: 'Share approximate location' }),
@@ -205,7 +206,7 @@ test('Share all, individual changes, and Stop sharing persist across restarts', 
   await b('Stop sharing').click();
   await page.reload();
   await b('Privacy & diagnostics').click();
-  await b('Customize').click();
+  await b('Sharing preferences').click();
   await expect(dialog.getByRole('switch', { checked: true })).toHaveCount(0);
   expect(posts.every((body) => body.includes('scratchtree.location'))).toBe(
     true,
@@ -226,7 +227,7 @@ test('declining inside Review dismisses the invitation without opting in', async
   await page.reload();
   await b('Privacy & diagnostics').click();
   await expect(b('Review')).toHaveCount(0);
-  await b('Customize').click();
+  await b('Sharing preferences').click();
   await expect(page.getByRole('switch', { checked: true })).toHaveCount(0);
 });
 
@@ -255,12 +256,11 @@ test('Help is independent and remembers visibility alongside Details and groups'
     page.getByText('Move selected notes', { exact: true }),
   ).toBeVisible();
   await page.setViewportSize({ width: 800, height: 600 });
-  await b('Storage overview').click();
-  await expect(
-    page.getByRole('heading', { name: 'Storage at a glance' }),
-  ).toBeVisible();
+  await b('Privacy & diagnostics').click();
+  await b('Storage').click();
+  await expect(page.getByRole('heading', { name: 'Storage' })).toBeVisible();
   await page.keyboard.press('Escape');
-  await expect(b('Storage overview')).toBeFocused();
+  await expect(b('Privacy & diagnostics')).toBeFocused();
   await b('Hide Help & support').click();
   await expect(help).toBeHidden();
   await expect(b('Hide open tabs')).toBeVisible();
@@ -287,31 +287,33 @@ test('a session keeps running with Help closed and shows results without attachi
   await b('Save note').click();
   await expect(page.getByRole('article', { name: 'Saved note' })).toBeVisible();
   await b('Show Help & support').click();
-  await expect(help).toContainText('New note saved');
-  await b('Stop and review').click();
-  await expect(help).toContainText('Troubleshooting complete');
-  await b('Review results').click();
+  await expect(help).toContainText(/events? recorded/);
+  await b('Stop').click();
   const dialog = page.getByRole('dialog');
-  await expect(dialog.getByText(/New note saved/)).toBeVisible();
-  await dialog.getByRole('button', { name: 'Contact support' }).click();
-  const attach = dialog.getByLabel('Include a troubleshooting session');
-  await expect(attach).not.toBeChecked();
-  await attach.check();
-  await expect(dialog.locator('pre')).toContainText('New note saved');
-  await expect(dialog.locator('pre')).not.toContainText(
-    'Synthetic timing example',
-  );
-  await b('Done').click();
-  await expect(b('Review results')).toBeFocused();
+  await expect(dialog).toContainText('New note saved');
+  await expect(dialog).not.toContainText('Synthetic timing example');
   await b('Start another session').click();
-  await b('Stop and review').click();
-  await expect(help).toContainText('No events were recorded');
-  await b('Past sessions').click();
-  await dialog.locator('summary').nth(1).click();
-  await dialog.getByRole('button', { name: 'Contact support' }).click();
-  await expect(attach).not.toBeChecked();
-  await attach.check();
-  await expect(dialog.locator('pre')).toContainText('New note saved');
+  await b('Stop').click();
+  await expect(dialog).toContainText('No events were recorded');
+  await b('Done').click();
+  await expect(help).not.toContainText('complete');
+  await b('Privacy & diagnostics').click();
+  await b('Contact support').click();
+  const include = dialog.getByLabel('Include a troubleshooting session');
+  const rows = dialog.getByRole('checkbox', { name: /events?$/ });
+  await expect(rows).toHaveCount(2);
+  await expect(rows.first()).toBeDisabled();
+  const pos = await b('Send message').boundingBox();
+  await include.check();
+  await expect(rows.first()).not.toBeChecked();
+  await rows.first().check();
+  await rows.last().check();
+  await expect(rows.first()).not.toBeChecked();
+  expect(await b('Send with session').boundingBox()).toEqual(pos);
+  await include.uncheck();
+  await expect(rows.last()).not.toBeChecked();
+  await expect(rows.last()).toBeDisabled();
+  await expect(dialog.locator('pre')).toHaveCount(0);
 });
 
 test('timeout while Help is closed offers review without stealing editor focus', async ({
@@ -329,14 +331,125 @@ test('timeout while Help is closed offers review without stealing editor focus',
   await page.clock.fastForward(901000);
   await expect(capture).toBeFocused();
   await b('Review results').click();
-  await expect(page.getByRole('dialog')).toContainText(
-    'No events were recorded',
-  );
+  await expect(page.getByRole('dialog')).toContainText('Session results');
   await b('Done').click();
   await b('Show Help & support').click();
-  await expect(b('Try again')).toBeVisible();
-  await b('Recent problems').click();
+  await expect(b('Start troubleshooting')).toBeVisible();
+  await b('Start troubleshooting').click();
+  await capture.focus();
+  await page.clock.fastForward(901000);
+  await expect(capture).toBeFocused();
+  await expect(b('Review results')).toBeVisible();
+  await page.clock.fastForward(8100);
+  await expect(b('Review results')).toHaveCount(0);
+});
+
+test('Help stays still and records actual workspace changes without private text or keys', async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 1320, height: 720 });
+  await page.goto('/?fixture');
+  const b = (name: string) => page.getByRole('button', { name, exact: true });
+  await b('Show Help & support').click();
+  const help = page.locator('#workspace-help');
+  await expect(help.locator('details')).toHaveCount(0);
+  await expect(help).toContainText(/Scratchtree \d+\.\d+\.\d+/);
+  const layout = () =>
+    help
+      .locator('button')
+      .evaluateAll((els) => els.map((e) => e.getBoundingClientRect().toJSON()));
+  const initial = await layout();
+  await b('Start troubleshooting').click();
+  expect(await layout()).toEqual(initial);
+  for (const text of ['PRIVATE_TEST_1', 'PRIVATE_TEST_2']) {
+    await page.getByRole('textbox', { name: 'New note Markdown' }).fill(text);
+    await b('Save note').click();
+    await expect(page.getByText(text, { exact: true })).toBeVisible();
+  }
+  await page.getByText('PRIVATE_TEST_1', { exact: true }).click();
+  await page.keyboard.press('ArrowDown');
+  await page.keyboard.press('l');
+  await page
+    .getByRole('dialog', { name: 'Assign color' })
+    .getByRole('button', { name: 'Blue', exact: true })
+    .click();
+  await expect(page.locator('.color-palette')).toHaveCount(0);
+  await page.keyboard.press('ArrowRight');
   await expect(
-    page.getByRole('heading', { name: 'Recent problems' }),
-  ).toBeVisible();
+    page.getByRole('textbox', { name: 'New note Markdown' }),
+  ).toBeFocused();
+  await page.keyboard.press('Escape');
+  await page.keyboard.press('ArrowLeft');
+  await expect(page.getByText('PRIVATE_TEST_1', { exact: true })).toBeVisible();
+  expect(await layout()).toEqual(initial);
+  await b('Stop').click();
+  const dlg = page.getByRole('dialog');
+  for (const name of [
+    'Keyboard · Selected a note',
+    'Pointer · Note color changed',
+    'Keyboard · Entered selected note, turning it into a tree',
+    'Left empty tree',
+    'Focus moved to composer',
+  ])
+    await expect(dlg).toContainText(name);
+  await expect(dlg).not.toContainText(
+    /PRIVATE_TEST|ArrowDown|ArrowRight|ArrowLeft/,
+  );
+  expect((await dlg.boundingBox())!.height).toBeLessThanOrEqual(576);
+  await b('Done').click();
+  expect(await layout()).toEqual(initial);
+  await b('Privacy & diagnostics').click();
+  await b('Storage').click();
+  await expect(dlg).toContainText('Total notes');
+  await expect(dlg).not.toContainText('Characters');
+  await b('7 days ago').click();
+  await expect(dlg).toContainText('No totals');
+});
+
+test('History jumps between retained problems without scrolling the results controls', async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 800, height: 600 });
+  await page.addInitScript(() => {
+    const start = Date.now() - 820000;
+    const events = Array.from({ length: 500 }, (_, i) => ({
+      at: start + (i + 38) * 1500,
+      ...(i === 402
+        ? { code: 'saveFailed' }
+        : i === 403
+          ? { code: 'recovered' }
+          : i === 5
+            ? { code: 'edit', duration: 3 }
+            : i % 2
+              ? { action: 'note', input: 'keyboard' }
+              : { action: 'composer', input: 'pointer' }),
+    }));
+    localStorage.setItem(
+      'scratchtree.diagnostics.v1.sessions',
+      JSON.stringify([{ start, events, total: 537, end: start + 810000 }]),
+    );
+  });
+
+  await page.goto('/?fixture');
+  const b = (name: string | RegExp) =>
+    page.getByRole('button', { name, exact: true });
+  await b('No thanks').click();
+  await b('Show Help & support').click();
+  await b('Privacy & diagnostics').click();
+  await b('History').click();
+  await b(/537 events/).click();
+  const dialog = page.getByRole('dialog');
+  await expect(dialog).toContainText('first 37');
+  expect((await dialog.boundingBox())!.height).toBeLessThanOrEqual(480);
+  const current = dialog.locator('li[aria-current=true]');
+  await b(/1 error/).press('Enter');
+  await expect(current).toContainText('Error');
+  await expect(current).toBeInViewport();
+  await expect(dialog.getByText('Local writes recovered')).toBeInViewport();
+  await b(/1 slow save/).click();
+  await expect(current).toContainText('Slow save');
+  await expect(current).toBeInViewport();
+  await expect(b('Start another session')).toBeInViewport();
+  await page.keyboard.press('Escape');
+  await expect(dialog).toBeHidden();
 });

@@ -1,4 +1,5 @@
 mod desktop_update;
+mod diagnostic_size;
 mod external;
 pub mod files;
 pub mod model;
@@ -279,6 +280,7 @@ pub fn run() {
         .on_window_event(window_geometry::event)
         .invoke_handler(tauri::generate_handler![
             startup_show,
+            diagnostic_size::diagnostic_disk_bytes,
             external_open_url,
             clipboard_write_text,
             backup_read_text,

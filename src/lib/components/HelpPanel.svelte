@@ -1,10 +1,14 @@
 <script lang="ts">
-  import { onMount, tick } from 'svelte';
+  import { onMount } from 'svelte';
   import { version } from '../../../package.json';
   import { diagnostics } from '../diagnostics/runtime';
-  import { describe, type Incident } from '../diagnostics/model';
+  import {
+    describe,
+    eventCount,
+    type Troubleshooting,
+  } from '../diagnostics/model';
   import Icon from './Icon.svelte';
-
+  import TroubleshootingNotice from './TroubleshootingNotice.svelte';
   let {
     visible,
     blocked,
@@ -13,90 +17,67 @@
   }: {
     visible: boolean;
     blocked: boolean;
-    onactive: (running: boolean) => void;
-    onopen: (
-      page: 'History' | 'Sharing' | 'Support' | 'Storage',
-      source: HTMLElement,
-      section?: 'latest' | 'sessions' | 'problems',
-    ) => void;
+    onactive: (active: boolean) => void;
+    onopen: (source: HTMLElement, session?: Troubleshooting) => void;
   } = $props();
-
   const d = diagnostics();
-  let rail: HTMLElement;
-  let review = $state<HTMLButtonElement>();
-  let start: HTMLButtonElement;
-  let remaining = $state(0);
-  let notice = $state(false);
-  let noticeFocused = $state(false);
-  let problem = $state(false);
-  let events = $state.raw<Incident[]>();
-  let started = $state<number>();
-  const last = $derived(events?.at(-1));
-  const count = $derived(events?.length ?? 0);
-  const failures = $derived(
-    events?.filter(
-      ({ code }) =>
-        ![
-          'capture',
-          'draft',
-          'edit',
-          'confirmed',
-          'syncStarted',
-          'recovered',
-        ].includes(code),
-    ).length ?? 0,
-  );
-  const slow = $derived(
-    events?.filter(
-      ({ duration, queue }) => (duration ?? 0) >= 3 || (queue ?? 0) >= 3,
-    ).length ?? 0,
-  );
-
+  let rail: HTMLElement, control: HTMLButtonElement;
+  let remaining = $state(0),
+    total = $state(0),
+    latest = $state(''),
+    problem = $state(false);
+  let notice = $state.raw<Troubleshooting>();
+  let deadline = 0;
+  const running = $derived(remaining > 0);
   function refresh() {
-    const current = d.sessions.at(-1);
-    events = current?.events;
-    started = current?.start;
+    const session = d.sessions.at(-1);
+    if (deadline && !d.until && session && session.end === deadline)
+      notice = session;
+    if (!session || d.until || notice !== session) notice = undefined;
+    deadline = d.until;
+    remaining = deadline
+      ? Math.max(1, Math.ceil((deadline - Date.now()) / 1000))
+      : 0;
+    total = session?.total ?? 0;
+    const last = session?.events.at(-1);
+    latest = last ? describe(last) : 'Waiting for activity…';
     problem = d.problem;
-    const wasRunning = remaining > 0;
-    remaining = Math.max(0, Math.ceil((d.until - Date.now()) / 1000));
-    if (wasRunning !== !!remaining) {
-      onactive(!!remaining);
-      notice = wasRunning && !visible && !!current;
-    }
-    if (!current) notice = false;
+    onactive(!!deadline);
   }
   onMount(() => {
     d.prune();
     refresh();
     return d.subscribe(refresh);
   });
-  const running = $derived(remaining > 0);
   $effect(() => {
     if (!running) return;
-    const timer = setInterval(() => {
-      if (Date.now() >= d.until) d.stop();
+    const update = () => {
+      if (d.until && Date.now() >= d.until) d.stop();
       else refresh();
-    }, 1000);
-    return () => clearInterval(timer);
+    };
+    const timer = setInterval(update, 1000);
+    document.addEventListener('visibilitychange', update);
+    return () => {
+      clearInterval(timer);
+      document.removeEventListener('visibilitychange', update);
+    };
   });
   $effect(() => {
     if (visible) {
-      notice = false;
-      noticeFocused = false;
       rail.scrollIntoView({ block: 'nearest', inline: 'nearest' });
       d.prune();
     }
   });
-  $effect(() => {
-    if (!notice || noticeFocused) return;
-    const timer = setTimeout(() => (notice = false), 8000);
-    return () => clearTimeout(timer);
-  });
-  async function toggle() {
-    if (running) d.stop();
-    else d.start();
-    await tick();
-    if (visible) (running ? start : review)?.focus();
+  function toggle() {
+    if (!running) {
+      control.focus();
+      d.start();
+      return;
+    }
+    const entry = d.sessions.at(-1);
+    d.stop();
+    notice = undefined;
+    if (entry) onopen(control, entry);
   }
 </script>
 
@@ -108,268 +89,153 @@
 >
   <h2>Help &amp; support</h2>
   <section>
-    <h3 aria-live="polite">
-      {running
-        ? 'Troubleshooting in progress'
-        : events
-          ? 'Troubleshooting complete'
-          : 'Troubleshoot a problem'}
-    </h3>
-    {#if running}
-      <p class="timer">
-        {Math.floor(remaining / 60)}:{String(remaining % 60).padStart(2, '0')} remaining
-      </p>
-      <p>
-        Repeat the steps that caused the problem. You can close Help and keep
-        working. Stop when you’re done.
-      </p>
-      <p>{count} {count === 1 ? 'event' : 'events'} recorded</p>
-      {#if last}<p class="latest">{describe(last)}</p>{/if}
-    {:else if events && started !== undefined}
-      <p class="date">{new Date(started).toLocaleString()}</p>
-      {#if count}
-        <p>
-          {count}
-          {count === 1 ? 'event' : 'events'} recorded · {failures
-            ? failures + ' ' + (failures === 1 ? 'problem' : 'problems')
-            : 'No errors recorded'}{slow ? ' · ' + slow + ' slow' : ''}
-        </p>
+    <div class="slot">
+      {#if running}
+        <div class="row">
+          <strong>Troubleshooting</strong><time
+            >{Math.floor(remaining / 60)}:{String(remaining % 60).padStart(
+              2,
+              '0',
+            )}</time
+          >
+        </div>
+        <small>{eventCount(total)} recorded</small>
+        <p class="last" aria-live="polite">{latest}</p>
       {:else}
-        <p>
-          No events were recorded. Searching and opening panels don’t create
-          entries. Try saving a note, or describe the problem to support.
-        </p>
+        <p>Start a session, then repeat the steps that caused the problem.</p>
+        <small class="caption">Up to 15 minutes · Local only</small>
       {/if}
-      <button
-        class="primary"
-        bind:this={review}
-        disabled={blocked}
-        onclick={(e) => onopen('History', e.currentTarget, 'latest')}
-        >Review results</button
-      >
-    {:else}
-      <p>
-        Is saving or syncing slow or failing? Start a session, then repeat the
-        steps that caused the problem.
-      </p>
-    {/if}
-    {#if !events}
-      <p>
-        Scratchtree logs timings and errors for up to 15 minutes. You can stop
-        early.
-      </p>
-    {/if}
+    </div>
     <button
-      class:secondary={!!events && !running}
-      class:primary={running || !events}
-      bind:this={start}
+      data-session-control
+      class="primary"
       disabled={blocked}
-      onclick={toggle}
-      >{running
-        ? 'Stop and review'
-        : events
-          ? count
-            ? 'Start another session'
-            : 'Try again'
-          : 'Start troubleshooting'}</button
+      bind:this={control}
+      onclick={toggle}>{running ? 'Stop' : 'Start troubleshooting'}</button
     >
-    <p class="privacy">
-      Logs stay on this device for up to seven days. They exclude note text,
-      screenshots, and keystrokes. Sharing a log with support is optional.
-    </p>
-    {#if problem}<p class="warning" role="alert">
-        Diagnostic storage is unavailable. Results may be lost on restart.
-      </p>{/if}
   </section>
-  <div class="links">
+  <div class="privacy">
     <button
+      class="row"
       disabled={blocked}
-      onclick={(e) => onopen('History', e.currentTarget, 'sessions')}
-      >Past sessions <Icon name="chevron" /></button
-    >
-    <button
-      disabled={blocked}
-      onclick={(e) => onopen('History', e.currentTarget, 'problems')}
-      >Recent problems <Icon name="chevron" /></button
-    >
-    <button
-      disabled={blocked}
-      onclick={(e) => onopen('Support', e.currentTarget)}
-      >Contact support <Icon name="chevron" /></button
-    >
-  </div>
-  <div class="links">
-    <button
-      disabled={blocked}
-      onclick={(e) => onopen('Sharing', e.currentTarget)}
+      onclick={(e) => onopen(e.currentTarget)}
       >Privacy &amp; diagnostics <Icon name="chevron" /></button
     >
-    <button
-      disabled={blocked}
-      onclick={(e) => onopen('Storage', e.currentTarget)}
-      >Storage overview <Icon name="chevron" /></button
-    >
+    <small>Sharing, history, storage, and support requests</small>
   </div>
-  <details>
-    <summary>Markdown reference</summary>
-    <p>
-      <code>**Bold**</code><br /><code>*Italic*</code><br /><code
-        >~~Strikethrough~~</code
-      ><br /><code># Heading</code><br /><code>- List item</code><br /><code
-        >&gt; Quote</code
-      ><br /><code>[Link](https://example.com)</code>
-    </p>
-    <p>
-      Wrap inline code in backticks. Use three backticks on separate lines to
-      open and close a code block.
-    </p>
-  </details>
-  <details>
-    <summary>Storage and editor limits</summary>
-    <p>
-      Each note or draft can hold 1 MiB of Markdown. The complete backup,
-      including Trash and drafts, must fit within 10 MiB. A library can hold up
-      to 20,000 notes.
-    </p>
-    <p>
-      Search shows up to 50 matches. Workspace Undo keeps up to 100 changes
-      until you restart or replace the library.
-    </p>
-  </details>
-  <details>
-    <summary>About Scratchtree</summary>
-    <p>Scratchtree {version}</p>
-    <p>
-      Write Markdown notes and organize them into trees. Export a backup to keep
-      a separate copy of your notes and drafts.
-    </p>
-  </details>
+  {#if problem}<p role="alert">
+      This device couldn’t save diagnostic history or preferences.
+    </p>{/if}
+  <small class="version">Scratchtree {version}</small>
 </aside>
-{#if notice && !visible}
-  <div class="completion" role="status">
-    Troubleshooting complete
-    <button
-      disabled={blocked}
-      onfocus={() => (noticeFocused = true)}
-      onblur={() => (noticeFocused = false)}
-      onclick={(e) => {
-        onopen('History', e.currentTarget, 'latest');
-        notice = false;
-      }}>Review results</button
-    >
-  </div>
+{#if notice}
+  <TroubleshootingNotice
+    {blocked}
+    onexpire={() => (notice = undefined)}
+    onreview={() => {
+      onopen(control, notice);
+      notice = undefined;
+    }}
+  />
 {/if}
 
 <style>
   aside {
-    min-height: 0;
     min-width: 0;
+    min-height: 0;
     overflow: auto;
-    padding: 1rem;
-    border-left: 1px solid var(--rail-border);
     background: var(--panel);
+    border-left: 1px solid var(--rail-border);
+    padding: 1rem;
     font-size: 0.8rem;
     line-height: 1.45;
     overflow-wrap: anywhere;
+    --gap: 0.75rem;
   }
-  h2,
-  h3 {
-    margin: 0;
-    color: var(--heading);
+  aside:not([hidden]) {
+    display: flex;
+    flex-direction: column;
   }
   h2 {
     font-size: 1rem;
-    margin-bottom: 1.1rem;
-  }
-  h3 {
-    font-size: 0.86rem;
+    color: var(--heading);
+    margin: 0 0 1.1rem;
   }
   p {
-    margin: 0.45rem 0 0.65rem;
+    margin: 0;
     color: var(--secondary);
   }
-  .timer {
-    font-variant-numeric: tabular-nums;
-    font-weight: 600;
-    color: var(--focus);
-  }
-  .date,
-  .privacy {
+  small {
     font-size: 0.75rem;
-    color: var(--muted);
+    color: var(--secondary);
+    display: block;
+    margin-top: 0.25rem;
   }
-  .warning {
-    color: var(--error-text);
+  .slot {
+    display: flex;
+    flex-direction: column;
+    min-height: 9.5em;
+    padding-bottom: 0.55rem;
   }
-  .latest {
+  .caption {
+    margin-top: auto;
+    text-align: center;
+  }
+  .last {
     border-left: 2px solid var(--focus);
     padding-left: 0.5rem;
+    margin-top: 0.55rem;
+  }
+  time {
+    color: var(--focus);
+    font-variant-numeric: tabular-nums;
   }
   button {
     width: 100%;
     font-size: inherit;
-    padding: 0.45rem 0.5rem;
-  }
-  .secondary {
-    margin-top: 0.45rem;
   }
   .primary {
+    padding: 0.45rem 0.15rem;
     background: var(--focus);
     color: var(--canvas);
-    border-color: transparent;
     font-weight: 600;
+    border-color: transparent;
   }
   .primary:hover:enabled {
     background: var(--focus);
-    filter: brightness(1.1);
+    filter: brightness(1.12);
   }
-  .links {
-    border-top: 1px solid var(--divider);
-    padding: 0.45rem 0;
-  }
-  .links button {
+  .row {
     display: flex;
     align-items: center;
     justify-content: space-between;
+    gap: 0.2rem;
+  }
+  .privacy {
+    margin: var(--gap) 0 1rem;
+    padding-top: var(--gap);
+    border-top: 1px solid var(--divider);
+  }
+  .privacy button {
+    padding: 0;
     text-align: left;
-    gap: 0.25rem;
     background: transparent;
-    border-color: transparent;
-    padding-left: 0;
+    border: 0;
+    min-height: 1.4rem;
+    font-weight: 500;
   }
-  .links button:hover:enabled {
-    background: var(--control-hover);
+  .privacy button:hover:enabled {
+    color: var(--focus);
+    background: transparent;
   }
-  .links :global(.icon) {
-    width: 0.8rem;
-    height: 0.8rem;
+  .privacy :global(svg) {
+    width: 1rem;
+    height: 1rem;
     flex: none;
   }
-  details {
+  .version {
+    margin-top: auto;
+    padding-top: 0.75rem;
     border-top: 1px solid var(--divider);
-    padding: 0.65rem 0;
-  }
-  summary {
-    cursor: pointer;
-  }
-  code {
-    font-family: var(--code-font);
-    font-size: 0.75rem;
-  }
-  .completion {
-    position: absolute;
-    top: 0.75rem;
-    right: 0.75rem;
-    z-index: 5;
-    border: 1px solid var(--border);
-    background: var(--panel);
-    padding: 0.75rem;
-    font-size: 0.8rem;
-    box-shadow: 0 4px 12px var(--overlay-shadow);
-    border-radius: 0.4rem;
-  }
-  .completion button {
-    display: block;
-    margin-top: 0.4rem;
   }
 </style>

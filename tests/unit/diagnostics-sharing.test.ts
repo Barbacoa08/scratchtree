@@ -130,6 +130,8 @@ test('counts Unicode points and inherited Trash, including each active tree once
     characters: 2,
     trash: 2,
     bytes: 419,
+    savedBytes: 5,
+    trashBytes: 10,
   });
 });
 test('only explicit feedback fields reach Sentry', () => {
@@ -447,4 +449,48 @@ test('a hidden app does not reserve or send a monthly sample when a delayed lock
   }
   await d.flush();
   expect(send).toHaveBeenCalledTimes(1);
+});
+
+test('action events only enter explicit sessions, retain counts across reload, and expire on time', async () => {
+  const { d, send, advance, create, values } = fixture();
+  d.enable('health', true);
+  d.activity('enter', 'keyboard');
+  expect(d.sessions).toHaveLength(0);
+  d.start();
+  for (let i = 0; i < 537; i++) d.activity('promote', 'keyboard');
+  advance(901000);
+  d.activity('leave', 'pointer');
+  d.stop();
+  const s = create().sessions[0];
+  expect(s.events).toHaveLength(500);
+  expect(s.total).toBe(537);
+  expect(s.end).toBe(s.start + 900000);
+  expect(s.events[0]).toMatchObject({ action: 'promote', input: 'keyboard' });
+  expect(d.incidents).toHaveLength(0);
+  advance(day);
+  await d.flush();
+  expect(send).not.toHaveBeenCalled();
+  d.clear();
+  expect(create().sessions).toEqual([]);
+  expect(values.get('scratchtree.diagnostics.v1.sessions')).toBe('[]');
+});
+test('untrusted session fields never become free text or automatic counts', () => {
+  const { values, create } = fixture();
+  const at = day * 20000;
+  values.set(
+    'scratchtree.diagnostics.v1.sessions',
+    JSON.stringify([
+      {
+        start: at,
+        events: [
+          { at, action: 'PRIVATE' },
+          { at, action: 'enter', input: 'PRIVATE', id: 'PRIVATE' },
+          { at, code: 'draft', text: 'PRIVATE' },
+        ],
+      },
+    ]),
+  );
+  const { sessions } = create();
+  expect(sessions[0].events).toHaveLength(2);
+  expect(JSON.stringify(sessions)).not.toContain('PRIVATE');
 });

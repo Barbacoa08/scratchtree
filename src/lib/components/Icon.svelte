@@ -4,6 +4,10 @@
   }: {
     name:
       | 'help'
+      | 'storage'
+      | 'message'
+      | 'shield'
+      | 'history'
       | 'list'
       | 'back'
       | 'panel'
@@ -29,6 +33,18 @@
 
 <svg class="icon" viewBox="0 0 16 16" aria-hidden="true">
   {#if name === 'list'}<path d="M6 4h8M6 8h8M6 12h8M2 4h.2M2 8h.2M2 12h.2" />
+  {:else if name === 'shield'}<path
+      d="M8 1 14 3v4q0 5-6 8Q2 12 2 7V3Z M5.5 7.5 7.3 9.3 11 5.6"
+    />
+  {:else if name === 'history'}<path
+      d="M1.5 2v4h4M2 6a6.3 6.3 0 1 1 .8 6M8 4v4l3 2"
+    />
+  {:else if name === 'storage'}<ellipse cx="8" cy="3.5" rx="6" ry="2.25" /><path
+      d="M2 3.5v9c0 3 12 3 12 0v-9M2 8c0 3 12 3 12 0"
+    />
+  {:else if name === 'message'}<path
+      d="M3 2h10q2 0 2 2v6q0 2-2 2H6l-4 3V4q0-2 1-2ZM5 6h7M5 9h4"
+    />
   {:else if name === 'help'}<circle cx="8" cy="8" r="6.5" /><path
       d="M5.9 6a2.1 2.1 0 1 1 3.3 1.7Q8 8.4 8 9.4M8 11.6v.1"
     />

@@ -184,13 +184,18 @@ The **Status** section at the bottom of Details shows **Local only**, **Offline*
 
 ## Diagnostics and support
 
-Use the **?** button in the title bar to open **Help & support**. Choose **Recent problems** to look for a slow save or an error that already happened. **Storage overview** shows local totals and trends. The panel also includes Markdown examples, editor limits, and the app version. Keyboard shortcuts stay in **Details and shortcuts**.
+Open **?** in the title bar for **Help & support**. Choose **Start troubleshooting**, repeat the steps that caused the problem, and choose **Stop** to review the results. You can close Help while you work. A dot on **?** indicates an active session. After 15 minutes, recording stops automatically and a brief notification offers **Review results**.
 
-If saving or syncing is slow or failing, choose **Start troubleshooting**, then repeat the steps that caused the problem. You can close Help while you work. A dot on **?** means the session is running. Choose **Stop and review** when you finish, or let the session end after 15 minutes. Choose **Review results** to see the timings and outcomes. Searching or opening panels alone can leave the session empty. **Past sessions** keeps up to 20 sessions for up to seven days on this device.
+The session records timings, errors, and changes such as selecting notes, entering trees, moving focus, and assigning colors. It distinguishes keyboard and pointer actions without recording keys, note text, identifiers, or screenshots. Select an error or slow save count to jump to the corresponding step. Sessions stay on this device unless you explicitly attach one to a support request.
 
-Choose **Contact support** to describe a problem. To share a particular session, open it, choose **Contact support**, check **Include a troubleshooting session**, and review the attachment before sending. Session logs exclude note text, screenshots, and keystrokes.
+Open **Privacy & diagnostics** in Help for four options.
 
-Open **Privacy & diagnostics** in Help to manage automatic sharing. Health, storage, and approximate location sharing are independent and start off. Review lets you share all available categories, decline, or customize individual choices. Stop sharing turns off automatic reports. Support attachments and email replies are optional for each message. See [diagnostics and support](docs/DIAGNOSTICS.md) for availability, privacy, and setup.
+- **Sharing preferences** controls automatic reports. App health, approximate location, and storage trends start off and can be changed independently.
+- **History** shows troubleshooting sessions and recent problems. It keeps up to 20 sessions for seven days, with the latest 500 events from each. Clearing history also stops any active session.
+- **Storage** compares today's note counts and size estimates with readings from seven or 30 days ago.
+- **Contact support** lets you describe a problem. To attach a session, check **Include a troubleshooting session**, select one by date and time, and choose **Send with session**. Requesting a reply is optional.
+
+See [diagnostics and support](docs/DIAGNOSTICS.md) for availability, privacy, and setup. Keyboard shortcuts stay in **Details and shortcuts**.
 
 ## Persistence and backups
 
