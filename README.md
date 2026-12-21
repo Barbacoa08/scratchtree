@@ -193,7 +193,7 @@ Open **Privacy & diagnostics** in Help for four options.
 - **Sharing preferences** controls automatic reports. App health, approximate location, and storage trends start off and can be changed independently.
 - **History** shows troubleshooting sessions and recent problems. It keeps up to 20 sessions for seven days, with the latest 500 events from each. Clearing history also stops any active session.
 - **Storage** compares today's note counts and size estimates with readings from seven or 30 days ago.
-- **Contact support** lets you describe a problem. To attach a session, check **Include a troubleshooting session**, select one by date and time, and choose **Send with session**. Requesting a reply is optional.
+- **Contact support** lets you describe a problem. Check any completed sessions you want to include. The count above the list updates as you select or clear sessions. Leave all sessions unchecked to send just your message. Requesting a reply is optional.
 
 See [diagnostics and support](docs/DIAGNOSTICS.md) for availability, privacy, and setup. Keyboard shortcuts stay in **Details and shortcuts**.
 

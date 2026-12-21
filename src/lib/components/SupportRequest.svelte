@@ -23,14 +23,30 @@
   } = $props();
   let message = $state(''),
     reply = $state(false),
-    email = $state(''),
-    include = $state(false);
-  let selected = $state.raw<Troubleshooting>(),
+    email = $state('');
+  let selected = $state.raw<Troubleshooting[]>([]),
     status = $state(''),
     textarea: HTMLTextAreaElement;
   let addressAtSelection: string | undefined;
   let retry = $state.raw<{ payload: string; body: string }>();
-  const available = $derived(!!selected && sessions.includes(selected));
+  function toggleSession(entry: Troubleshooting, checked: boolean) {
+    selected = checked
+      ? [...selected, entry]
+      : selected.filter((s) => s !== entry);
+  }
+  // Never silently downgrade a request when history expires or is cleared.
+  function validateSelection(available: Troubleshooting[]) {
+    const retained = selected.filter((s) => available.includes(s));
+    if (retained.length === selected.length) return true;
+    selected = retained;
+    edit();
+    status =
+      'A selected session is no longer available. Review your selection before sending.';
+    return false;
+  }
+  $effect(() => {
+    if (!busy) validateSelection(sessions);
+  });
   function edit() {
     retry = undefined;
     status = '';
@@ -53,21 +69,19 @@
     }
     const d = diagnostics();
     d.prune();
-    const entry = selected;
-    if (include && (!entry || !d.sessions.includes(entry) || !available)) {
-      selected = undefined;
-      edit();
-      status = 'Choose an available session or turn off the attachment.';
-      return;
-    }
+    if (!validateSelection(d.sessions)) return;
     const report = {
       kind: 'support' as const,
       message: message.trim(),
       email: reply ? email.trim() : undefined,
-      attachments:
-        include && entry
-          ? [attachment('troubleshooting.json', entry.events)]
-          : [],
+      attachments: selected.map((entry, index) =>
+        attachment(
+          selected.length === 1
+            ? 'troubleshooting.json'
+            : `troubleshooting-${index + 1}.json`,
+          entry.events,
+        ),
+      ),
     };
     busy = true;
     let ok = false;
@@ -88,8 +102,7 @@
     if (ok) {
       message = '';
       toggleReply(false);
-      selected = undefined;
-      include = false;
+      selected = [];
       retry = undefined;
       status = 'Report sent. Thank you.';
       await tick();
@@ -119,30 +132,18 @@
       ></textarea></label
     >
     <small>Leave out note contents and sensitive information.</small>
-    <label
-      ><input
-        type="checkbox"
-        disabled={!sessions.length && !include}
-        checked={include}
-        onchange={(e) => {
-          include = e.currentTarget.checked;
-          selected = undefined;
-        }}
-      /> Include a troubleshooting session</label
-    >
-    <fieldset
-      class="sessions"
-      aria-label="Troubleshooting sessions"
-      disabled={!include}
-    >
+    <div class="session-heading">
+      <span id="support-sessions">Include a troubleshooting session</span>
+      <span role="status" aria-atomic="true">{selected.length} selected</span>
+    </div>
+    <fieldset class="sessions" aria-labelledby="support-sessions">
       <div>
         {#each sessions as entry (entry)}
           <label
             ><input
               type="checkbox"
-              checked={selected === entry}
-              onchange={(e) =>
-                (selected = e.currentTarget.checked ? entry : undefined)}
+              checked={selected.includes(entry)}
+              onchange={(e) => toggleSession(entry, e.currentTarget.checked)}
             />{sessionLabel(entry)}</label
           >
         {:else}<p>No completed sessions yet.</p>{/each}
@@ -166,7 +167,7 @@
     <details>
       <summary>How your report is handled</summary>
       <p>
-        Support receives your message, any selected session, and your reply
+        Support receives your message, any selected sessions, and your reply
         address if provided. Session events include actions, timing, and errors.
         They exclude note text, identifiers, and keystrokes. This request leaves
         automatic sharing unchanged.
@@ -178,28 +179,22 @@
       </p>
     </details>
     <div class="send">
-      <small aria-live="polite"
-        >{include
-          ? available
-            ? '1 attachment'
-            : 'Select a session'
-          : 'No attachments'}</small
-      >
       <button
         class="primary"
         aria-describedby="support-retention"
         disabled={!configured ||
           busy ||
           !message.trim() ||
-          (include && !available) ||
           (reply && !email.trim())}
         >{busy
           ? 'Sending…'
           : retry
             ? 'Retry'
-            : include
-              ? 'Send with session'
-              : 'Send message'}</button
+            : selected.length === 0
+              ? 'Send message'
+              : selected.length === 1
+                ? 'Send with session'
+                : 'Send with sessions'}</button
       >
     </div>
   </fieldset>
@@ -257,15 +252,22 @@
     overscroll-behavior: contain;
     scrollbar-gutter: stable;
   }
-  .sessions:disabled {
-    background: var(--control);
+  .session-heading {
+    margin: 0.85rem 0 0.25rem;
+    display: flex;
+    align-items: baseline;
+    gap: 0.6rem;
+    justify-content: space-between;
+    color: var(--foreground);
+    font-size: 0.88rem;
   }
-  .sessions:disabled div {
-    overflow: hidden;
-  }
-  .sessions:disabled label {
+  .session-heading [role='status'] {
     color: var(--secondary);
-    cursor: default;
+    font-size: 0.82rem;
+    font-variant-numeric: tabular-nums;
+    white-space: nowrap;
+    min-width: 11ch;
+    text-align: right;
   }
   .sessions label {
     display: flex;
@@ -293,9 +295,7 @@
   .send {
     display: flex;
     align-items: center;
-    justify-content: space-between;
-    flex-wrap: wrap;
-    gap: 0.4rem;
+    justify-content: flex-end;
   }
   form .send button {
     min-width: min(100%, 10.5rem);

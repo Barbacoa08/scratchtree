@@ -56,6 +56,8 @@ test('diagnostics invitation, private history, support, and keyboard dismissal',
   ).toBeFocused();
   await button('Overview').click();
   await button('Contact support').click();
+  await expect(dialog.getByText('0 selected')).toBeVisible();
+  await expect(dialog.getByText('No completed sessions yet.')).toBeVisible();
   await expect(button('Send message')).toHaveAccessibleDescription(/30 days/i);
   await expect(dialog.getByRole('textbox')).toHaveCount(1);
   await dialog.getByRole('checkbox', { name: /like a reply/i }).check();
@@ -66,7 +68,7 @@ test('diagnostics invitation, private history, support, and keyboard dismissal',
   await expect(button('Review')).toHaveCount(0);
   expect(sent).toEqual([]);
 });
-test('support sends just the reviewed attachment and optional editable reply address', async ({
+test('support sends only the checked sessions with an optional editable reply address', async ({
   page,
 }) => {
   test.skip(
@@ -83,6 +85,25 @@ test('support sends just the reviewed attachment and optional editable reply add
       headers: { 'access-control-allow-origin': '*' },
       body: '{}',
     });
+  });
+  await page.addInitScript(() => {
+    const now = Date.now();
+    localStorage.setItem(
+      'scratchtree.diagnostics.v1.sessions',
+      JSON.stringify(
+        ['palette', 'groups', 'sidebar', 'dialog', 'help', 'trash', 'root']
+          .map((action, i) => {
+            const start = now - (i + 1) * 60000;
+            return {
+              start,
+              end: start + 1000,
+              total: 1,
+              events: [{ at: start, action, input: 'keyboard' }],
+            };
+          })
+          .reverse(),
+      ),
+    );
   });
   await page.goto('/?fixture&authFixture');
   const b = (name: string) => page.getByRole('button', { name, exact: true });
@@ -121,22 +142,34 @@ test('support sends just the reviewed attachment and optional editable reply add
   await dialog
     .getByRole('textbox', { name: /Reply address/ })
     .fill('reply@example.invalid');
-  await dialog.getByLabel('Include a troubleshooting session').check();
-  await dialog
-    .getByRole('checkbox', { name: /events?$/ })
-    .first()
-    .check();
+  const choices = dialog.getByRole('group', {
+    name: 'Include a troubleshooting session',
+  });
+  const rows = choices.getByRole('checkbox');
+  await expect(rows).toHaveCount(8);
+  await expect(dialog.getByText('0 selected')).toBeVisible();
+  await rows.first().check();
+  await rows.last().press('Space');
+  await expect(rows.first()).toBeChecked();
+  await expect(rows.last()).toBeChecked();
+  await expect(dialog.getByText('2 selected')).toBeVisible();
   expect(posts).toHaveLength(0);
-  await b('Send with session').click();
-  await expect(
-    dialog.getByRole('checkbox', { name: /events?$/ }).first(),
-  ).toBeChecked();
+  await b('Send with sessions').click();
+  await expect(b('Retry')).toBeVisible();
+  await expect(choices.getByRole('checkbox', { checked: true })).toHaveCount(2);
   await b('Retry').click();
   await expect(dialog.getByText(/Report sent/)).toBeVisible();
   expect(posts).toHaveLength(2);
   expect(posts[1]).toEqual(posts[0]);
   expect(posts[0].url).toContain('/api/2/');
   expect(posts[0].body).toContain('New note saved');
+  expect(posts[0].body).toContain('Opened Root');
+  expect(posts[0].body).not.toContain('Opened Trash');
+  expect(posts[0].body.match(/"type":"attachment"/g)).toHaveLength(2);
+  expect(posts[0].body).toContain('troubleshooting-1.json');
+  expect(posts[0].body).toContain('troubleshooting-2.json');
+  await expect(dialog.getByText('0 selected')).toBeVisible();
+  await expect(choices.getByRole('checkbox', { checked: true })).toHaveCount(0);
   expect(posts[0].body).toContain('reply@example.invalid');
   expect(posts[0].body).not.toMatch(
     /PRIVATE_|private@|user_id|breadcrumb|replay|stacktrace/,
@@ -299,20 +332,31 @@ test('a session keeps running with Help closed and shows results without attachi
   await expect(help).not.toContainText('complete');
   await b('Privacy & diagnostics').click();
   await b('Contact support').click();
-  const include = dialog.getByLabel('Include a troubleshooting session');
-  const rows = dialog.getByRole('checkbox', { name: /events?$/ });
+  const group = dialog.getByRole('group', {
+    name: 'Include a troubleshooting session',
+  });
+  const rows = group.getByRole('checkbox');
+  await expect(
+    dialog.getByRole('checkbox', { name: 'Include a troubleshooting session' }),
+  ).toHaveCount(0);
   await expect(rows).toHaveCount(2);
-  await expect(rows.first()).toBeDisabled();
-  const pos = await b('Send message').boundingBox();
-  await include.check();
-  await expect(rows.first()).not.toBeChecked();
+  await expect(rows.first()).toBeEnabled();
+  await expect(dialog.getByText('0 selected')).toBeVisible();
+  const pos = await group.boundingBox();
+  const reply = dialog.getByRole('checkbox', { name: /like a reply/i });
+  const replyPos = await reply.boundingBox();
   await rows.first().check();
+  await expect(dialog.getByText('1 selected')).toBeVisible();
+  await expect(b('Send with session')).toBeVisible();
   await rows.last().check();
-  await expect(rows.first()).not.toBeChecked();
-  expect(await b('Send with session').boundingBox()).toEqual(pos);
-  await include.uncheck();
-  await expect(rows.last()).not.toBeChecked();
-  await expect(rows.last()).toBeDisabled();
+  await expect(rows.first()).toBeChecked();
+  await expect(dialog.getByText('2 selected')).toBeVisible();
+  expect(await group.boundingBox()).toEqual(pos);
+  expect(await reply.boundingBox()).toEqual(replyPos);
+  await rows.first().uncheck();
+  await rows.last().uncheck();
+  await expect(dialog.getByText('0 selected')).toBeVisible();
+  await expect(b('Send message')).toBeVisible();
   await expect(dialog.locator('pre')).toHaveCount(0);
   await b('Done').click();
   await b('Start troubleshooting').click();
@@ -519,4 +563,69 @@ test('navigation remembers keyboard input through a delayed checkpoint and subse
   await expect(page.getByRole('dialog')).toContainText(
     'Keyboard · Entered selected note, turning it into a tree',
   );
+});
+
+test('Retry discards expired attachments and asks for review before sending the remaining session', async ({
+  page,
+}) => {
+  test.skip(
+    !process.env.SCRATCHTREE_HEALTH_DSN?.includes('@o0.ingest.us.sentry.io/'),
+    'Requires synthetic endpoints',
+  );
+  const now = Date.now();
+  await page.clock.setFixedTime(now);
+  await page.addInitScript((now) => {
+    const sessions = ['trash', 'root'].map((action, i) => {
+      const start = now - (i === 0 ? 7 * 86400000 - 10000 : 10000);
+      return {
+        start,
+        end: start + 1000,
+        total: 1,
+        events: [{ at: start, action, input: 'keyboard' }],
+      };
+    });
+    localStorage.setItem(
+      'scratchtree.diagnostics.v1.sessions',
+      JSON.stringify(sessions),
+    );
+  }, now);
+  const posts: string[] = [];
+  await page.route('https://**/*', async (route) => {
+    if (route.request().method() === 'POST')
+      posts.push(route.request().postData() ?? '');
+    await route.fulfill({
+      status: posts.length === 1 ? 503 : 200,
+      headers: { 'access-control-allow-origin': '*' },
+      body: '{}',
+    });
+  });
+  await page.goto('/?fixture');
+  const b = (name: string) => page.getByRole('button', { name, exact: true });
+  await b('No thanks').click();
+  await b('Show Help & support').click();
+  await b('Privacy & diagnostics').click();
+  await b('Contact support').click();
+  const message = page.getByLabel('What happened?');
+  await message.fill('Synthetic problem');
+  const rows = page
+    .getByRole('group', { name: 'Include a troubleshooting session' })
+    .getByRole('checkbox');
+  await rows.first().check();
+  await rows.last().check();
+  await b('Send with sessions').click();
+  await expect(b('Retry')).toBeVisible();
+  await page.clock.setFixedTime(now + 20000);
+  await b('Retry').click();
+  await expect(
+    page.getByText(/A selected session is no longer available/),
+  ).toBeVisible();
+  expect(posts).toHaveLength(1);
+  await expect(rows).toHaveCount(1);
+  await expect(rows.first()).toBeChecked();
+  await expect(message).toHaveValue('Synthetic problem');
+  await b('Send with session').click();
+  await expect(page.getByText(/Report sent/)).toBeVisible();
+  expect(posts).toHaveLength(2);
+  expect(posts[1]).toContain('Opened Root');
+  expect(posts[1]).not.toContain('Opened Trash');
 });

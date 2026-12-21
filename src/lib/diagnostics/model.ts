@@ -123,7 +123,8 @@ export const channels = ['health', 'storage', 'location'] as const;
 export type Channel = (typeof channels)[number];
 export type Counts = Record<string, number>;
 export type Attachment = {
-  filename: 'incident.json' | 'troubleshooting.json';
+  filename:
+    'incident.json' | 'troubleshooting.json' | `troubleshooting-${number}.json`;
   text: string;
 };
 export type Report =
