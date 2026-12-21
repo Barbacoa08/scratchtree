@@ -38,6 +38,7 @@ export interface Incident {
   code: Code;
   duration?: number;
   queue?: number;
+  totalBand?: number;
 }
 // Interaction vocabulary is deliberately separate from reportable health codes.
 export const actions = {
@@ -83,7 +84,9 @@ export interface Troubleshooting {
 export function problemKind(event: SessionEvent) {
   if ('action' in event) return;
   if (['capture', 'edit', 'draft'].includes(event.code))
-    return (event.duration ?? 0) >= 3 || (event.queue ?? 0) >= 3
+    return (event.duration ?? 0) >= 3 ||
+      (event.queue ?? 0) >= 3 ||
+      (event.totalBand ?? 0) >= 3
       ? 'slow'
       : undefined;
   if (
@@ -215,7 +218,8 @@ export function describe(event: SessionEvent) {
   return (
     labels[event.code] +
     (event.duration === undefined ? '' : ' · ' + bands[event.duration]) +
-    (event.queue === undefined ? '' : ' · Queued ' + bands[event.queue])
+    (event.queue === undefined ? '' : ' · Queued ' + bands[event.queue]) +
+    (event.totalBand === undefined ? '' : ' · Total ' + bands[event.totalBand])
   );
 }
 export function summaryLabel(key: string) {

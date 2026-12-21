@@ -106,7 +106,7 @@
     Support: 'Describe a problem or share a session',
   });
   function incidentKey(e: Incident) {
-    return [e.at, e.code, e.duration, e.queue].join('/');
+    return [e.at, e.code, e.duration, e.queue, e.totalBand].join('/');
   }
   const related = $derived.by(() => {
     const byTime = new Map<string, Troubleshooting>();

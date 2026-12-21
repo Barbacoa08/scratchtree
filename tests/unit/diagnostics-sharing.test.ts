@@ -5,6 +5,7 @@ import {
   measure,
   type Sink,
 } from '../../src/lib/diagnostics/service';
+import { problemKind, describe } from '../../src/lib/diagnostics/model';
 import { envelope } from '../../src/lib/diagnostics/sentry';
 import { emptyWorkspace, type Item } from '../../src/lib/domain/notes';
 
@@ -510,4 +511,16 @@ test('clearing history prevents parked windows from restoring an old recording',
   d.start();
   d.stop();
   expect(create().sessions).toHaveLength(1);
+});
+
+test('split queue and write delays still yield a slow-save jump after reload', () => {
+  const { d, create } = fixture();
+  d.start();
+  d.record('capture', 600, 1200);
+  d.stop();
+  const saved = create();
+  const event = saved.sessions[0].events[0];
+  expect(saved.incidents[0]).toEqual(event);
+  expect(problemKind(event)).toBe('slow');
+  expect(describe(event)).toContain('Total 1–4.9 s');
 });

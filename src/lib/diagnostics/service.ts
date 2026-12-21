@@ -66,7 +66,11 @@ function recent(
       validNumber(row.queue) && row.queue < bands.length
         ? row.queue
         : undefined;
-    return [{ at: row.at, code: row.code as Code, duration, queue }];
+    const totalBand =
+      validNumber(row.totalBand) && row.totalBand < bands.length
+        ? row.totalBand
+        : undefined;
+    return [{ at: row.at, code: row.code as Code, duration, queue, totalBand }];
   });
 }
 function readSession(row: Troubleshooting, time: number): Troubleshooting {
@@ -524,7 +528,9 @@ export class Diagnostics {
       total !== undefined && ms !== undefined
         ? band(Math.max(0, total - ms))
         : undefined;
-    const row = { at, code, duration, queue };
+    const totalBand =
+      total === undefined ? undefined : band(Math.max(0, total));
+    const row = { at, code, duration, queue, totalBand };
     const normal = code === 'syncStarted' || timings.some((t) => t === code);
     const kind =
       code === 'draft' || code === 'draftFailed' || draftFailure

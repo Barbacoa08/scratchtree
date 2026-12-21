@@ -111,8 +111,13 @@
       class="primary"
       disabled={blocked}
       bind:this={control}
-      onclick={toggle}>{running ? 'Stop' : 'Start troubleshooting'}</button
+      onclick={toggle}
     >
+      <span class:reserve={running} aria-hidden={running}
+        >Start troubleshooting</span
+      >
+      {#if running}<span>Stop</span>{/if}
+    </button>
   </section>
   <div class="privacy">
     <button
@@ -171,12 +176,24 @@
     display: block;
     margin-top: 0.25rem;
   }
+  section {
+    container-type: inline-size;
+  }
+  .slot .row {
+    flex-wrap: wrap;
+    overflow-wrap: normal;
+  }
   .slot {
     display: flex;
     flex-direction: column;
     height: 9.5em;
     overflow: auto;
     padding-bottom: 0.55rem;
+  }
+  @container (width < 13em) {
+    .slot {
+      height: 13em;
+    }
   }
   .slot > * {
     flex: none;
@@ -198,7 +215,16 @@
     width: 100%;
     font-size: inherit;
   }
+  .primary span {
+    grid-area: 1/1;
+  }
+  .reserve {
+    visibility: hidden;
+  }
   .primary {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+    place-items: center;
     padding: 0.45rem 0.15rem;
     background: var(--focus);
     color: var(--canvas);

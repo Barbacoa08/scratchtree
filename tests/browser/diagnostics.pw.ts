@@ -423,6 +423,14 @@ test('Help stays still and records actual workspace changes without private text
   await expect(dlg).not.toContainText('Characters');
   await b('7 days ago').click();
   await expect(dlg).toContainText('No totals');
+  await b('Done').click();
+  await page.addStyleTag({ content: 'html {font-size: 150% !important}' });
+  const enlarged = await layout();
+  await b('Start troubleshooting').click();
+  expect(await layout()).toEqual(enlarged);
+  await b('Stop').click();
+  await b('Done').click();
+  expect(await layout()).toEqual(enlarged);
 });
 
 test('History jumps between retained problems without scrolling the results controls', async ({
