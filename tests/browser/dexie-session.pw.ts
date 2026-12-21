@@ -17,6 +17,15 @@ for (const scenario of [
   'cold',
   'staging-access',
   'staging-early-payment',
+  'first-payment-delayed',
+  'first-payment-reopen',
+  'first-payment-manage',
+  'first-payment-sleep',
+  'first-payment-restart',
+  'first-payment-close',
+  'first-payment-offline',
+  'first-payment-signout',
+  'first-payment-declined',
   'staging-offline-startup',
   'staging-expiry-rebind',
   'staging-setup-restart',
@@ -61,6 +70,12 @@ for (const scenario of [
   'late-buffer',
 ]) {
   test('persistent session: ' + scenario, async ({ page }) => {
+    if (scenario.startsWith('first-payment-')) {
+      await page.clock.install();
+      await page.exposeFunction('advancePaymentClock', (ms: number) =>
+        page.clock.fastForward(ms),
+      );
+    }
     await page.goto('/?fixture');
     await expect(async () => {
       await page.evaluate(async () => {

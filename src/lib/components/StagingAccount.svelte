@@ -9,6 +9,7 @@
   import SyncPlanPicker from './SyncPlanPicker.svelte';
   import { openExternal } from '../platform/actions';
   import {
+    checkingFirstPayment,
     type StagingBillingPort,
     type StagingGrant,
     type StagingOffer,
@@ -389,7 +390,12 @@
       <div class="heading">
         <h2 id={headingId} tabindex="-1" bind:this={heading}>Sync account</h2>
         {#if view}
-          <span class="badge" data-kind={view.kind} aria-live="polite">
+          <span
+            class="badge"
+            data-kind={view.kind}
+            aria-live="polite"
+            aria-atomic="true"
+          >
             {#if view.kind === 'expired'}<svg
                 aria-hidden="true"
                 class="icon"
@@ -404,6 +410,11 @@
                     : 'check'}
               />{/if}
             {view.label}
+            {#if grant?.earlyStatus === 'failed' && view.canManage}
+              <span class="sr-only"
+                >. Choose Manage subscription to update your payment method.</span
+              >
+            {/if}
           </span>
         {/if}
       </div>
@@ -517,6 +528,12 @@
             <p>
               Sync is paused. Update your payment method to finish subscribing.
               You can keep editing locally.
+            </p>
+          {:else if checkingFirstPayment(grant)}
+            <p>
+              Payment confirmation can take a minute or longer. You can keep
+              editing locally. Sync will resume automatically once your payment
+              is confirmed.
             </p>
           {:else}
             <p>

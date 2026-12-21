@@ -92,6 +92,14 @@ export interface StagingGrant {
   setupEndsAt?: string | null;
 }
 
+export function checkingFirstPayment(grant: StagingGrant) {
+  return (
+    grant.state === 'checking-renewal' &&
+    !!grant.earlyId &&
+    grant.earlyStatus !== 'failed'
+  );
+}
+
 type Identity = {
   subject: string;
   token: string;

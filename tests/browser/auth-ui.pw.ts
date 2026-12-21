@@ -1275,3 +1275,50 @@ test('early subscription confirms zero due, binds the original date, and allows 
   await dialog.getByRole('button', { name: 'Confirm cancellation' }).click();
   await expect(dialog.getByText('Trial active')).toBeVisible();
 });
+
+test('first payment processing explains automatic recovery until a definitive decline', async ({
+  page,
+}) => {
+  const dialog = await accountDialog(page, {
+    state: 'checking-renewal',
+    canSync: false,
+    earlyId: 'synthetic',
+    earlyStatus: 'collecting',
+    offer: 'standard-monthly',
+    canManage: true,
+    canCheckout: false,
+  });
+  await expect(dialog.getByText('Checking first payment')).toBeVisible();
+  await expect(dialog.getByText('resume automatically')).toBeVisible();
+  await expect(dialog.getByText('keep editing locally')).toBeVisible();
+  await page.evaluate(() =>
+    (window as any).authUiFixture.setGrant({ earlyStatus: 'failed' }),
+  );
+  await expect(dialog.getByText('First payment failed')).toBeVisible();
+  await expect(dialog.getByText('resume automatically')).toHaveCount(0);
+  await expect(dialog.getByText(/Update your payment method/)).toBeVisible();
+});
+
+test('first payment announces the recovery action without moving focus', async ({
+  page,
+}) => {
+  const dialog = await accountDialog(page, {
+    state: 'checking-renewal',
+    earlyId: 'synthetic',
+    earlyStatus: 'scheduled',
+    canCheckout: false,
+    canSync: false,
+    canManage: true,
+  });
+  const close = dialog.getByRole('button', { name: 'Close' });
+  await close.focus();
+  await page.evaluate(() =>
+    (window as any).authUiFixture.setGrant({ earlyStatus: 'failed' }),
+  );
+  await expect(
+    dialog
+      .locator('[aria-live="polite"]')
+      .filter({ hasText: 'First payment failed' }),
+  ).toContainText('Manage subscription');
+  await expect(close).toBeFocused();
+});

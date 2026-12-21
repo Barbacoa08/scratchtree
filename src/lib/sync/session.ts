@@ -21,6 +21,7 @@ import { digest, libraryIdForUser } from './intents';
 import { reconcileTransfer } from './rejoin';
 import {
   createStagingAccount,
+  checkingFirstPayment,
   type StagingBillingPort,
   type StagingGrant,
 } from './staging-account';
@@ -52,6 +53,9 @@ function queue() {
     return run;
   };
 }
+const firstPaymentInterval = 10_000;
+const firstPaymentWindow = 120_000;
+const slowCheckInterval = 60_000;
 const cacheWaitMessage =
   'The local sync storage is still opening. Finish any permission prompt, then retry.';
 const inactive = () =>
@@ -92,6 +96,7 @@ export class PersistentSession {
   >();
   private grantTimer?: ReturnType<typeof setTimeout>;
   private grantDeadline?: number;
+  private pausedCheckStart?: number;
   private receiptState: SyncState = {
     state: 'local-only',
     lastConfirmed: null,
@@ -143,8 +148,11 @@ export class PersistentSession {
             await this.refreshGrant(true);
           }),
         checkout: (quote) =>
-          this.paymentLink((identity) => service.checkout(identity, quote)),
-        manage: () => this.paymentLink((identity) => service.manage(identity)),
+          this.paymentLink('checkout', (identity) =>
+            service.checkout(identity, quote),
+          ),
+        manage: () =>
+          this.paymentLink('manage', (identity) => service.manage(identity)),
       };
     }
     const host: AuthHost = {
@@ -412,6 +420,7 @@ export class PersistentSession {
           .lifecycle(() => session.enableTransport(a.account!))
           .catch((error) => {
             if (session.closed || session.automatic) return;
+            if (!session.grant) session.scheduleGrantCheck();
             session.transportError =
               error instanceof Error && error.message === cacheWaitMessage
                 ? cacheWaitMessage
@@ -640,6 +649,7 @@ export class PersistentSession {
     };
   }
   private paymentLink(
+    action: 'checkout' | 'manage',
     request: (
       identity: ReturnType<PersistentSession['identity']>,
     ) => Promise<string>,
@@ -648,10 +658,27 @@ export class PersistentSession {
     return this.lifecycle(async () => {
       await this.restorePausedCache();
       const identity = this.identity(this.billingDatabase());
-      if (!grant || this.grant !== grant || grant.subject !== identity.subject)
+      const current = this.grant;
+      // A background status check may have returned an equivalent reservation
+      // while Manage waited in the queue. Checkout still needs the exact quote.
+      const sameReservation =
+        action === 'manage' &&
+        grant?.canManage &&
+        current?.canManage &&
+        grant.earlyId &&
+        grant.earlyId === current.earlyId &&
+        grant.subject === current.subject &&
+        grant.version === current.version &&
+        grant.state === current.state &&
+        grant.earlyStatus === current.earlyStatus;
+      if (
+        !grant ||
+        (!sameReservation && current !== grant) ||
+        grant.subject !== identity.subject
+      )
         throw inactive();
       const url = await request(identity);
-      if (this.grant !== grant) throw inactive();
+      if (this.grant !== current) throw inactive();
       return url;
     });
   }
@@ -668,6 +695,16 @@ export class PersistentSession {
     requestedAt = Date.now(),
     requestedAtMonotonic = performance.now(),
   ) {
+    // A failed provider read cannot supersede a confirmed decline for this attempt.
+    if (
+      grant?.earlyStatus === 'unknown' &&
+      grant.earlyId &&
+      this.grant?.earlyStatus === 'failed' &&
+      this.grant.earlyId === grant.earlyId &&
+      this.grant.subject === grant.subject
+    ) {
+      grant = { ...grant, earlyStatus: 'failed' };
+    }
     this.grant = grant;
     this.grantRequestedAtMonotonic = requestedAtMonotonic;
     this.grantDeadline = grant?.accessUntil
@@ -682,19 +719,62 @@ export class PersistentSession {
   }
   private scheduleGrantCheck() {
     clearTimeout(this.grantTimer);
+    if (this.automatic || this.activation.mode !== 'attached')
+      this.pausedCheckStart = undefined;
     const grant = this.grant;
     const deadline = this.grantDeadline;
     const account = this.activation.account;
     if (
-      !this.automatic ||
-      !account ||
-      !grant?.canSync ||
-      deadline === undefined
+      this.closed ||
+      !this.accountService ||
+      this.activation.mode !== 'attached' ||
+      !account
     )
       return;
+    const current = () =>
+      !this.closed &&
+      this.grant === grant &&
+      this.activation.mode === 'attached' &&
+      this.activation.account === account;
+
+    const recheck = () => {
+      void this.lifecycle(async () => {
+        if (!current() || this.automatic) return;
+        await this.refreshGrant();
+      }).catch((error) => {
+        if (!current() || this.automatic) return;
+        this.scheduleGrantCheck();
+        this.transportError =
+          this.needsCacheReopen && error instanceof Error
+            ? error.message
+            : 'Could not check sync access. Your work is retained.';
+        this.presentStatus();
+      });
+    };
+    if (!this.automatic) {
+      // An offline startup may have no grant, and another device can subscribe
+      // while we still hold the original trial. Keep the timer through a paid
+      // response until the transport actually reopens.
+      if (
+        grant &&
+        !checkingFirstPayment(grant) &&
+        grant.state !== 'trial' &&
+        grant.state !== 'paid'
+      )
+        return;
+      const now = Date.now();
+      this.pausedCheckStart ??= Math.min(now, deadline ?? now);
+      const elapsed = now - this.pausedCheckStart;
+      this.grantTimer = setTimeout(
+        recheck,
+        elapsed < firstPaymentWindow ? firstPaymentInterval : slowCheckInterval,
+      );
+      return;
+    }
+    if (!grant?.canSync || deadline === undefined) return;
     const wait = Math.min(86400000, Math.max(0, deadline - Date.now()));
     this.grantTimer = setTimeout(() => {
-      if (this.closed || this.grant !== grant || !this.automatic) return;
+      if (!current() || !this.automatic) return;
       if (Date.now() < deadline) {
         this.scheduleGrantCheck();
         return;
@@ -702,22 +782,7 @@ export class PersistentSession {
       // Close before waiting on the lifecycle queue or IndexedDB. Both may
       // be busy or fail while the old SDK client would otherwise keep syncing.
       this.pauseTransport();
-      void this.lifecycle(async () => {
-        if (
-          this.closed ||
-          this.grant !== grant ||
-          this.activation.account !== account
-        )
-          return;
-        await this.refreshGrant();
-      }).catch((error) => {
-        if (this.closed || this.activation.account !== account) return;
-        this.transportError =
-          this.needsCacheReopen && error instanceof Error
-            ? error.message
-            : 'Could not check sync access. Your work is retained.';
-        this.presentStatus();
-      });
+      recheck();
     }, wait);
   }
   private pauseTransport() {
