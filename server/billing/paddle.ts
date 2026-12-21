@@ -1,5 +1,7 @@
+import { earlyPaddle, type EarlyBilling } from './early';
 import {
   isAccountKey,
+  InvalidBillingLocation,
   isReservationId,
   parseBillingEvent,
   providerId,
@@ -137,6 +139,7 @@ async function verifiedErrorCode(response: Response) {
 }
 
 interface PaddleOptions {
+  early?: Pick<EarlyBilling, 'enabled' | 'catalog'>;
   key: string;
   checkoutUrl?: string;
   catalog: Catalog;
@@ -160,6 +163,8 @@ function matchesItem(value: unknown, offer: Offer) {
   if (!Array.isArray(value) || value.length !== 1) return false;
   const item = record(value[0]);
   const price = record(item?.price);
+  const trial = record(price?.trial_period);
+  const limits = record(price?.quantity);
   const unit = record(price?.unit_price);
   const cadence = record(price?.billing_cycle);
   return (
@@ -167,7 +172,16 @@ function matchesItem(value: unknown, offer: Offer) {
     price?.id === offer.priceId &&
     price.product_id === offer.productId &&
     price.tax_mode === 'internal' &&
-    price.trial_period === null &&
+    (offer.cardless
+      ? trial?.interval === 'month' &&
+        trial.frequency === 1 &&
+        trial.requires_payment_method === false &&
+        limits?.minimum === 1 &&
+        limits.maximum === 1 &&
+        (!price.unit_price_overrides ||
+          (Array.isArray(price.unit_price_overrides) &&
+            !price.unit_price_overrides.length))
+      : price.trial_period === null) &&
     unit?.amount === String(offer.amount) &&
     unit.currency_code === 'USD' &&
     cadence?.frequency === 1 &&
@@ -320,6 +334,40 @@ function terminalTransaction(
     : null;
 }
 
+// A canceled subscription may retain a past-due first invoice. Only a
+// terminal set of attempts proves that it cannot fund another paid period.
+function terminalFirstFailure(
+  row: Record<string, unknown>,
+  offer: Offer,
+  end: number,
+  canceledAt: number,
+) {
+  const dates = period(row.billing_period);
+  if (
+    !dates ||
+    dates.periodStart !== end ||
+    !Number.isFinite(canceledAt) ||
+    !matchesTotals(row.details, offer) ||
+    proration(row) ||
+    !Array.isArray(row.payments)
+  )
+    return false;
+  if (row.status === 'canceled' && !row.payments.length) return true;
+  return (
+    (row.status === 'past_due' || row.status === 'canceled') &&
+    firstFailedAttempt(row.payments, end, canceledAt) !== undefined &&
+    row.payments.every((value) => {
+      const attempt = record(value);
+      const at = timestamp(attempt?.created_at);
+      return (
+        ['error', 'canceled', 'dropped'].includes(String(attempt?.status)) &&
+        at >= end &&
+        at <= canceledAt
+      );
+    })
+  );
+}
+
 export function sandboxPaymentPage(value: string | undefined) {
   if (!value) return;
   try {
@@ -376,6 +424,13 @@ export function createPaddleBilling(options: PaddleOptions) {
         httpStatus: response.status,
         ...(paddleCode ? { paddleCode } : {}),
       });
+      if (
+        body &&
+        url.pathname.endsWith('/addresses') &&
+        response.status === 400 &&
+        (paddleCode === 'invalid_field' || paddleCode === 'bad_request')
+      )
+        throw new InvalidBillingLocation();
       throw Error('Paddle Sandbox request failed.');
     }
     try {
@@ -395,7 +450,7 @@ export function createPaddleBilling(options: PaddleOptions) {
       );
     return data;
   };
-  async function list(path: string) {
+  async function list(path: string, strict = false) {
     const data: Record<string, unknown>[] = [];
     let next: string | undefined = path;
     for (let page = 0; next && page < 3; page++) {
@@ -408,6 +463,8 @@ export function createPaddleBilling(options: PaddleOptions) {
         data.push(row);
       }
       const pagination = record(record(response.meta)?.pagination);
+      if (strict && typeof pagination?.has_more !== 'boolean')
+        throw Error('Incomplete Paddle history.');
       if (pagination?.has_more === true && typeof pagination.next !== 'string')
         throw Error('Invalid Paddle pagination.');
       next =
@@ -630,7 +687,12 @@ export function createPaddleBilling(options: PaddleOptions) {
     )
       return null;
     const offer = await quote(binding.accountKey, binding.reservationId);
-    if (!offer || !matchesItem(transaction.items, offer)) return null;
+    if (
+      !offer ||
+      !matchesItem(transaction.items, offer) ||
+      (offer.cardless && transaction.origin !== 'subscription_recurring')
+    )
+      return null;
     if (
       event.type === 'transaction.canceled' &&
       transaction.status === 'canceled' &&
@@ -852,6 +914,16 @@ export function createPaddleBilling(options: PaddleOptions) {
   }
   return {
     customer,
+    early:
+      options.early &&
+      earlyPaddle(
+        options.early,
+        one,
+        (path) => list(path, true),
+        matchesItem,
+        settlement,
+        terminalFirstFailure,
+      ),
     async listEvents(from: number, to: number, after?: string) {
       const types = [
         ...completedEvents,

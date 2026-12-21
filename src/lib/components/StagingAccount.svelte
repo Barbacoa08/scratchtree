@@ -1,9 +1,15 @@
 <script lang="ts">
   import { onMount, tick } from 'svelte';
-  import { timestampPresentation } from '../domain/timestamps';
+  import {
+    setupLead,
+    cancellationLead,
+    cancelBefore,
+  } from '../sync/checkout-policy';
+  import { accountView, planFor, rate } from '../sync/account-view';
+  import SyncPlanPicker from './SyncPlanPicker.svelte';
   import { openExternal } from '../platform/actions';
   import {
-    stagingOffers,
+    checkingFirstPayment,
     type StagingBillingPort,
     type StagingGrant,
     type StagingOffer,
@@ -24,32 +30,155 @@
   let open = $state(false);
   let busy = $state('');
   let error = $state('');
-  let offer = $state<StagingOffer>('standard-monthly');
+  let offer = $state<StagingOffer | null>(null);
+  let expanded = $state(false);
+  let confirmingCancel = $state(false);
+  let cancelButton = $state<HTMLButtonElement>();
+  let keepButton = $state<HTMLButtonElement>();
+  async function confirmCancel(value: boolean) {
+    confirmingCancel = value;
+    handoff = undefined;
+    const owner = generation;
+    await tick();
+    if (open && owner === generation)
+      (value ? keepButton : cancelButton)?.focus();
+  }
+  let serverNow = $state(0);
+  let needsConfirmation = $state(false);
+  let monotonicAnchor = 0;
+  const view = $derived(
+    grant && !needsConfirmation ? accountView(grant, serverNow) : undefined,
+  );
+  const selected = $derived(planFor(offer));
+  const cancelUntil = $derived(
+    grant?.state === 'trial' && grant.trialEndsAt
+      ? Date.parse(grant.trialEndsAt) - cancellationLead
+      : 0,
+  );
+  const mayCancel = $derived(!!grant?.earlyId && cancelUntil > serverNow);
   let handoff = $state<{ url: string; label: string }>();
+  let body = $state<HTMLDivElement>();
   let trigger: HTMLButtonElement;
   let openPaymentButton = $state<HTMLButtonElement>();
   let heading = $state<HTMLHeadingElement>();
   let generation = 0;
   let awaitReturn = false;
   const headingId = $props.id();
-  const labels = {
-    setup: 'Setting up sync',
-    trial: 'Trial active',
-    paid: 'Subscription active',
-    grace: 'Payment retry window',
-    lifetime: 'Lifetime access',
-    'checking-renewal': 'Checking renewal',
-    expired: 'Sync paused',
-  } as const;
-  const canCheckout = $derived(
-    grant?.canCheckout ?? (grant?.state === 'expired' && !!grant.trialEndsAt),
-  );
-  const purchased = $derived(
-    stagingOffers.find(({ id }) => id === grant?.offer),
-  );
+  function localTime(iso: string) {
+    const date = new Date(iso);
+    const zone = new Intl.DateTimeFormat().resolvedOptions().timeZone;
+    const day = new Intl.DateTimeFormat('en-US', {
+      dateStyle: 'long',
+      timeZone: zone,
+    }).format(date);
+    const clock = new Intl.DateTimeFormat('en-US', {
+      timeZone: zone,
+      hour: 'numeric',
+      minute: '2-digit',
+      second: date.getSeconds() ? '2-digit' : undefined,
+      timeZoneName: 'longGeneric',
+    });
+    const time = clock
+      .formatToParts(date)
+      .map((part) =>
+        part.type === 'timeZoneName' && zone === 'America/Chicago'
+          ? 'US Central'
+          : part.value,
+      )
+      .join('');
+    return day + ' at ' + time;
+  }
+  function resetOffer(next?: StagingGrant) {
+    handoff = undefined;
+    confirmingCancel = false;
+    offer =
+      next?.state === 'expired' || next?.earlyStatus === 'pending'
+        ? (planFor(next.offer)?.id ?? null)
+        : null;
+    expanded = next?.state === 'expired' && !offer;
+  }
+  function receive(
+    next: StagingGrant | undefined,
+    requestedAtMonotonic = performance.now(),
+  ) {
+    if (
+      grant?.subject !== next?.subject ||
+      grant?.version !== next?.version ||
+      grant?.state !== next?.state ||
+      grant?.canCheckout !== next?.canCheckout ||
+      grant?.canSubscribeEarly !== next?.canSubscribeEarly ||
+      grant?.earlyId !== next?.earlyId ||
+      grant?.earlyStatus !== next?.earlyStatus ||
+      grant?.firstChargeAt !== next?.firstChargeAt ||
+      grant?.canManage !== next?.canManage ||
+      grant?.offer !== next?.offer ||
+      grant?.retainUntil !== next?.retainUntil ||
+      grant?.cloudCopy !== next?.cloudCopy ||
+      grant?.canSync !== next?.canSync ||
+      grant?.accessUntil !== next?.accessUntil
+    ) {
+      generation++;
+      busy = '';
+      error = '';
+      resetOffer(next);
+    }
+    if (grant?.state !== next?.state || grant?.subject !== next?.subject)
+      body?.scrollTo(0, 0);
+    grant = next;
+    needsConfirmation = false;
+    monotonicAnchor = requestedAtMonotonic;
+    updateClock();
+  }
+  function updateClock() {
+    if (!grant) return;
+    serverNow =
+      Date.parse(grant.serverTime) +
+      Math.max(0, performance.now() - monotonicAnchor);
+  }
+  function checkDeadline() {
+    const previous = view;
+    updateClock();
+    if (!mayCancel) confirmingCancel = false;
+    if (
+      previous?.kind !== view?.kind ||
+      previous?.canCheckout !== view?.canCheckout ||
+      (previous?.kind === 'expired' &&
+        view?.kind === 'expired' &&
+        previous.recovery !== view.recovery)
+    ) {
+      generation++;
+      handoff = undefined;
+      busy = '';
+      void refresh();
+    }
+  }
+  $effect(() => {
+    if (!open || !grant) return;
+    const deadline =
+      grant.state === 'expired' ? grant.retainUntil : grant.accessUntil;
+    if (!deadline) return;
+    const next =
+      grant.state === 'trial' && view?.canCheckout
+        ? Date.parse(deadline) - setupLead
+        : mayCancel
+          ? cancelUntil
+          : Date.parse(deadline);
+    const remaining = next - serverNow;
+    if (remaining <= 0) return;
+    const timer = setTimeout(
+      checkDeadline,
+      Math.min(86400000, Math.ceil(remaining)),
+    );
+    return () => clearTimeout(timer);
+  });
+  function select(id: StagingOffer) {
+    handoff = undefined;
+    offer = id;
+    error = '';
+  }
 
   onMount(() => {
-    const unsubscribe = billing.subscribe((next) => (grant = next));
+    const unsubscribe = billing.subscribe(receive);
     return () => {
       generation++;
       unsubscribe();
@@ -67,6 +196,8 @@
 
   function show() {
     generation++;
+    updateClock();
+    resetOffer(grant);
     open = true;
     onmodalchange(true);
     void refresh();
@@ -75,6 +206,7 @@
   function close() {
     generation++;
     open = false;
+    awaitReturn = false;
     busy = '';
     error = '';
     handoff = undefined;
@@ -110,8 +242,33 @@
     await run('Restarting sync setup…', () => billing.resumeSetup());
   }
 
+  async function cancelEarly() {
+    const id = grant?.earlyId;
+    checkDeadline();
+    if (!id || busy || !confirmingCancel || !mayCancel) return;
+    handoff = undefined;
+    const focused = document.activeElement;
+    await run('Canceling subscription…', () => billing.cancelEarly(id));
+    await tick();
+    if (
+      open &&
+      !focused?.isConnected &&
+      document.activeElement === document.body
+    )
+      heading?.focus();
+  }
   async function preparePayment(kind: 'checkout' | 'manage') {
-    if (busy) return;
+    checkDeadline();
+    const choice = offer;
+    const early = grant?.state === 'trial';
+    const end = grant?.trialEndsAt;
+    if (kind === 'checkout' && early && !end) return;
+    if (
+      busy ||
+      !view ||
+      (kind === 'checkout' ? !choice || !view.canCheckout : !view.canManage)
+    )
+      return;
     const owner = generation;
     const initiatingFocus = document.activeElement;
     let newerFocus = false;
@@ -123,9 +280,27 @@
     handoff = undefined;
     try {
       const url = await run('Preparing your payment link…', () =>
-        kind === 'checkout' ? billing.checkout(offer) : billing.manage(),
+        kind === 'checkout' && choice
+          ? billing.checkout(
+              early
+                ? {
+                    offer: choice,
+                    mode: 'deferred',
+                    firstChargeAt: end!,
+                    cancelBefore: cancelBefore(Date.parse(end!)),
+                    dueTodayCents: 0,
+                  }
+                : {
+                    offer: choice,
+                    mode: 'immediate',
+                    firstChargeAt: null,
+                    dueTodayCents: planFor(choice)!.cents,
+                  },
+            )
+          : billing.manage(),
       );
-      if (!url || owner !== generation) return;
+      checkDeadline();
+      if (!url || owner !== generation || choice !== offer) return;
       handoff = {
         url,
         label:
@@ -141,13 +316,14 @@
         (document.activeElement === document.body ||
           document.activeElement === initiatingFocus)
       )
-        openPaymentButton?.focus({ preventScroll: true });
+        openPaymentButton?.focus();
     } finally {
       document.removeEventListener('focusin', observeFocus);
     }
   }
 
   async function openPayment() {
+    checkDeadline();
     const payment = handoff;
     if (!payment) return;
     const launched = await run('Opening your browser…', async () => {
@@ -160,14 +336,35 @@
     }
   }
 
+  function resume() {
+    if (!grant || grant.state === 'lifetime') return;
+    // Monotonic time can pause while a device sleeps. Do not promise coverage
+    // again until this session receives a new server timestamp.
+    needsConfirmation = true;
+    generation++;
+    busy = '';
+    handoff = undefined;
+    if (open && document.visibilityState === 'visible') {
+      awaitReturn = false;
+      void refresh();
+    }
+  }
   function refreshOnReturn() {
-    if (!open || !awaitReturn) return;
+    if (!open) return;
+    checkDeadline();
+    if (!awaitReturn) return;
     awaitReturn = false;
     void refresh();
   }
 </script>
 
-<svelte:window onfocus={refreshOnReturn} />
+<svelte:window
+  onfocus={refreshOnReturn}
+  onpageshow={(e) => {
+    if (e.persisted) resume();
+  }}
+/>
+<svelte:document onvisibilitychange={resume} />
 
 <div class="auth-footer">
   <button bind:this={trigger} type="button" disabled={blocked} onclick={show}>
@@ -175,15 +372,13 @@
   </button>
 </div>
 
-{#snippet dated(label: string, iso: string)}
-  {@const date = timestampPresentation(Date.parse(iso), 'created')}
-  <dt>{label}</dt>
-  <dd><time datetime={date.datetime}>{date.label}</time></dd>
+{#snippet dated(iso: string)}
+  <time datetime={iso}>{localTime(iso)}</time>
 {/snippet}
 
 {#if open}
   <dialog
-    class="auth-dialog"
+    class="auth-dialog account-dialog"
     aria-labelledby={headingId}
     use:mountDialog
     oncancel={(event) => {
@@ -191,133 +386,370 @@
       close();
     }}
   >
-    <h2 id={headingId} tabindex="-1" bind:this={heading}>Sync account</h2>
-    {#if grant}
-      <p>{grant.email} · {labels[grant.state]}</p>
-      <dl>
-        {#if purchased}<dt>Subscription</dt>
-          <dd>{purchased.name}, {purchased.price} {purchased.cadence}</dd>
-        {/if}
-        {#if grant.trialEndsAt || (grant.state === 'trial' && grant.accessUntil)}
-          {@render dated(
-            'Trial ends',
-            (grant.trialEndsAt || grant.accessUntil)!,
-          )}
-        {/if}
-        {#if grant.setupEndsAt && !grant.trialEndsAt}
-          {@render dated(
-            grant.state === 'setup' ? 'Setup ends' : 'Setup ended',
-            grant.setupEndsAt,
-          )}
-        {/if}
-        {#if grant.state === 'grace' && grant.accessUntil}
-          {@render dated('Payment retry window ends', grant.accessUntil)}
-        {:else if grant.state !== 'trial' && grant.accessUntil && (grant.trialEndsAt || !grant.setupEndsAt)}
-          {@render dated(
-            grant.canSync ? 'Sync access through' : 'Sync access ended',
-            grant.accessUntil,
-          )}
-        {/if}
-        {#if grant.renewsAt}{@render dated('Renews', grant.renewsAt)}{/if}
-        {#if grant.paymentFailedAt}{@render dated(
-            'Payment failed',
-            grant.paymentFailedAt,
-          )}{/if}
-        {#if grant.retainUntil}{@render dated(
-            'Cloud copy recoverable until',
-            grant.retainUntil,
-          )}{/if}
-      </dl>
-      {#if !grant.canSync}<p>
-          You can keep editing and exporting your notes on this device.
-        </p>{/if}
-      {#if grant.canResumeSetup}
-        <button type="button" disabled={!!busy} onclick={restartSetup}
-          >Restart sync setup</button
-        >
-      {/if}
-      {#if grant.state === 'trial' || canCheckout}
-        <fieldset disabled={!!busy}>
-          <legend>Sandbox sync offers</legend>
-          <p>Standard and Generous include the same sync access.</p>
-          {#each stagingOffers as choice (choice.id)}
-            <label>
-              <input
-                type="radio"
-                bind:group={offer}
-                value={choice.id}
-                onchange={() => (handoff = undefined)}
-              />
-              {choice.name}, {choice.price}
-              {choice.cadence}
-            </label>
-          {/each}
-          {#if grant.state === 'trial'}<p>
-              You can subscribe when your trial ends.
-            </p>{/if}
-          <button
-            type="button"
-            disabled={!canCheckout}
-            onclick={() => preparePayment('checkout')}
+    <header>
+      <div class="heading">
+        <h2 id={headingId} tabindex="-1" bind:this={heading}>Sync account</h2>
+        {#if view}
+          <span
+            class="badge"
+            data-kind={view.kind}
+            aria-live="polite"
+            aria-atomic="true"
           >
-            Continue to checkout
-          </button>
-        </fieldset>
+            {#if view.kind === 'expired'}<svg
+                aria-hidden="true"
+                class="icon"
+                viewBox="0 0 16 16"
+                ><circle cx="8" cy="8" r="6.5" /><path d="M6 5v6m4-6v6" /></svg
+              >
+            {:else}<Icon
+                name={view.kind === 'grace'
+                  ? 'warning'
+                  : view.kind === 'checking' || view.kind === 'setup'
+                    ? 'sync'
+                    : 'check'}
+              />{/if}
+            {view.label}
+            {#if grant?.earlyStatus === 'failed' && view.canManage}
+              <span class="sr-only"
+                >. Choose Manage subscription to update your payment method.</span
+              >
+            {/if}
+          </span>
+        {/if}
+      </div>
+      {#if grant}<p class="email">{grant.email}</p>{/if}
+    </header>
+    <div class="account-body" bind:this={body}>
+      {#if needsConfirmation && !busy}
+        <p>
+          Refresh status to confirm your coverage. You can still edit and export
+          your notes locally.
+        </p>
+      {:else if grant && view}
+        <div class="plan-summary">
+          <span class="calendar"
+            ><svg aria-hidden="true" viewBox="0 0 24 24" class="icon"
+              ><rect x="3" y="5" width="18" height="16" rx="2" /><path
+                d="M7 3v4m10-4v4M3 10h18m-13 5h3"
+              /></svg
+            ></span
+          >
+          <div>
+            <h3>
+              {#if view.kind === 'trial'}{grant.trialTerm === '30-days'
+                  ? '30-day'
+                  : 'One-month'} free trial
+              {:else if view.plan}{view.plan.name} plan
+              {:else if view.kind === 'setup'}Sync setup
+              {:else if view.kind === 'lifetime'}Complimentary sync
+              {:else if view.kind === 'expired' && view.trialOnly}Free trial
+              {:else}Online sync{/if}
+            </h3>
+            {#if view.date}<p>
+                {view.dateLabel}
+                {@render dated(view.date)}
+              </p>{/if}
+          </div>
+          {#if view.plan}<strong class="price">{rate(view.plan)}</strong>{/if}
+        </div>
+        {#if view.kind === 'trial'}
+          {#if view.canCheckout}
+            <p>
+              Subscribe now and keep your full trial. You can also wait and keep
+              writing locally for free.
+            </p>
+          {:else}
+            <p>
+              You won’t be charged automatically. When your trial ends, you can
+              subscribe to keep syncing or keep writing locally for free.
+            </p>
+          {/if}
+        {:else if view.kind === 'pending'}
+          <p>
+            {#if view.canCheckout}
+              Finish adding your payment method or cancel this setup to choose
+              another plan.
+            {:else}
+              Payment setup is unavailable. Refresh your status or cancel the
+              unfinished setup.
+            {/if}
+            Your trial end stays the same.
+          </p>
+        {:else if view.kind === 'scheduled'}
+          {#if !grant.earlyId}
+            <p>Use Manage subscription to check your cancellation options.</p>
+          {/if}
+        {:else if view.kind === 'grace' && grant.accessUntil}
+          <p class="notice warning">
+            <strong>Sync is still on.</strong> To keep syncing, update your
+            payment method before
+            <strong>{@render dated(grant.accessUntil)}</strong>.
+          </p>
+          <p>If sync pauses, you can still edit your notes on this device.</p>
+        {:else if view.kind === 'expired'}
+          <div class="notice paused">
+            {#if view.recovery === 'in-window' && grant.retainUntil}
+              <p>
+                Renew before <strong>{@render dated(grant.retainUntil)}</strong> to
+                recover your cloud copy. We keep it for 180 days after sync pauses.
+              </p>
+            {:else if view.recovery === 'unavailable'}
+              <p>The previous cloud copy can’t be restored.</p>
+            {:else}
+              {#if view.recovery === 'elapsed'}<p>
+                  <strong>The 180-day recovery period has ended.</strong>
+                </p>{/if}
+              <p>
+                We can’t confirm whether your cloud copy is available. Refresh
+                status or contact support.
+              </p>
+            {/if}
+          </div>
+          <p>
+            You can still edit and export notes on this device for free. Changes
+            stay on this device while sync is paused.
+          </p>
+          {#if view.recovery !== 'in-window'}
+            <p>Scratchtree Support · support@barbajoe.tech</p>
+          {:else if !view.canCheckout && !view.canManage}
+            <p>Checkout is currently unavailable.</p>
+          {/if}
+        {:else if view.kind === 'setup'}
+          {#if view.canResume}
+            <button type="button" disabled={!!busy} onclick={restartSetup}
+              >Restart sync setup</button
+            >
+          {:else if !grant.canSync}<p>
+              Sync setup is unavailable. Your notes are still on this device.
+            </p>{/if}
+        {:else if view.kind === 'checking'}
+          {#if grant.earlyStatus === 'failed'}
+            <p>
+              Sync is paused. Update your payment method to finish subscribing.
+              You can keep editing locally.
+            </p>
+          {:else if checkingFirstPayment(grant)}
+            <p>
+              Payment confirmation can take a minute or longer. You can keep
+              editing locally. Sync will resume automatically once your payment
+              is confirmed.
+            </p>
+          {:else}
+            <p>
+              Refresh status to check your coverage. You can keep editing
+              locally.
+            </p>
+          {/if}
+        {/if}
+        {#if view.kind === 'trial' || (view.kind === 'expired' && view.canCheckout)}
+          <SyncPlanPicker
+            bind:expanded
+            selected={offer}
+            disabled={!!busy}
+            selectable={view.canCheckout}
+            onselect={select}
+            summary={view.plan
+              ? 'Compare or change plans'
+              : 'Sync plans and pricing'}
+          />
+        {/if}
+        {#if grant.state === 'trial' && view.canCheckout && selected && grant.trialEndsAt}
+          <p>
+            <strong>US$0 today.</strong> First payment of {selected.price} on {@render dated(
+              grant.trialEndsAt,
+            )}, then {rate(selected)} until canceled.
+          </p>
+        {/if}
+        {#if cancelUntil && ((view.canCheckout && selected) || grant.earlyId)}
+          {#if cancelUntil > serverNow}
+            <p>
+              Cancel before {@render dated(new Date(cancelUntil).toISOString())} to
+              avoid your first payment.
+            </p>
+          {:else}
+            <p>
+              The cancellation window has closed. Refresh status after the trial
+              ends.
+            </p>
+          {/if}
+        {/if}
+        {#if mayCancel && grant.earlyStatus !== 'canceling'}
+          {#if confirmingCancel}
+            <p>
+              Cancel this subscription and keep the rest of your free trial?
+            </p>
+            <div class="actions">
+              <button
+                type="button"
+                disabled={!!busy}
+                bind:this={keepButton}
+                onclick={() => confirmCancel(false)}>Keep subscription</button
+              >
+              <button type="button" disabled={!!busy} onclick={cancelEarly}
+                >Confirm cancellation</button
+              >
+            </div>
+          {:else}
+            <button
+              type="button"
+              disabled={!!busy}
+              bind:this={cancelButton}
+              onclick={() => confirmCancel(true)}>Cancel subscription</button
+            >
+          {/if}
+        {/if}
+        {#if !confirmingCancel && (view.canManage || view.canCheckout)}
+          <div class="actions">
+            {#if view.canManage}
+              <button
+                type="button"
+                class:primary={view.kind === 'grace'}
+                disabled={!!busy}
+                onclick={() => preparePayment('manage')}
+                >{view.kind === 'expired'
+                  ? 'Manage billing'
+                  : 'Manage subscription'}
+                <span aria-hidden="true">↗</span></button
+              >
+            {/if}
+            {#if view.canCheckout && (!handoff || grant.state !== 'trial')}
+              <button
+                type="button"
+                class="primary checkout"
+                disabled={!!busy || !selected}
+                onclick={() => preparePayment('checkout')}
+                >{grant.state === 'trial'
+                  ? grant.earlyId
+                    ? 'Resume checkout'
+                    : 'Subscribe early'
+                  : 'Checkout'}{selected ? ' · ' + rate(selected) : ''}</button
+              >
+            {/if}
+          </div>
+          <p class="sandbox">Paddle Sandbox · No real charges</p>
+        {/if}
+        {#if handoff}
+          <button
+            bind:this={openPaymentButton}
+            class="primary"
+            type="button"
+            disabled={!!busy}
+            onclick={openPayment}>{handoff.label}</button
+          >
+        {/if}
       {/if}
-      {#if grant.canManage}
-        <button
-          type="button"
-          disabled={!!busy}
-          onclick={() => preparePayment('manage')}>Manage subscription</button
-        >
-      {/if}
-      {#if handoff}<button
-          bind:this={openPaymentButton}
-          type="button"
-          disabled={!!busy}
-          onclick={openPayment}>{handoff.label}</button
-        >{/if}
-    {/if}
-    <p role="status" aria-live="polite">
-      {busy ||
-        (handoff
-          ? handoff.label === 'Open checkout in browser'
-            ? 'Checkout is ready. Open checkout in browser.'
-            : 'Subscription portal is ready. Open subscription portal.'
-          : '')}
-    </p>
-    {#if error}<p role="alert">{error}</p>{/if}
+      <p role="status" aria-live="polite">
+        {busy ||
+          (handoff
+            ? handoff.label === 'Open checkout in browser'
+              ? 'Checkout is ready. Open checkout in browser.'
+              : 'Subscription portal is ready. Open subscription portal.'
+            : '')}
+      </p>
+      {#if error}<p role="alert">{error}</p>{/if}
+    </div>
     <div class="auth-actions">
-      <button type="button" onclick={close}>Close</button>
-      <button type="button" disabled={!!busy} onclick={refresh}
-        >Refresh account status</button
+      <button
+        class="start-action"
+        type="button"
+        disabled={!!busy}
+        onclick={refresh}><Icon name="sync" /> Refresh status</button
+      >
+      <button
+        class:primary={view?.kind !== 'grace' && view?.kind !== 'expired'}
+        type="button"
+        onclick={close}>Close</button
       >
     </div>
   </dialog>
 {/if}
 
 <style>
-  dialog {
-    max-block-size: min(85dvh, 48rem);
-    overflow-y: auto;
+  .heading,
+  .plan-summary,
+  .actions {
+    display: flex;
+    align-items: center;
+    gap: 0.7rem;
+    flex-wrap: wrap;
   }
-  dl {
-    display: grid;
-    grid-template-columns: auto 1fr;
-    gap: 0.375rem 0.75rem;
+  .heading {
+    justify-content: space-between;
   }
-  dd {
-    margin: 0;
+  .email,
+  .plan-summary p,
+  .sandbox {
+    font-size: 0.875rem;
+    color: var(--detail);
+    margin-top: 0.2rem;
   }
-  fieldset {
-    margin: 0.75rem 0;
-    padding: 0.75rem;
+  .badge,
+  .calendar,
+  dialog button {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 0.4rem;
   }
-  label {
-    display: block;
-    margin-block: 0.375rem;
+  .badge {
+    font-size: 0.8125rem;
+    font-weight: 600;
+    padding: 0.3rem 0.68rem;
+    border-radius: 1.25rem;
+    color: light-dark(#215841, #b4efce);
+    background: light-dark(#deeee6, #204532);
   }
-  fieldset button {
-    margin-block-start: 0.5rem;
+  .badge[data-kind='checking'],
+  .badge[data-kind='setup'],
+  .calendar {
+    color: var(--action);
+    background: light-dark(#e8f0f9, #30455d);
+  }
+  .badge[data-kind='grace'],
+  .warning {
+    color: light-dark(#774507, #ffdb9c);
+    background: light-dark(#fff1d6, #513611);
+  }
+  .badge[data-kind='expired'],
+  .paused {
+    color: light-dark(#8c3329, #ffcdc6);
+    background: light-dark(#fbe7e4, #522927);
+  }
+  .notice {
+    padding: 0.85rem;
+    border-radius: 0.45rem;
+  }
+  .calendar {
+    width: 2.65rem;
+    height: 2.65rem;
+    border-radius: 0.55rem;
+    flex: none;
+  }
+  .calendar .icon {
+    width: 1.5rem;
+    height: 1.5rem;
+  }
+  .plan-summary > div {
+    flex: 1 1 10rem;
+  }
+  .price {
+    margin-inline-start: auto;
+    align-self: flex-start;
+  }
+  .actions button:only-child,
+  .actions .checkout {
+    flex: 1 1 auto;
+  }
+  .sandbox {
+    text-align: center;
+    font-size: 0.8rem;
+    margin-top: -0.4rem;
+  }
+  [role='status']:empty {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
   }
 </style>

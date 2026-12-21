@@ -1947,7 +1947,7 @@ html[data-theme='light'] .note-card.done .markdown-view {
 .auth-dialog h2 {
   margin: 0 0 0.5rem;
 }
-.auth-dialog input {
+.auth-dialog input:not([type='radio']) {
   width: 100%;
 }
 .auth-actions {
@@ -2009,7 +2009,7 @@ html[data-theme='light'] .note-card.done .markdown-view {
   color: var(--muted);
   font-size: 0.75rem;
 }
-.auth-dialog input:disabled {
+.auth-dialog input:not([type='radio']):disabled {
   opacity: 0.55;
   background: var(--panel);
   border-style: dashed;
@@ -2070,4 +2070,195 @@ html[data-theme='light'] .note-card.done .markdown-view {
 }
 .composer .source-warning:not(:empty) {
   padding: 0.25rem 0.75rem;
+}
+
+/* Shared by sign-in and the sync account. Keep unrelated recovery dialogs independent. */
+.account-dialog {
+  --paper: light-dark(#fff, #202329);
+  --surface: light-dark(#f4f7fb, #292e36);
+  --line: light-dark(#d3dce6, #505b69);
+  --ink: light-dark(#182d42, #f1f6fc);
+  --detail: light-dark(#50627a, #c1ccdb);
+  --action: light-dark(#244e74, #acd5ff);
+  --on-action: light-dark(white, #10263a);
+  --edge: clamp(0.8rem, 5vw, 1.45rem);
+  padding: 0;
+  max-width: min(31rem, calc(100vw - 1.4rem));
+  max-height: calc(100dvh - 1.4rem);
+  border: 1px solid var(--line);
+  border-radius: 0.8rem;
+  background: var(--paper);
+  color: var(--ink);
+  font-size: 0.9375rem;
+  overflow-wrap: anywhere;
+  box-shadow: 0 12px 45px rgb(0 0 0 / 24%);
+}
+.account-dialog.sign-in {
+  max-width: min(28rem, calc(100vw - 1.4rem));
+}
+.account-dialog[open]:not(.sign-in),
+.account-dialog form {
+  display: grid;
+  grid-template-rows: auto minmax(5rem, 1fr) auto;
+  gap: 0;
+  max-height: calc(100dvh - 1.6rem);
+}
+.account-dialog header,
+.account-dialog .auth-actions {
+  background: var(--surface);
+  padding: 1.1rem var(--edge);
+}
+.account-dialog header {
+  border-bottom: 1px solid var(--line);
+}
+.account-dialog :is(h2, h3, p) {
+  margin: 0;
+}
+.account-dialog h2 {
+  font-size: 1.25rem;
+  line-height: 1.3;
+  letter-spacing: normal;
+  text-transform: none;
+  color: var(--ink);
+  font-weight: 660;
+}
+.account-dialog h3 {
+  font-size: 1.05rem;
+}
+.account-dialog .auth-actions {
+  flex-wrap: wrap;
+  align-items: center;
+  border-top: 1px solid var(--line);
+  margin: 0;
+  padding-block: 0.875rem;
+}
+.account-dialog .start-action {
+  margin-inline-end: auto;
+}
+.account-dialog .account-body {
+  display: flex;
+  flex-direction: column;
+  gap: 0.85rem;
+  padding: 1.2rem var(--edge);
+  overflow: auto;
+  min-width: 0;
+}
+.account-dialog button,
+.sign-in input {
+  background: var(--paper);
+  border: 1px solid var(--line);
+  color: var(--ink);
+  border-radius: 0.4rem;
+  font: inherit;
+  padding: 0.5rem 0.8rem;
+  min-height: 2.35rem;
+}
+.account-dialog button {
+  font-size: 0.875rem;
+  font-weight: 600;
+  cursor: pointer;
+}
+/* The sidebar also sets button text on hover. Keep the dialog's contrast pair. */
+.account-dialog button.primary,
+.account-dialog button.primary:hover:enabled {
+  background: var(--action);
+  border-color: var(--action);
+  color: var(--on-action);
+}
+.account-dialog button:enabled:hover {
+  box-shadow: inset 0 0 0 1px currentColor;
+}
+.account-dialog button:disabled {
+  opacity: 0.58;
+  cursor: default;
+}
+.account-dialog :is(button, input, summary):focus-visible {
+  outline: 2px solid var(--action);
+  outline-offset: 2px;
+}
+.account-dialog [role='alert'] {
+  color: light-dark(#963223, #ffb5ad);
+}
+.sign-in label {
+  font-weight: 600;
+  font-size: 0.875rem;
+  margin-bottom: -0.5rem;
+  color: var(--ink);
+  text-transform: none;
+  letter-spacing: normal;
+}
+.sign-in #auth-code {
+  letter-spacing: 0.14em;
+  font: 1.125rem var(--code-font);
+}
+.sign-in ol {
+  display: flex;
+  align-items: center;
+  list-style: none;
+  margin: 0.85rem 0 0;
+  padding: 0;
+  gap: 0.65rem;
+  color: var(--detail);
+  font-weight: 600;
+  font-size: 0.875rem;
+}
+.sign-in li {
+  display: flex;
+  align-items: center;
+  gap: 0.4rem;
+}
+.sign-in li:first-child {
+  flex: 1;
+}
+.sign-in li:first-child::after {
+  content: '';
+  height: 1px;
+  flex: 1;
+  background: var(--line);
+}
+.sign-in li span {
+  display: grid;
+  place-items: center;
+  width: 1.5rem;
+  flex: none;
+  aspect-ratio: 1;
+  border-radius: 50%;
+  background: var(--paper);
+  border: 1px solid var(--line);
+}
+.sign-in li[aria-current] {
+  color: var(--action);
+}
+.sign-in li[aria-current] span {
+  background: var(--action);
+  color: var(--on-action);
+  border-color: transparent;
+}
+.sign-in li:first-child:not([aria-current]) span {
+  background: #196244;
+  color: white;
+}
+
+@media (max-width: 410px) {
+  .sign-in .auth-actions {
+    gap: 0.35rem;
+    padding-inline: 0.7rem;
+  }
+  .sign-in .auth-actions button {
+    padding-inline: 0.55rem;
+  }
+}
+
+@media (max-height: 420px) {
+  .account-dialog header,
+  .account-dialog .auth-actions {
+    padding-block: 0.55rem;
+  }
+  .account-dialog .account-body {
+    padding-block: 0.65rem;
+    gap: 0.55rem;
+  }
+  .sign-in ol {
+    margin-top: 0.5rem;
+  }
 }

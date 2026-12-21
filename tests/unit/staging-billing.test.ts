@@ -4,6 +4,7 @@ import { libraryIdForUser } from '../../src/lib/sync/intents';
 import {
   accountKey,
   createAccountService,
+  checkoutDeadline,
   type Billing,
 } from '../../server/billing/service';
 import { createDexieVerification } from '../../server/billing/dexie';
@@ -79,6 +80,8 @@ async function fixture({
   let libraryReady = false;
   let creates = 0;
   let voids = 0;
+  let voidStarted: (() => void) | undefined;
+  let blockVoid: Promise<void> | undefined;
   let reservationId = '';
   type Observation = NonNullable<
     Awaited<ReturnType<NonNullable<Billing['inspectSubscription']>>>
@@ -122,6 +125,8 @@ async function fixture({
         held: { id: string; checkout?: { transactionId: string } },
       ) => {
         voids++;
+        voidStarted?.();
+        await blockVoid;
         return !lostWithoutMatch &&
           held.id === reservationId &&
           held.checkout?.transactionId === transactionId
@@ -153,6 +158,23 @@ async function fixture({
   return {
     request: (path: string, body?: object) => handle(webRequest(path, body)),
     handle,
+    currentCheckout: (transaction: string, quote = offer) =>
+      checkoutDeadline(
+        backing,
+        { 'standard-monthly': offer },
+        accountKey(databaseUrl, subject),
+        transaction,
+        quote,
+        () => time,
+      ),
+    removeTrialDeadline: async () => {
+      const key = `accounts/${accountKey(databaseUrl, subject)}`;
+      const row = (await backing.read(key))!;
+      const account = row.value as { trial: { endsAt?: number } };
+      expect(account.trial.endsAt).toBe(start + 31 * day);
+      delete account.trial.endsAt;
+      await backing.write(key, account, row.etag);
+    },
     markLegacyTerminal: async () => {
       const key = `accounts/${accountKey(databaseUrl, subject)}`;
       const row = await backing.read(key);
@@ -179,6 +201,12 @@ async function fixture({
     },
     attempts: () => creates,
     voids: () => voids,
+    holdVoid: () => {
+      const started = new Promise<void>((resolve) => (voidStarted = resolve));
+      const hold = Promise.withResolvers<void>();
+      blockVoid = hold.promise;
+      return { started, release: () => hold.resolve() };
+    },
     providerSubscription: (
       state:
         | (Omit<Observation, 'observedAt'> & { observedAt?: number })
@@ -290,7 +318,7 @@ it('keeps one setup deadline and refuses to restart an abandoned trial', async (
   });
 });
 
-it('starts one 30-day trial after the exact epoch is ready across concurrent requests', async () => {
+it('starts one calendar-month trial after the exact epoch is ready across concurrent requests', async () => {
   const f = await fixture();
   await f.request('status');
   expect((await f.request('ready', f.readyRequest)).status).toBe(409);
@@ -306,14 +334,19 @@ it('starts one 30-day trial after the exact epoch is ready across concurrent req
     expect(await status(response)).toMatchObject({
       version: 2,
       state: 'trial',
-      accessUntil: '2027-01-01T23:59:00.000Z',
+      accessUntil: '2027-01-02T23:59:00.000Z',
       automaticUpdates: false,
     });
   }
-  f.shift(30 * day);
+  f.shift(31 * day - 1000);
+  expect(await status(await f.request('ready', f.readyRequest))).toMatchObject({
+    state: 'trial',
+    trialEndsAt: '2027-01-02T23:59:00.000Z',
+  });
+  f.shift(1000);
   expect(await status(await f.request('status'))).toMatchObject({
     state: 'expired',
-    retainUntil: '2027-06-30T23:59:00.000Z',
+    retainUntil: '2027-07-01T23:59:00.000Z',
   });
 });
 
@@ -701,14 +734,14 @@ it('starts the original one-time trial when readiness succeeds during an explici
   f.ready();
   expect(await status(await f.request('ready', f.readyRequest))).toMatchObject({
     state: 'trial',
-    accessUntil: '2027-01-02T23:59:00.000Z',
+    accessUntil: '2027-01-03T23:59:00.000Z',
   });
-  f.shift(30 * day);
+  f.shift(31 * day);
   expect((await f.request('setup')).status).toBe(409);
   expect(await status(await f.request('status'))).toMatchObject({
     canResumeSetup: false,
     canCheckout: true,
-    retainUntil: '2027-07-01T23:59:00.000Z',
+    retainUntil: '2027-07-02T23:59:00.000Z',
   });
 });
 
@@ -822,6 +855,7 @@ it('uses the verified earlier billing date for grace and its settled renewal', a
   expect(await status(await f.request('status'))).toMatchObject({
     state: 'paid',
     accessUntil: iso(newDue),
+    renewalStatus: 'renewing',
     renewsAt: iso(newDue),
   });
   await f.settle('subscription', '4', 0, 0, {
@@ -888,11 +922,13 @@ it('keeps a later billing date on the same paid term through scheduled cancellat
     collectible: false,
     subscriptionBillingPeriod: { periodStart: paidStart, periodEnd: newDue },
     subscriptionTerminal: false,
+    scheduledCancellationPeriod: { periodStart: paidStart, periodEnd: newDue },
   });
   f.shift(31 * day);
   expect(await status(await f.request('status'))).toMatchObject({
     state: 'paid',
     accessUntil: new Date(newDue).toISOString(),
+    renewalStatus: 'ending',
     renewsAt: null,
     canCheckout: false,
     retainUntil: null,
@@ -1358,4 +1394,131 @@ it('requires a fresh terminal subscription read despite cached cancellation and 
   });
   await status(await f.request('checkout', change));
   expect(f.attempts()).toBe(2);
+});
+
+it('keeps a previously issued 30-day promise on readiness retries', async () => {
+  const f = await fixture();
+  await f.request('status');
+  f.ready();
+  await f.request('ready', f.readyRequest);
+  await f.removeTrialDeadline();
+  expect(await status(await f.request('ready', f.readyRequest))).toMatchObject({
+    trialEndsAt: '2027-01-01T23:59:00.000Z',
+  });
+  f.shift(30 * day);
+  expect(await status(await f.request('status'))).toMatchObject({
+    state: 'expired',
+  });
+});
+
+it('requires confirmed recovery eligibility for a new checkout, including at day 180', async () => {
+  const f = await expiredTrialFixture();
+  f.shift(180 * day - 1);
+  expect(await status(await f.request('status'))).toMatchObject({
+    canCheckout: true,
+  });
+  f.shift(1);
+  expect(await status(await f.request('status'))).toMatchObject({
+    canCheckout: false,
+  });
+  expect(
+    (await f.request('checkout', { offer: 'standard-monthly' })).status,
+  ).toBe(409);
+  expect(f.attempts()).toBe(0);
+});
+
+it('only confirms the current checkout for the exact quote before the retention deadline', async () => {
+  const f = await expiredTrialFixture();
+  await status(await f.request('checkout', { offer: 'standard-monthly' }));
+  expect(await f.currentCheckout(transactionId)).toBe(start + 181 * day);
+  expect(await f.currentCheckout(id('txn', '2'))).toBe(false);
+  expect(
+    await f.currentCheckout(transactionId, { ...offer, amount: 300 }),
+  ).toBe(false);
+  f.shift(180 * day);
+  expect(await f.currentCheckout(transactionId)).toBe(false);
+});
+
+it('explicit refresh observes a portal cancellation before renewal without changing the paid term', async () => {
+  const f = await expiredTrialFixture();
+  const period = { periodStart: start + day, periodEnd: start + 32 * day };
+  await status(await f.request('checkout', { offer: 'standard-monthly' }));
+  await f.settle('paid', '2', period.periodStart, period.periodEnd, {
+    subscriptionObservedAt: start + day,
+    subscriptionBillingPeriod: period,
+    subscriptionTerminal: false,
+  });
+  f.shift(day);
+  f.providerSubscription({
+    collectible: false,
+    terminal: false,
+    billingPeriod: period,
+    scheduledCancellationPeriod: period,
+  });
+  expect(await status(await f.request('status'))).toMatchObject({
+    renewalStatus: 'renewing',
+  });
+  expect(
+    await status(await f.request('status', { refreshSubscription: true })),
+  ).toMatchObject({
+    renewalStatus: 'ending',
+    renewsAt: null,
+    state: 'paid',
+    canSync: true,
+  });
+});
+it('never advertises an old renewal date after a newer observation without a matching date', async () => {
+  const f = await expiredTrialFixture();
+  const period = { periodStart: start + day, periodEnd: start + 32 * day };
+  await status(await f.request('checkout', { offer: 'standard-monthly' }));
+  await f.settle('paid', '2', period.periodStart, period.periodEnd, {
+    subscriptionObservedAt: start + day,
+    subscriptionBillingPeriod: period,
+    subscriptionTerminal: false,
+  });
+  f.shift(day);
+  await f.settle('subscription', '3', 0, 0, {
+    subscriptionTerminal: false,
+    collectible: true,
+  });
+  expect(await status(await f.request('status'))).toMatchObject({
+    renewalStatus: 'unknown',
+    renewsAt: null,
+    state: 'paid',
+    accessUntil: new Date(period.periodEnd).toISOString(),
+  });
+});
+
+it('voids only an unpaid bound reservation after recovery closes and never extends access', async () => {
+  const f = await expiredTrialFixture();
+  const key = accountKey(databaseUrl, subject);
+  await status(await f.request('checkout', { offer: 'standard-monthly' }));
+  f.shift(180 * day - 1);
+  await f.handle.refreshDueAccount(key);
+  expect(f.voids()).toBe(0);
+  f.shift(1);
+  await f.handle.refreshDueAccount(key);
+  await f.handle.refreshDueAccount(key);
+  expect(f.voids()).toBe(1);
+  expect(await status(await f.request('status'))).toMatchObject({
+    state: 'expired',
+    canCheckout: false,
+    canSync: false,
+  });
+});
+it('does not discard a genuine settlement that wins the provider cancellation race', async () => {
+  const f = await expiredTrialFixture();
+  await status(await f.request('checkout', { offer: 'standard-monthly' }));
+  f.shift(180 * day);
+  const hold = f.holdVoid();
+  const sweep = f.handle.refreshDueAccount(accountKey(databaseUrl, subject));
+  await hold.started;
+  await f.settle('paid', '2', start + 181 * day, start + 212 * day);
+  hold.release();
+  await sweep;
+  expect(f.voids()).toBe(1);
+  expect(await status(await f.request('status'))).toMatchObject({
+    state: 'paid',
+    canCheckout: false,
+  });
 });

@@ -33,3 +33,69 @@ nav {
   margin-block-start: 2rem;
   font-size: 0.9rem;
 }
+
+h1 {
+  font-size: 1.65rem;
+  line-height: 1.2;
+}
+#cancellation {
+  border-inline-start: 0.2rem solid #73829a;
+  padding-inline-start: 0.9rem;
+}
+fieldset {
+  min-width: 0;
+  margin: 1.5rem 0;
+  padding: 0;
+  border: 0;
+}
+legend {
+  padding: 0;
+  font-weight: 650;
+}
+#tax {
+  margin: 0.25rem 0 1rem;
+}
+.fields {
+  display: grid;
+  gap: 0.75rem;
+  grid-template-columns: repeat(auto-fit, minmax(min(13rem, 100%), 1fr));
+}
+.fields > div {
+  display: grid;
+  gap: 0.25rem;
+  font-weight: 550;
+}
+.fields span {
+  font-size: 0.875rem;
+  font-weight: normal;
+}
+input {
+  font: inherit;
+  padding: 0.5rem;
+  min-width: 0;
+  border: 1px solid #788392;
+  border-radius: 0.4rem;
+}
+#country {
+  text-transform: uppercase;
+}
+button {
+  border-radius: 0.45rem;
+  border: 1px solid #788392;
+  background: transparent;
+  color: inherit;
+  cursor: pointer;
+}
+#checkout {
+  background: #27599d;
+  color: white;
+  border-color: transparent;
+  font-weight: 600;
+}
+button:disabled {
+  opacity: 0.65;
+  cursor: wait;
+}
+[hidden] {
+  display: none;
+}

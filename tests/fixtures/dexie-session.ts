@@ -54,7 +54,17 @@ export async function run(which: string) {
   const stagingRestart = which === 'staging-setup-restart';
   const stagingOffline = which === 'staging-offline-startup';
   const stagingExpiryFault = which === 'staging-expiry-rebind';
+  const firstPayment = which.startsWith('first-payment-');
+  const stagingEarly = which === 'staging-early-payment' || firstPayment;
+  const end = Date.now() + 86400000;
+  const pollStarted = latch();
+  const allowPoll = latch();
+  const reopenFailed = latch();
+  let afterDeadline = 0;
+  const deadlineCheck = latch();
+  let scheduled = false;
   const staging =
+    stagingEarly ||
     which === 'staging-access' ||
     stagingRestart ||
     stagingExpiryFault ||
@@ -117,8 +127,10 @@ export async function run(which: string) {
         profileUser.isLoggedIn
       )
         db.on('ready', () => adoptionGate.wait);
-      if (failAuto && opts.automaticSync)
+      if (failAuto && opts.automaticSync) {
+        reopenFailed.release();
         throw Error('Synthetic transport reopen failure');
+      }
       if (!opts.automaticSync) controlled = db;
       else if (controlled) onReopen?.(controlled, db);
       const authListeners = new Set<(user: UserLogin) => void>();
@@ -205,7 +217,9 @@ export async function run(which: string) {
         Object.defineProperty(db, 'cloudEnabled', { value: true });
         Object.assign(profileUser, {
           accessToken: 'synthetic-token',
-          accessTokenExpiration: new Date(Date.now() + 60000),
+          accessTokenExpiration: new Date(
+            Date.now() + (firstPayment ? 2 * 86400000 : 60000),
+          ),
         });
       }
       Object.defineProperty(db, 'cloud', { value: api });
@@ -258,9 +272,25 @@ export async function run(which: string) {
             firstOfflineStatus.release();
             return new Response(null, { status: 503 });
           }
-          if (path === '/api/account/checkout')
+          if (path === '/api/account/checkout') {
+            if (stagingEarly) {
+              const quote = JSON.parse(String(init?.body));
+              assert(
+                quote.mode === 'deferred' &&
+                  quote.firstChargeAt === new Date(end).toISOString() &&
+                  quote.dueTodayCents === 0 &&
+                  !scheduled,
+                'the session sends the exact original deadline once',
+              );
+              scheduled = true;
+            }
             return Response.json({
               url: 'https://account.example.invalid/payments/#synthetic',
+            });
+          }
+          if (path === '/api/account/manage')
+            return Response.json({
+              url: 'https://sandbox-customer-portal.paddle.com/session/synthetic',
             });
           if (path === '/api/account/setup') {
             restarts++;
@@ -276,6 +306,17 @@ export async function run(which: string) {
             verified = true;
           }
           const now = Date.now();
+          const due = firstPayment && scheduled && now >= end;
+          if (due) {
+            afterDeadline++;
+            deadlineCheck.release();
+            if (which === 'first-payment-manage' && afterDeadline === 2) {
+              pollStarted.release();
+              await allowPoll.wait;
+            }
+            if (which === 'first-payment-offline' && afterDeadline === 1)
+              return new Response(null, { status: 503 });
+          }
           return Response.json({
             subject: who,
             email: 'dev@example.invalid',
@@ -292,6 +333,26 @@ export async function run(which: string) {
                           : 60000
                         : -60000),
                   ).toISOString(),
+            ...(stagingEarly &&
+              verified &&
+              billingState === 'trial' && {
+                trialEndsAt: new Date(end).toISOString(),
+                accessUntil: new Date(end).toISOString(),
+                canSubscribeEarly: !scheduled,
+                ...(scheduled && {
+                  earlyId: '00000000-0000-4000-8000-000000000001',
+                  earlyStatus:
+                    due && which === 'first-payment-declined'
+                      ? afterDeadline === 1
+                        ? 'failed'
+                        : 'unknown'
+                      : 'scheduled',
+                  canManage: due,
+                  ...(due && { state: 'checking-renewal', canSync: false }),
+                  offer: 'standard-monthly',
+                  firstChargeAt: new Date(end).toISOString(),
+                }),
+              }),
             retainUntil: null,
             automaticUpdates:
               entitled &&
@@ -511,6 +572,159 @@ export async function run(which: string) {
         return 'ok';
       }
       const billing = s.billing!;
+      if (stagingEarly) {
+        const receipts: Array<number | null | undefined> = [];
+        const unsubscribe = s.observeDesktopUpdateAccess((receipt) =>
+          receipts.push(receipt?.paidUntil),
+        );
+        await billing.checkout({
+          mode: 'deferred',
+          offer: 'standard-monthly',
+          dueTodayCents: 0,
+          firstChargeAt: new Date(end).toISOString(),
+          cancelBefore: new Date(end - 1800000).toISOString(),
+        });
+        // An offline second device may still have only the initial trial grant.
+        if (which !== 'first-payment-offline') await billing.refresh();
+        assert(
+          scheduled && receipts.at(-1) === null,
+          'card setup preserves trial-only access',
+        );
+        await edit('Written during trial');
+        if (firstPayment) {
+          const advance = (
+            window as Window & {
+              advancePaymentClock?(ms: number): Promise<void>;
+            }
+          ).advancePaymentClock;
+          if (!advance) throw Error('Missing payment test clock.');
+          // Wait for the status to be applied before advancing the next timer.
+          let applied = 0;
+          const stopGrant = billing.subscribe((grant) => {
+            if (grant?.state === 'checking-renewal') applied++;
+          });
+          const waitForError = async (message: string) => {
+            const reported = latch();
+            const stop = s.sync.subscribe((sync) => {
+              if (sync.state === 'needs-sync' && sync.detail?.includes(message))
+                reported.release();
+            });
+            await reported.wait;
+            stop();
+          };
+          const until = async (predicate: () => boolean, error: string) => {
+            for (let i = 0; i < 150; i++) {
+              if (predicate()) return;
+              await new Promise((resolve) => setTimeout(resolve, 10));
+            }
+            throw Error(error);
+          };
+          await advance(
+            end - Date.now() + (which === 'first-payment-sleep' ? 130000 : 50),
+          );
+          await deadlineCheck.wait;
+          if (which === 'first-payment-offline')
+            await waitForError('Could not check sync access');
+          else await until(() => applied === 1, 'missing deadline status');
+          await edit('Edited while confirming payment');
+          assert(
+            transportModes.at(-1) === false && receipts.at(-1) === null,
+            'local edits remain available while billing pauses transport',
+          );
+          if (
+            which === 'first-payment-signout' ||
+            which === 'first-payment-close' ||
+            which === 'first-payment-declined'
+          ) {
+            if (which === 'first-payment-signout') await s.auth.signOut();
+            if (which === 'first-payment-close') s.close();
+            if (which === 'first-payment-declined') await billing.refresh();
+            const before = afterDeadline;
+            billingState = 'paid';
+            await advance(61000);
+            await new Promise((resolve) => setTimeout(resolve, 100));
+            assert(
+              afterDeadline === before &&
+                receipts.at(-1) == null &&
+                transportModes.at(-1) === false,
+              'sign-out, close, or a definitive decline stops first payment checks',
+            );
+            stopGrant();
+            unsubscribe();
+            return 'ok';
+          }
+          if (which === 'first-payment-manage') {
+            await advance(10500);
+            await pollStarted.wait;
+            const portal = billing.manage();
+            allowPoll.release();
+            assert(
+              (await portal).endsWith('/session/synthetic'),
+              'an unchanged poll preserves the pending Manage action',
+            );
+          }
+          if (which === 'first-payment-delayed') {
+            await advance(9500);
+            assert(afterDeadline === 1, 'no early retry');
+            await advance(1000);
+            await until(() => applied === 2, 'missing 10-second retry');
+            await advance(115000);
+            await until(() => applied === 3, 'missing retry after wake');
+          }
+          if (
+            which === 'first-payment-sleep' ||
+            which === 'first-payment-delayed'
+          ) {
+            const before = afterDeadline;
+            await advance(55000);
+            assert(afterDeadline === before, 'retries slow after two minutes');
+          }
+          stopGrant();
+          if (which === 'first-payment-restart') {
+            s.close();
+            offline = true;
+            s = await open();
+            await firstOfflineStatus.wait;
+            await waitForError('Could not start sync');
+            offline = false;
+            s.observeDesktopUpdateAccess((receipt) =>
+              receipts.push(receipt?.paidUntil),
+            );
+          }
+          billingState = 'paid';
+          failAuto = which === 'first-payment-reopen';
+          await advance(11000);
+          if (failAuto) {
+            await reopenFailed.wait;
+            failAuto = false;
+            await advance(11000);
+          }
+          await until(
+            () => (receipts.at(-1) ?? 0) > Date.now(),
+            'Sync did not resume automatically after payment',
+          );
+        } else {
+          billingState = 'paid';
+          await billing.refresh();
+        }
+        assert(
+          (receipts.at(-1) ?? 0) > Date.now() &&
+            state.authenticated &&
+            logouts === 0,
+          'only a paid grant unlocks updates and keeps the existing login',
+        );
+        assert(
+          transportModes.at(-1) === true &&
+            s.repository.viewEpoch === epoch &&
+            (await load()).items[0].markdown ===
+              (firstPayment
+                ? 'Edited while confirming payment'
+                : 'Written during trial'),
+          'first payment continues the same library with its trial edits',
+        );
+        unsubscribe();
+        return 'ok';
+      }
       const pullsBeforePause = pulls;
       entitled = false;
       if (stagingExpiryFault) {
@@ -587,8 +801,12 @@ export async function run(which: string) {
       );
       assert(pulls === pullsBeforePause, 'the paused editor does not pull');
       assert(
-        (await billing.checkout('standard-monthly')) ===
-          'https://account.example.invalid/payments/#synthetic',
+        (await billing.checkout({
+          offer: 'standard-monthly',
+          mode: 'immediate',
+          dueTodayCents: 200,
+          firstChargeAt: null,
+        })) === 'https://account.example.invalid/payments/#synthetic',
         'expired account can access checkout',
       );
       const buyer = updateReceipts.at(-1)?.account;
