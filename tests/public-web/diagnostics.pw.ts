@@ -17,6 +17,7 @@ test('offline editor offers local totals without analytics and keeps diagnostics
     .fill('Synthetic🌳');
   await button('Save note').click();
   await expect(page.getByText('Synthetic🌳', { exact: true })).toBeVisible();
+  await button('Show Help & support').click();
   await button('Privacy & diagnostics').click();
   await button('Customize').click();
   await expect(page.getByRole('switch').first()).not.toBeChecked();
@@ -169,6 +170,7 @@ test('location alone uses the health project without linking device or report de
   expect(posts[0].headers.referer).toBeUndefined();
   await location.click();
   await page.reload();
+  await page.getByRole('button', { name: 'Show Help & support' }).click();
   await page.getByRole('button', { name: 'Privacy & diagnostics' }).click();
   await page.getByRole('button', { name: 'Customize' }).click();
   await expect(location).not.toBeChecked();

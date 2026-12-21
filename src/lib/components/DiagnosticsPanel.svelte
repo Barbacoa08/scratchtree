@@ -33,12 +33,14 @@
     replyAddress,
     blocked,
     onmodalchange,
+    focusHelp,
   }: {
     snapshot: WorkspaceSnapshot;
     generation: number;
     authenticated: boolean;
     replyAddress: () => string | undefined;
     blocked: boolean;
+    focusHelp: () => void;
     onmodalchange: (active: boolean) => void;
   } = $props();
   const d = diagnostics();
@@ -48,12 +50,10 @@
   let page = $state<Page>('Sharing'),
     opened = $state(false),
     confirming = $state(false);
-  let dialog: HTMLDialogElement,
-    trigger: HTMLButtonElement,
-    done: HTMLButtonElement;
+  let dialog: HTMLDialogElement, done: HTMLButtonElement;
   let returnTo: HTMLElement | undefined;
   let revision = $state(0);
-  let time = $state(Date.now());
+  let historyView = $state<'latest' | 'sessions' | 'problems'>('sessions');
   let lastGeneration = untrack(() => generation);
   let lastAuth = untrack(() => authenticated);
   let days = $state(7);
@@ -78,7 +78,7 @@
       dismissed: d.dismissed,
       problem: d.problem,
       withdrawalPending: d.withdrawalPending,
-      until: d.until,
+      running: !!d.until,
       incidents: [...d.incidents].reverse(),
       sessions: [...d.sessions].reverse(),
       readings: d.readings,
@@ -106,9 +106,6 @@
       content?.querySelector<HTMLElement>('#sharing-choices');
     target?.focus();
   }
-  const remaining = $derived(
-    Math.max(0, Math.ceil((view.until - time) / 1000)),
-  );
   const latest = $derived(view.readings.at(-1));
   const prior = $derived(
     view.readings.find((row) => row.date === d.today - days),
@@ -202,19 +199,12 @@
     window.addEventListener('unhandledrejection', unexpected);
     window.addEventListener('storage', refreshConsent);
     const timer = setInterval(flush, 60000);
-    const countdown = setInterval(() => {
-      if (d.until) {
-        time = Date.now();
-        if (time >= d.until) d.stop();
-      }
-    }, 1000);
     const first = setTimeout(flush, 1500);
     window.addEventListener('online', flush);
     return () => {
       stop();
       clearTimeout(first);
       clearInterval(timer);
-      clearInterval(countdown);
       window.removeEventListener('online', flush);
       window.removeEventListener('error', unexpected);
       window.removeEventListener('unhandledrejection', unexpected);
@@ -225,11 +215,6 @@
     };
   });
   let content = $state<HTMLDivElement>();
-  function toggleTroubleshooting() {
-    time = Date.now();
-    if (d.until > time) d.stop();
-    else d.start();
-  }
   async function focusAfterChange(selector: string) {
     await tick();
     if (opened) content?.querySelector<HTMLElement>(selector)?.focus();
@@ -239,14 +224,20 @@
     page = next;
     confirming = false;
     status = '';
+    if (next !== 'History') historyView = 'sessions';
     if (next === 'Storage') sample();
     if (next === 'Support') {
       selected ??= d.incidents.at(-1);
       session ??= d.sessions.at(-1);
     }
   }
-  function open(next: Page, source: HTMLElement) {
+  export function open(
+    next: Page,
+    source: HTMLElement,
+    section: 'latest' | 'sessions' | 'problems' = 'sessions',
+  ) {
     if (blocked || opened) return;
+    historyView = section;
     d.prune();
     returnTo = source;
     refreshConsent();
@@ -256,6 +247,8 @@
     onmodalchange(true);
     dialog.showModal();
     done.focus();
+    if (next === 'History' && section === 'problems')
+      void focusAfterChange('#recent-problems');
   }
   function close() {
     if (busy) return;
@@ -268,8 +261,18 @@
     confirming = false;
     status = '';
     void tick().then(() => {
-      (returnTo?.isConnected ? returnTo : trigger)?.focus();
+      if (returnTo?.isConnected && returnTo.getClientRects().length)
+        returnTo.focus();
+      else focusHelp();
     });
+  }
+  function reportSession(entry: Troubleshooting) {
+    go('Support');
+    session = entry;
+    attachSession = false;
+    sessionCopy = [];
+    attachIncident = false;
+    void focusAfterChange('textarea');
   }
   function toggleReply(checked: boolean) {
     if (!checked) retry = undefined;
@@ -327,8 +330,8 @@
   }
 </script>
 
-<div class="diagnostic-entry" inert={opened}>
-  {#if !view.dismissed && (configured || import.meta.env.DEV)}
+{#if !view.dismissed && (configured || import.meta.env.DEV)}
+  <div class="diagnostic-entry" inert={opened}>
     <div class="invitation">
       <strong>Help improve Scratchtree</strong>
       <p>Choose what to share. Your notes stay private.</p>
@@ -337,7 +340,7 @@
           disabled={blocked}
           onclick={() => {
             d.dismiss();
-            void tick().then(() => trigger.focus());
+            void tick().then(focusHelp);
           }}>No thanks</button
         >
         <button
@@ -348,43 +351,8 @@
         >
       </div>
     </div>
-  {/if}
-  <button
-    class="entry"
-    disabled={blocked}
-    bind:this={trigger}
-    onclick={() => open('Sharing', trigger)}
-  >
-    <svg
-      width="15"
-      height="15"
-      viewBox="0 0 20 20"
-      fill="none"
-      stroke="currentColor"
-      stroke-width="1.5"
-      aria-hidden="true"
-      ><path d="M10 2 17 5v5q0 5-7 8-7-3-7-8V5Z" /><path
-        d="m6 10 3 3 5-6"
-      /></svg
-    >
-    Privacy &amp; diagnostics</button
-  >
-  <div class="actions">
-    {#if remaining}
-      <span
-        >Troubleshooting · {Math.floor(remaining / 60)}:{String(
-          remaining % 60,
-        ).padStart(2, '0')}</span
-      >
-    {/if}
-    <button
-      class:start={!remaining}
-      disabled={blocked}
-      onclick={toggleTroubleshooting}
-      >{remaining ? 'Stop' : 'Troubleshoot for 15 min'}</button
-    >
   </div>
-</div>
+{/if}
 
 <dialog
   class="diagnostics"
@@ -577,36 +545,47 @@
             >{/if}
         {/if}
       {:else if page === 'History'}
-        <h3>On this device</h3>
+        <h3 id="session-history" tabindex="-1">Troubleshooting sessions</h3>
         <p>
-          Keep up to 500 incidents for 30 days. Details stay here unless you
-          choose to attach them to a support request.
+          Sessions stay on this device for up to seven days. You can review a
+          session before choosing whether to attach it to a support request.
         </p>
         <section>
-          <strong>Temporary troubleshooting</strong>
-          <p>
-            Collect extra timing and outcome details for 15 minutes. Sessions
-            expire after seven days.
-          </p>
-          <div class="row">
-            {#if remaining}<span>{Math.ceil(remaining / 60)} min remaining</span
-              >{/if}
-            <button data-session onclick={toggleTroubleshooting}
-              >{remaining ? 'Stop' : 'Start troubleshooting'}</button
-            >
-          </div>
-          {#each view.sessions as entry}
-            <details>
+          {#each view.sessions as entry, index (entry)}
+            <details open={historyView === 'latest' && index === 0}>
               <summary
                 >{new Date(entry.start).toLocaleString()} · {entry.events
-                  .length} events</summary
+                  .length}
+                {entry.events.length === 1 ? 'event' : 'events'}{index === 0 &&
+                view.running
+                  ? ' · In progress'
+                  : ''}</summary
               >
-              {#each entry.events as item}<p>
+              {#each entry.events as item}
+                <p>
                   {new Date(item.at).toLocaleTimeString()} · {describe(item)}
-                </p>{:else}<p>No events yet.</p>{/each}
+                </p>
+              {:else}
+                <p>
+                  {index === 0 && view.running
+                    ? 'Waiting for a save, sync, or error.'
+                    : 'No events were recorded. Searching and opening panels don’t create entries.'}
+                </p>
+              {/each}
+              <button onclick={() => reportSession(entry)}
+                >Contact support</button
+              >
             </details>
+          {:else}
+            <p>No sessions yet. Start troubleshooting in Help &amp; support.</p>
           {/each}
         </section>
+        <h3 id="recent-problems" tabindex="-1">Recent problems</h3>
+        <p>
+          Scratchtree keeps up to 500 incidents for 30 days, even outside a
+          troubleshooting session. Successful routine saves appear only in
+          sessions.
+        </p>
         {#each grouped as [date, items]}
           <h4>{date}</h4>
           {#each items as item}
@@ -623,11 +602,12 @@
                   void focusAfterChange('textarea');
                   selected = item;
                   attachIncident = false;
+                  attachSession = false;
                 }}>Report this issue</button
               >
             </details>
           {/each}
-        {:else}<p>No incidents recorded.</p>{/each}
+        {:else}<p>No recent problems recorded.</p>{/each}
         {#if confirming}<p id="history-confirmation">
             Clear incidents and troubleshooting sessions and stop active
             troubleshooting? Notes and storage totals will stay unchanged.
@@ -644,7 +624,7 @@
               onclick={() => {
                 reset();
                 d.clear();
-                void focusAfterChange('[data-session]');
+                void focusAfterChange('#session-history');
                 confirming = false;
               }}>Confirm clear</button
             >
@@ -764,7 +744,8 @@
               >
                 {#each view.sessions as entry}<option value={entry.start}
                     >{new Date(entry.start).toLocaleString()} · {entry.events
-                      .length} events</option
+                      .length}
+                    {entry.events.length === 1 ? 'event' : 'events'}</option
                   >{/each}
               </select>
             {/if}
@@ -856,8 +837,7 @@
   .actions,
   .row,
   header,
-  nav,
-  .entry {
+  nav {
     display: flex;
     align-items: center;
     gap: 0.5rem;
@@ -867,20 +847,6 @@
   .row,
   header {
     justify-content: space-between;
-  }
-  .diagnostic-entry .entry {
-    width: 100%;
-    flex-wrap: nowrap;
-    gap: 0.45rem;
-    line-height: 1.25;
-  }
-  .entry svg {
-    flex: none;
-  }
-  .diagnostic-entry .start {
-    font-size: 0.76rem;
-    color: var(--muted);
-    padding: 0.25rem 0;
   }
   .diagnostic-entry .actions button {
     padding: 0.25rem 0.4rem;

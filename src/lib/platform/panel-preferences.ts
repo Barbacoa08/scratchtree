@@ -1,6 +1,7 @@
 const storageKey = 'scratchtree.panels';
 interface PanelPreferences {
   groupsOpen?: boolean;
+  helpOpen?: boolean;
   detailsOpen?: boolean;
   collapsed?: string[];
 }
@@ -8,6 +9,8 @@ export function readPanelPreferences(): PanelPreferences {
   try {
     const stored = JSON.parse(localStorage.getItem(storageKey) ?? '{}');
     return {
+      helpOpen:
+        typeof stored?.helpOpen === 'boolean' ? stored.helpOpen : undefined,
       groupsOpen:
         typeof stored?.groupsOpen === 'boolean' ? stored.groupsOpen : undefined,
       detailsOpen:

@@ -133,7 +133,7 @@ Use the list button in the title bar to open **Favorites and groups**. With one 
 
 Opening a grouped tree shows its children. Opening a grouped leaf selects it in its original tree. The × removes that membership. Hover over an entry and drag its grip to reorder it or move its membership to another group. Drop on a group heading to append. With the grip focused, press Enter and use Up/Down to reorder or Left/Right to move between adjacent groups. Command with those arrow keys also works directly (Ctrl on Linux). The arrows on a group heading reorder the named groups. Favorites is permanent. Use the sidebar’s Undo and Redo for group changes, including deleted groups and their memberships. Groups follow notes through edits and moves. Trash hides their entries until restore, and permanent deletion clears their memberships.
 
-Both right panels open independently, have the same fixed width, and remember your choices on this device. Group names, order, and memberships belong to the shared library.
+Favorites and groups, Details and shortcuts, and Help & support open independently, have the same fixed width, and remember your choices on this device. Group names, order, and memberships belong to the shared library.
 
 Use **Show Details** or **Hide Details** at any width. Before a deliberate choice, Details is shown on wide windows and hidden at 1050px or narrower; an explicit choice survives resizing and reopening. Collapsing releases the wide column, removes the rail from keyboard and accessibility navigation, and moves focus from its contents to the toggle. When resizing opens Details, focus stays in Search or the editor. Clicking the Details toggle focuses the toggle. Details shows the visible note count and reserves room for the selected note’s **Created** timestamp and color. **Created** displays the full date and the viewer’s local 24-hour time with seconds and a named time zone. The status footer sits at the bottom of Details.
 
@@ -184,7 +184,13 @@ The **Status** section at the bottom of Details shows **Local only**, **Offline*
 
 ## Diagnostics and support
 
-Open **Privacy & diagnostics** in the sidebar to review local incidents, start a 15-minute troubleshooting session, see storage totals, or contact support. Health, storage, and approximate location sharing are independent and start off. Review lets you share all available categories, decline, or customize individual choices. Stop sharing turns off automatic reports. Support attachments and email replies are optional for each message. See [diagnostics and support](docs/DIAGNOSTICS.md) for availability, privacy, and setup.
+Use the **?** button in the title bar to open **Help & support**. Choose **Recent problems** to look for a slow save or an error that already happened. **Storage overview** shows local totals and trends. The panel also includes Markdown examples, editor limits, and the app version. Keyboard shortcuts stay in **Details and shortcuts**.
+
+If saving or syncing is slow or failing, choose **Start troubleshooting**, then repeat the steps that caused the problem. You can close Help while you work. A dot on **?** means the session is running. Choose **Stop and review** when you finish, or let the session end after 15 minutes. Choose **Review results** to see the timings and outcomes. Searching or opening panels alone can leave the session empty. **Past sessions** keeps up to 20 sessions for up to seven days on this device.
+
+Choose **Contact support** to describe a problem. To share a particular session, open it, choose **Contact support**, check **Include a troubleshooting session**, and review the attachment before sending. Session logs exclude note text, screenshots, and keystrokes.
+
+Open **Privacy & diagnostics** in Help to manage automatic sharing. Health, storage, and approximate location sharing are independent and start off. Review lets you share all available categories, decline, or customize individual choices. Stop sharing turns off automatic reports. Support attachments and email replies are optional for each message. See [diagnostics and support](docs/DIAGNOSTICS.md) for availability, privacy, and setup.
 
 ## Persistence and backups
 

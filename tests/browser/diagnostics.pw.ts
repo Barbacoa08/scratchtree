@@ -45,26 +45,22 @@ test('diagnostics invitation, private history, support, and keyboard dismissal',
   await page.keyboard.press('Escape');
   await expect(button('Review')).toBeFocused();
   await button('No thanks').click();
+  await button('Show Help & support').click();
+  await button('Start troubleshooting').press('Enter');
+  await expect(button('Stop and review')).toBeFocused();
+  await button('Stop and review').press('Space');
+  await expect(button('Review results')).toBeFocused();
   await button('Privacy & diagnostics').click();
   await button('History').click();
-  // WebKit does not necessarily focus buttons on a pointer click.
-  await button('Start troubleshooting').focus();
-  await page.keyboard.press('Enter');
-  await expect(
-    dialog.getByRole('button', { name: 'Stop', exact: true }),
-  ).toBeVisible();
-  await expect(
-    dialog.getByRole('button', { name: 'Stop', exact: true }),
-  ).toBeFocused();
-  await page.keyboard.press('Space');
-  await expect(button('Start troubleshooting')).toBeFocused();
   await button('Clear history').click();
   await expect(dialog.getByRole('button', { name: 'Cancel' })).toBeFocused();
   await page.keyboard.press('Enter');
   await expect(button('Clear history')).toBeFocused();
   await button('Clear history').click();
   await button('Confirm clear').click();
-  await expect(button('Start troubleshooting')).toBeFocused();
+  await expect(
+    dialog.getByRole('heading', { name: 'Troubleshooting sessions' }),
+  ).toBeFocused();
   await button('Support').click();
   await expect(button('Send message')).toHaveAccessibleDescription(
     /attachments[^.]*90 days/i,
@@ -112,7 +108,8 @@ test('support sends just the reviewed attachment and optional editable reply add
       email: 'private@example.invalid',
     });
   });
-  await b('Troubleshoot for 15 min').click();
+  await b('Show Help & support').click();
+  await b('Start troubleshooting').click();
   const editor = page.getByRole('textbox', { name: 'New note Markdown' });
   await editor.fill('PRIVATE_SYNTHETIC_NOTE');
   await b('Save note').click();
@@ -187,7 +184,8 @@ test('Share all, individual changes, and Stop sharing persist across restarts', 
   await expect(dialog).toContainText('30 days');
   expect(posts).toEqual([]);
   await b('Share all').click();
-  await expect(b('Privacy & diagnostics')).toBeFocused();
+  await expect(b('Show Help & support')).toBeFocused();
+  await b('Show Help & support').click();
   await page.reload();
   await b('Privacy & diagnostics').click();
   await expect(dialog.getByRole('switch')).toHaveCount(0);
@@ -223,10 +221,122 @@ test('declining inside Review dismisses the invitation without opting in', async
     .getByRole('dialog')
     .getByRole('button', { name: 'No thanks' })
     .click();
-  await expect(b('Privacy & diagnostics')).toBeFocused();
+  await expect(b('Show Help & support')).toBeFocused();
+  await b('Show Help & support').click();
   await page.reload();
   await b('Privacy & diagnostics').click();
   await expect(b('Review')).toHaveCount(0);
   await b('Customize').click();
   await expect(page.getByRole('switch', { checked: true })).toHaveCount(0);
+});
+
+test('Help is independent and remembers visibility alongside Details and groups', async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 1440, height: 800 });
+  await page.goto('/?fixture');
+  const b = (name: string) => page.getByRole('button', { name, exact: true });
+  const help = page.getByRole('complementary', { name: 'Help & support' });
+  await expect(b('Show Help & support')).toBeVisible();
+  await expect(help).toBeHidden();
+  await expect(b('Privacy & diagnostics')).toBeHidden();
+  await b('Show open tabs').click();
+  await b('Show Help & support').click();
+  await page.reload();
+  await expect(help).toBeVisible();
+  await expect(
+    page.getByRole('heading', { name: 'Details and shortcuts' }),
+  ).toBeVisible();
+  await expect(
+    page.getByRole('heading', { name: 'Favorites and groups' }),
+  ).toBeVisible();
+  await expect(help.getByText('Move selected notes')).toHaveCount(0);
+  await expect(
+    page.getByText('Move selected notes', { exact: true }),
+  ).toBeVisible();
+  await page.setViewportSize({ width: 800, height: 600 });
+  await b('Storage overview').click();
+  await expect(
+    page.getByRole('heading', { name: 'Storage at a glance' }),
+  ).toBeVisible();
+  await page.keyboard.press('Escape');
+  await expect(b('Storage overview')).toBeFocused();
+  await b('Hide Help & support').click();
+  await expect(help).toBeHidden();
+  await expect(b('Hide open tabs')).toBeVisible();
+  await page.setViewportSize({ width: 1440, height: 800 });
+  await expect(b('Hide Details')).toBeVisible();
+});
+
+test('a session keeps running with Help closed and shows results without attaching them', async ({
+  page,
+}) => {
+  await page.goto('/?fixture');
+  const b = (name: string) => page.getByRole('button', { name, exact: true });
+  const help = page.getByRole('complementary', { name: 'Help & support' });
+  await expect(b('Show Help & support')).toBeVisible();
+  await b('Show Help & support').click();
+  await b('Start troubleshooting').click();
+  await b('Hide Help & support').click();
+  await expect(b('Show Help & support')).toHaveAccessibleDescription(
+    /in progress/,
+  );
+  await page
+    .getByRole('textbox', { name: 'New note Markdown' })
+    .fill('Synthetic timing example');
+  await b('Save note').click();
+  await expect(page.getByRole('article', { name: 'Saved note' })).toBeVisible();
+  await b('Show Help & support').click();
+  await expect(help).toContainText('New note saved');
+  await b('Stop and review').click();
+  await expect(help).toContainText('Troubleshooting complete');
+  await b('Review results').click();
+  const dialog = page.getByRole('dialog');
+  await expect(dialog.getByText(/New note saved/)).toBeVisible();
+  await dialog.getByRole('button', { name: 'Contact support' }).click();
+  const attach = dialog.getByLabel('Include a troubleshooting session');
+  await expect(attach).not.toBeChecked();
+  await attach.check();
+  await expect(dialog.locator('pre')).toContainText('New note saved');
+  await expect(dialog.locator('pre')).not.toContainText(
+    'Synthetic timing example',
+  );
+  await b('Done').click();
+  await expect(b('Review results')).toBeFocused();
+  await b('Start another session').click();
+  await b('Stop and review').click();
+  await expect(help).toContainText('No events were recorded');
+  await b('Past sessions').click();
+  await dialog.locator('summary').nth(1).click();
+  await dialog.getByRole('button', { name: 'Contact support' }).click();
+  await expect(attach).not.toBeChecked();
+  await attach.check();
+  await expect(dialog.locator('pre')).toContainText('New note saved');
+});
+
+test('timeout while Help is closed offers review without stealing editor focus', async ({
+  page,
+}) => {
+  await page.clock.install();
+  await page.goto('/?fixture');
+  const b = (name: string) => page.getByRole('button', { name, exact: true });
+  await expect(b('Show Help & support')).toBeVisible();
+  await b('Show Help & support').click();
+  await b('Start troubleshooting').click();
+  await b('Hide Help & support').click();
+  const capture = page.getByRole('textbox', { name: 'New note Markdown' });
+  await capture.focus();
+  await page.clock.fastForward(901000);
+  await expect(capture).toBeFocused();
+  await b('Review results').click();
+  await expect(page.getByRole('dialog')).toContainText(
+    'No events were recorded',
+  );
+  await b('Done').click();
+  await b('Show Help & support').click();
+  await expect(b('Try again')).toBeVisible();
+  await b('Recent problems').click();
+  await expect(
+    page.getByRole('heading', { name: 'Recent problems' }),
+  ).toBeVisible();
 });

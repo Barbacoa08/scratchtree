@@ -1,4 +1,5 @@
 <script lang="ts">
+  import HelpPanel from './HelpPanel.svelte';
   import DiagnosticsPanel from './DiagnosticsPanel.svelte';
   import * as health from '../diagnostics/runtime';
   import { groupDragType } from '../workspace/group-drag';
@@ -336,6 +337,15 @@
   let closeReturnFocus: HTMLElement | null = null;
   let detailsOpen = $state(false);
   let groupsOpen = $state(false);
+  let helpOpen = $state(false);
+  let troubleshooting = $state(false);
+  let helpToggle = $state<HTMLButtonElement>();
+  let diagnosticsPanel = $state<DiagnosticsPanel>();
+  function toggleHelp() {
+    helpToggle?.focus();
+    helpOpen = !helpOpen;
+    writePanelPreferences({ helpOpen });
+  }
   let collapsedGroups = $state.raw(new Set<string>());
   let groupMenu = $state.raw<{ x: number; y: number; ids: string[] } | null>(
     null,
@@ -1291,6 +1301,7 @@
     detailsChoice = panelPrefs.detailsOpen ?? null;
     detailsOpen = detailsChoice ?? !narrow;
     groupsOpen = panelPrefs.groupsOpen ?? false;
+    helpOpen = panelPrefs.helpOpen ?? false;
     collapsedGroups = new Set(panelPrefs.collapsed ?? []);
     let focused: HTMLElement | null = null;
     function rememberFocus(event: FocusEvent) {
@@ -2992,7 +3003,24 @@
         aria-expanded={detailsOpen}
         aria-controls="workspace-details"
         onclick={toggleDetails}><Icon name="panel" /></button
+      ><button
+        class="toolbar-button help-toggle"
+        class:running={troubleshooting}
+        bind:this={helpToggle}
+        title={troubleshooting
+          ? 'Troubleshooting in progress'
+          : helpOpen
+            ? 'Hide Help & support'
+            : 'Show Help & support'}
+        aria-label={helpOpen ? 'Hide Help & support' : 'Show Help & support'}
+        aria-describedby={troubleshooting ? 'help-running' : undefined}
+        aria-expanded={helpOpen}
+        aria-controls="workspace-help"
+        onclick={toggleHelp}><Icon name="help" /></button
       >
+      {#if troubleshooting}<span class="sr-only" id="help-running"
+          >Troubleshooting in progress</span
+        >{/if}
     {/if}
   </header>
   {#if !viewState.loaded}
@@ -3028,6 +3056,7 @@
       class="workspace"
       class:details-open={detailsOpen}
       class:groups-open={groupsOpen}
+      class:help-open={helpOpen}
     >
       <aside class="sidebar" aria-label="Editor navigation">
         <div class="sidebar-search">
@@ -3120,6 +3149,8 @@
           </div>
         </div>
         <DiagnosticsPanel
+          bind:this={diagnosticsPanel}
+          focusHelp={() => helpToggle?.focus()}
           snapshot={savedSnapshot}
           generation={viewState.cacheGeneration}
           authenticated={authState.authenticated &&
@@ -3709,6 +3740,13 @@
         </aside>
         {@render feedback(!detailsOpen)}
       </div>
+      <HelpPanel
+        visible={helpOpen}
+        blocked={operationBlocked}
+        onactive={(running) => (troubleshooting = running)}
+        onopen={(page, source, section) =>
+          diagnosticsPanel?.open(page, source, section)}
+      />
     </div>
     {#if viewState.preview}<section
         class="confirmation"
