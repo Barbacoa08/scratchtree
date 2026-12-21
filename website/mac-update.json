@@ -1,10 +1,10 @@
 {
-  "version": "0.5.0",
-  "notes": "Review recent problems and contact support in Privacy & diagnostics. Sharing app health, approximate location, and storage trends is optional and starts off. Search shows up to 50 results, and workspace Undo remembers up to 100 changes.",
+  "version": "0.5.1",
+  "notes": "Open Help & support from the question mark to record a local troubleshooting session, review problems, and compare storage use. Automatic reporting and in-app delivery are unavailable in this build.",
   "platforms": {
     "darwin-aarch64": {
-      "url": "https://github.com/Barbacoa08/scratchtree/releases/download/v0.5.0/Scratchtree-0.5.0-aarch64.app.tar.gz",
-      "signature": "dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIHRhdXJpIHNlY3JldCBrZXkKUlVUaW83ZFZDaDRveEs4SFhnYmQxNDJxeWlaYXRqZzU3UzNnaDlXZGpNRzFpZ2hDU2p4UDc3QUQ0UldUejFsd1k0ejBVdkhMZTlSelhnemIwUVlzZDNFSENidzF0aWdUVGdRPQp0cnVzdGVkIGNvbW1lbnQ6IHRpbWVzdGFtcDoxNzk3NjUyODE0CWZpbGU6U2NyYXRjaHRyZWUtMC41LjAtYWFyY2g2NC5hcHAudGFyLmd6CXZlcnNpb246MC41LjAKaTJxTFFZOEw2SGlUVlppRmcvem5PaDQ3Mnh6Q2lTQWIwZjVXeXdHb1NzYURMRUh5OWg0WHN2dVJuTlJXaGcvdHhoMThOeGhvZGhvNVNKNkp4cllDQ1E9PQo="
+      "url": "https://github.com/Barbacoa08/scratchtree/releases/download/v0.5.1/Scratchtree-0.5.1-aarch64.app.tar.gz",
+      "signature": "dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIHRhdXJpIHNlY3JldCBrZXkKUlVUaW83ZFZDaDRveEJhZGxHdFJ4a1VsQjJISnpCZEFERGJQbUxCQTd2aDR1TUNaNElmRnNyZDU3UVBJT0Q1eTJ1STRxcTRUeHB0R3h4ZWYvZzRUNFFmZEtjNW8xSzZZUVFJPQp0cnVzdGVkIGNvbW1lbnQ6IHRpbWVzdGFtcDoxNzk3ODk2ODk2CWZpbGU6U2NyYXRjaHRyZWUtMC41LjEtYWFyY2g2NC5hcHAudGFyLmd6CXZlcnNpb246MC41LjEKdi8zdFIvU3NXODQ4bUd4KzBsRXkvZ0J2ZEtmRWZ5R2gxMWlVWHh4ZUpZQUVuUVdhcGhlejhRV0VCZHdMK3NPNEIvcHpDbDNOQmZ2Vkhsd2dXVVRuQmc9PQo="
     }
   }
 }
