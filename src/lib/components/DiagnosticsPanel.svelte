@@ -11,6 +11,7 @@
     describe,
     sessionLabel,
     summaryLabel,
+    type Incident,
     type Troubleshooting,
   } from '../diagnostics/model';
   import { backupSize, diskUsage } from '../diagnostics/size';
@@ -104,10 +105,25 @@
       : 'No totals yet',
     Support: 'Describe a problem or share a session',
   });
+  function incidentKey(e: Incident) {
+    return [e.at, e.code, e.duration, e.queue].join('/');
+  }
   const related = $derived.by(() => {
-    const byTime = new Map<number, Troubleshooting>();
+    const byTime = new Map<string, Troubleshooting>();
     for (const s of finished)
-      for (const e of s.events) if ('code' in e) byTime.set(e.at, s);
+      for (const e of s.events) if ('code' in e) byTime.set(incidentKey(e), s);
+    // An incident can survive longer than the 500-event tail of a busy session.
+    for (const item of view.incidents) {
+      const key = incidentKey(item);
+      if (byTime.has(key)) continue;
+      const owner = finished.find(
+        (s) =>
+          s.total > s.events.length &&
+          item.at >= s.start &&
+          item.at < (s.events[0]?.at ?? s.start),
+      );
+      if (owner) byTime.set(key, owner);
+    }
     return byTime;
   });
   const categories = [
@@ -132,7 +148,7 @@
   ] as const;
   const visible = () => document.visibilityState === 'visible';
   let sampleRequest = 0;
-  function sample() {
+  function sample(refreshDisk = true) {
     try {
       const source = snapshot,
         request = ++sampleRequest;
@@ -143,6 +159,7 @@
         ...totals,
         diskBytes: previous?.date === today ? previous.diskBytes : undefined,
       });
+      if (!refreshDisk && previous?.date === today) return;
       void diskUsage().then((diskBytes) => {
         if (
           request === sampleRequest &&
@@ -162,12 +179,23 @@
       sampleRequest++;
     }
   });
+  // Keep today's logical totals current without scanning the desktop profile
+  // after every edit. Disk usage refreshes daily and on explicit review.
+  $effect(() => {
+    snapshot;
+    const timer = setTimeout(() => sample(false), 1200);
+    return () => clearTimeout(timer);
+  });
   function refreshConsent() {
+    d.refreshHistory();
     if (configured) d.refreshChoices(locationConfigured);
     else d.checkConsent();
   }
   onMount(() => {
-    const stop = d.subscribe(() => revision++);
+    const stop = d.subscribe(() => {
+      revision++;
+      if (opened && session && !d.sessions.includes(session)) go('History');
+    });
     function flush() {
       if (d.readings.at(-1)?.date !== d.today) sample();
       void d.flush(visible);
@@ -306,6 +334,7 @@
     {#if page === 'Results' && session}
       <SessionResults
         {session}
+        running={view.running}
         back={fromHistory ? () => go('History') : undefined}
         restart={() => {
           close();
@@ -446,7 +475,7 @@
           <h3 class="problems">Recent problems</h3>
           <p>Available on this device for up to 30 days.</p>
           {#each view.incidents as item}
-            {@const linked = related.get(item.at)}
+            {@const linked = related.get(incidentKey(item))}
             <details>
               <summary
                 >{new Date(item.at).toLocaleString()} · {describe(
@@ -578,7 +607,7 @@
     box-sizing: border-box;
     width: min(33rem, 94vw);
     max-width: 94vw;
-    max-height: 80dvh;
+    max-height: 88dvh;
     padding: 0;
     overflow: auto;
     background: var(--panel);
@@ -595,6 +624,7 @@
     flex-direction: column;
   }
   dialog.results {
+    max-height: 80dvh;
     width: min(35rem, 94vw);
   }
   dialog::backdrop {
@@ -748,7 +778,10 @@
     min-width: 7rem;
   }
   @media (max-height: 430px) {
-    dialog[open] {
+    dialog.results header {
+      padding: 0.25rem 0.75rem;
+    }
+    dialog[open]:not(.results) {
       display: block;
     }
     .body {

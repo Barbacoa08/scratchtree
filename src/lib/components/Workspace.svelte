@@ -163,7 +163,10 @@
   let signOutRetry = $state<HTMLButtonElement>();
   const controller = new WorkspaceController(
     untrack(() => repository),
-    health,
+    {
+      ...health,
+      captureTransition: () => sessionActivity?.captureTransition(),
+    },
   );
   const { snapshot: initialSnapshot, ...initialView } = controller.state;
   const viewState = $state(initialView);
@@ -1173,7 +1176,6 @@
     let previous = controller.state;
     navigation.reset(previous.location);
     const unsubscribe = controller.subscribe((next) => {
-      sessionActivity?.transition(previous, next);
       const replaced = next.cacheGeneration !== previous.cacheGeneration;
       if (next.moveConfirmation !== previous.moveConfirmation)
         moveToast = next.moveConfirmation;

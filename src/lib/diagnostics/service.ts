@@ -137,6 +137,21 @@ export class Diagnostics {
   healthGeneration() {
     return this.health ? this.consent.health : undefined;
   }
+  private historyRevision: number;
+  private savedHistoryRevision() {
+    const revision = read(this.store, 'historyRevision');
+    return validNumber(revision) ? revision : 0;
+  }
+  // A previously parked window can resume before its storage event arrives.
+  // Recheck the clear marker before persisting a buffered session or incident.
+  refreshHistory() {
+    const revision = this.savedHistoryRevision();
+    if (revision === this.historyRevision) return false;
+    this.historyRevision = revision;
+    this.resetHistory();
+    this.changed();
+    return true;
+  }
   private historyTimer?: ReturnType<typeof setTimeout>;
   private persistHistory() {
     if (this.historyTimer === undefined) return;
@@ -177,6 +192,7 @@ export class Diagnostics {
     } catch {
       this.problem = true;
     }
+    this.historyRevision = this.savedHistoryRevision();
     const time = now();
     this.dismissed = read(store, 'dismissed') === true;
     this.incidents = recent(read(store, 'incidents'), time, 30 * day, 500);
@@ -276,6 +292,8 @@ export class Diagnostics {
     for (const f of this.listeners) f();
   }
   private write(key: string, value: unknown) {
+    if ((key === 'sessions' || key === 'incidents') && this.refreshHistory())
+      return false;
     try {
       this.store.setItem(prefix + key, JSON.stringify(value));
       return true;
@@ -408,6 +426,7 @@ export class Diagnostics {
     return storageSummary(current, previous);
   }
   start() {
+    this.refreshHistory();
     if (this.until > this.now()) return;
     if (this.until) this.stop();
     const start = this.now();
@@ -453,16 +472,23 @@ export class Diagnostics {
     this.append({ at, action, input });
     this.changed();
   }
-  clear() {
+  private resetHistory() {
     this.cancelHistoryTimer();
     this.incidents = [];
     this.sessions = [];
     this.until = 0;
+  }
+  clear() {
+    const revision = this.savedHistoryRevision() + 1;
+    if (this.write('historyRevision', revision))
+      this.historyRevision = revision;
+    this.resetHistory();
     this.write('incidents', []);
     this.write('sessions', []);
     this.changed();
   }
   prune(force = false) {
+    this.refreshHistory();
     const time = this.now();
     if (this.until && time >= this.until) this.stop();
     for (const key of ['incidents', 'sessions', 'readings'] as const) {

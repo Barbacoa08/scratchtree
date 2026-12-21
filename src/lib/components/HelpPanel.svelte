@@ -174,8 +174,12 @@
   .slot {
     display: flex;
     flex-direction: column;
-    min-height: 9.5em;
+    height: 9.5em;
+    overflow: auto;
     padding-bottom: 0.55rem;
+  }
+  .slot > * {
+    flex: none;
   }
   .caption {
     margin-top: auto;

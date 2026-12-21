@@ -49,6 +49,7 @@ export const actions = {
   promote: 'Entered selected note, turning it into a tree',
   leave: 'Left a tree',
   demote: 'Left empty tree, turning it back into a note',
+  promoted: 'A note became a tree',
   trash: 'Opened Trash',
   root: 'Opened Root',
   color: 'Note color changed',

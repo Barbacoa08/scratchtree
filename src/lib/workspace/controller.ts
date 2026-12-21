@@ -255,10 +255,13 @@ export class WorkspaceController {
       /* A broken observer cannot control the repository. */
     }
   }
+  private commandObserver?: (before: ViewState, after: ViewState) => void;
   private readonly submitted = new WeakMap<QueuedCapture, number>();
   constructor(
     private repo: Repository,
     private readonly health?: {
+      captureTransition?():
+        ((before: ViewState, after: ViewState) => void) | undefined;
       incident(code: 'open' | 'backup' | 'recovery'): void;
       writeResult(
         code: 'capture' | 'draft' | 'edit',
@@ -306,6 +309,8 @@ export class WorkspaceController {
         : null;
     }
     this.state = next;
+    if (this.commandObserver)
+      this.observe(() => this.commandObserver?.(previous, next));
     for (const fn of this.listeners) fn(this.state);
   }
   private error(
@@ -318,6 +323,12 @@ export class WorkspaceController {
   }
   private run<T>(fn: () => Promise<T>, allowReplacement = false): Promise<T> {
     const generation = this.state.cacheGeneration;
+    // Capture the initiating interaction before queueing or checkpointing.
+    // The observer follows this command only, never the next queued command.
+    let observer: typeof this.commandObserver;
+    this.observe(() => {
+      observer = this.health?.captureTransition?.();
+    });
     const task = this.queue.then(() => {
       if (!allowReplacement && generation !== this.state.cacheGeneration) {
         this.error(
@@ -327,8 +338,15 @@ export class WorkspaceController {
         );
         return false as T;
       }
+      this.commandObserver = observer;
       return fn();
     });
+    if (observer) {
+      const release = () => {
+        this.commandObserver = undefined;
+      };
+      void task.then(release, release);
+    }
     this.queue = task.catch(() => {});
     return task;
   }

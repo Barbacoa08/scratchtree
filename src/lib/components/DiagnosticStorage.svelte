@@ -97,7 +97,9 @@
   <p>
     {platform() === 'web'
       ? 'Disk space is the browser’s estimate for this site.'
-      : 'Disk space includes Scratchtree and its local data, including drafts, indexes, and caches.'}
+      : platform() === 'arch'
+        ? 'Disk space estimates the app executable and accessible app data and caches. Desktop icons, launchers, and browser data stored elsewhere may be omitted.'
+        : 'Disk space estimates the app bundle and accessible local data, including drafts, indexes, and caches.'}
     The two rows below it count the Markdown text in each group, which accounts for
     only part of that space.
   </p>

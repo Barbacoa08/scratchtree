@@ -7,10 +7,15 @@
   } from '../diagnostics/model';
   let {
     session,
+    running,
     restart,
     back,
-  }: { session: Troubleshooting; restart: () => void; back?: () => void } =
-    $props();
+  }: {
+    session: Troubleshooting;
+    running: boolean;
+    restart: () => void;
+    back?: () => void;
+  } = $props();
   let current = $state(-1),
     log = $state<HTMLOListElement>();
   const problems = $derived(session.events.map(problemKind));
@@ -87,7 +92,11 @@
       {describe(session.events[current])}{/if}</span
   >
 {:else}<p class="empty">No events were recorded.</p>{/if}
-<footer><button onclick={restart}>Start another session</button></footer>
+<footer>
+  {#if running}<small>A session is already running.</small>{:else}<button
+      onclick={restart}>Start another session</button
+    >{/if}
+</footer>
 
 <style>
   .summary,
@@ -159,10 +168,29 @@
     text-align: right;
     padding-top: 0.85rem;
   }
-  @media (max-height: 415px) {
+  @media (max-height: 510px) {
+    .summary,
+    footer {
+      padding: 0.25rem 0.75rem;
+    }
+    .summary > button,
+    .summary p {
+      display: inline-block;
+      margin: 0 0.5rem 0.15rem 0;
+    }
+    li,
+    .columns {
+      padding: 0.25rem 0.75rem;
+    }
+    .columns {
+      display: none;
+    }
+    .summary {
+      max-height: max(3rem, 80dvh - 10rem);
+      overflow: auto;
+    }
     ol {
-      overflow: visible;
-      flex: none;
+      flex: 1 1 auto;
     }
   }
 </style>

@@ -494,3 +494,20 @@ test('untrusted session fields never become free text or automatic counts', () =
   expect(sessions[0].events).toHaveLength(2);
   expect(JSON.stringify(sessions)).not.toContain('PRIVATE');
 });
+
+test('clearing history prevents parked windows from restoring an old recording', () => {
+  const { d, create } = fixture();
+  d.start();
+  d.activity('note', 'keyboard');
+  d.record('saveFailed');
+  const other = create();
+  other.clear();
+  d.activity('tree', 'pointer');
+  d.stop();
+  expect(d.until).toBe(0);
+  expect(create().sessions).toEqual([]);
+  expect(create().incidents).toEqual([]);
+  d.start();
+  d.stop();
+  expect(create().sessions).toHaveLength(1);
+});

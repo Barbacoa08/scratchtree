@@ -314,6 +314,15 @@ test('a session keeps running with Help closed and shows results without attachi
   await expect(rows.last()).not.toBeChecked();
   await expect(rows.last()).toBeDisabled();
   await expect(dialog.locator('pre')).toHaveCount(0);
+  await b('Done').click();
+  await b('Start troubleshooting').click();
+  await b('Privacy & diagnostics').click();
+  await b('History').click();
+  await dialog.getByRole('button', { name: /0 events$/ }).click();
+  await expect(dialog).toContainText('A session is already running.');
+  await expect(b('Start another session')).toHaveCount(0);
+  await b('Done').click();
+  await expect(b('Stop')).toBeVisible();
 });
 
 test('timeout while Help is closed offers review without stealing editor focus', async ({
@@ -382,6 +391,16 @@ test('Help stays still and records actual workspace changes without private text
   await page.keyboard.press('ArrowLeft');
   await expect(page.getByText('PRIVATE_TEST_1', { exact: true })).toBeVisible();
   expect(await layout()).toEqual(initial);
+  await expect
+    .poll(() =>
+      page.evaluate(
+        () =>
+          JSON.parse(
+            localStorage.getItem('scratchtree.diagnostics.v1.readings') ?? '[]',
+          ).at(-1)?.notes,
+      ),
+    )
+    .toBe(2);
   await b('Stop').click();
   const dlg = page.getByRole('dialog');
   for (const name of [
@@ -450,6 +469,46 @@ test('History jumps between retained problems without scrolling the results cont
   await expect(current).toContainText('Slow save');
   await expect(current).toBeInViewport();
   await expect(b('Start another session')).toBeInViewport();
+  await page.setViewportSize({ width: 800, height: 375 });
+  expect((await dialog.boundingBox())!.height).toBeLessThanOrEqual(300);
+  const restart = b('Start another session');
+  const rect = await restart.boundingBox();
+  await b(/1 error/).click();
+  await expect(current).toContainText('Error');
+  await expect(current).toBeInViewport();
+  await b(/1 slow save/).press('Enter');
+  await expect(current).toContainText('Slow save');
+  await expect(current).toBeInViewport();
+  await expect(b('Done')).toBeInViewport();
+  await expect(restart).toBeInViewport();
+  expect(await restart.boundingBox()).toEqual(rect);
   await page.keyboard.press('Escape');
   await expect(dialog).toBeHidden();
+});
+
+test('navigation remembers keyboard input through a delayed checkpoint and subsequent pointer use', async ({
+  page,
+}) => {
+  await page.goto('/?fixture');
+  const b = (name: string) => page.getByRole('button', { name, exact: true });
+  await b('Show Help & support').click();
+  const capture = page.getByRole('textbox', { name: 'New note Markdown' });
+  await capture.fill('A saved note');
+  await b('Save note').click();
+  await b('Start troubleshooting').click();
+  await page.evaluate(() => (window as any).__test.delayCheckpoint());
+  await capture.fill('A pending draft');
+  await page.getByText('A saved note', { exact: true }).click();
+  await page.keyboard.press('ArrowRight');
+  await page.getByRole('searchbox').click();
+  await page.evaluate(() => (window as any).__test.releaseCheckpoint());
+  await expect
+    .poll(() =>
+      page.evaluate(() => (window as any).__test.controller.state.ownerId),
+    )
+    .toBeTruthy();
+  await b('Stop').click();
+  await expect(page.getByRole('dialog')).toContainText(
+    'Keyboard · Entered selected note, turning it into a tree',
+  );
 });
