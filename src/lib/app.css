@@ -2020,29 +2020,35 @@ html[data-theme='light'] .note-card.done .markdown-view {
   font-size: 0.85rem;
 }
 
-/* Favorites and Details occupy equal independently controlled columns. */
-.workspace.groups-open,
-.workspace.details-open {
-  grid-template-columns: var(--workspace-sidebar-width) minmax(0, 1fr) 240px;
+/* Each visible right panel adds one fixed-width column. */
+.workspace:is(.groups-open, .details-open, .help-open) {
+  grid-auto-flow: column;
+  grid-auto-columns: 240px;
 }
-.workspace.groups-open.details-open {
-  grid-template-columns:
-    var(--workspace-sidebar-width) minmax(0, 1fr)
-    240px 240px;
+.workspace.help-open {
+  overflow-x: auto;
+  grid-template-columns: var(--workspace-sidebar-width) minmax(8rem, 1fr);
 }
 @media (max-width: 650px) {
   .workspace.groups-open,
   .workspace.details-open {
     overflow-x: auto;
-    grid-template-columns:
-      var(--workspace-sidebar-width) minmax(8rem, 1fr)
-      240px;
+    grid-template-columns: var(--workspace-sidebar-width) minmax(8rem, 1fr);
   }
-  .workspace.groups-open.details-open {
-    grid-template-columns:
-      var(--workspace-sidebar-width) minmax(8rem, 1fr)
-      240px 240px;
-  }
+}
+.help-toggle {
+  position: relative;
+}
+.help-toggle.running::after {
+  content: '';
+  position: absolute;
+  right: 0.1rem;
+  top: 0.1rem;
+  width: 0.45rem;
+  height: 0.45rem;
+  border-radius: 50%;
+  background: var(--focus);
+  box-shadow: 0 0 0 1px var(--panel);
 }
 .group-shortcuts {
   display: grid;

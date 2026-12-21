@@ -1,0 +1,271 @@
+<script lang="ts">
+  import { onMount } from 'svelte';
+  import { version } from '../../../package.json';
+  import { diagnostics } from '../diagnostics/runtime';
+  import {
+    describe,
+    eventCount,
+    type Troubleshooting,
+  } from '../diagnostics/model';
+  import Icon from './Icon.svelte';
+  import TroubleshootingNotice from './TroubleshootingNotice.svelte';
+  let {
+    visible,
+    blocked,
+    onactive,
+    onopen,
+  }: {
+    visible: boolean;
+    blocked: boolean;
+    onactive: (active: boolean) => void;
+    onopen: (source: HTMLElement, session?: Troubleshooting) => void;
+  } = $props();
+  const d = diagnostics();
+  let rail: HTMLElement, control: HTMLButtonElement;
+  let remaining = $state(0),
+    total = $state(0),
+    latest = $state(''),
+    problem = $state(false);
+  let notice = $state.raw<Troubleshooting>();
+  let deadline = 0;
+  const running = $derived(remaining > 0);
+  function refresh() {
+    const session = d.sessions.at(-1);
+    if (deadline && !d.until && session && session.end === deadline)
+      notice = session;
+    if (!session || d.until || notice !== session) notice = undefined;
+    deadline = d.until;
+    remaining = deadline
+      ? Math.max(1, Math.ceil((deadline - Date.now()) / 1000))
+      : 0;
+    total = session?.total ?? 0;
+    const last = session?.events.at(-1);
+    latest = last ? describe(last) : 'Waiting for activity…';
+    problem = d.problem;
+    onactive(!!deadline);
+  }
+  onMount(() => {
+    d.prune();
+    refresh();
+    return d.subscribe(refresh);
+  });
+  $effect(() => {
+    if (!running) return;
+    const update = () => {
+      if (d.until && Date.now() >= d.until) d.stop();
+      else refresh();
+    };
+    const timer = setInterval(update, 1000);
+    document.addEventListener('visibilitychange', update);
+    return () => {
+      clearInterval(timer);
+      document.removeEventListener('visibilitychange', update);
+    };
+  });
+  $effect(() => {
+    if (visible) {
+      rail.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+      d.prune();
+    }
+  });
+  function toggle() {
+    if (!running) {
+      control.focus();
+      d.start();
+      return;
+    }
+    const entry = d.sessions.at(-1);
+    d.stop();
+    notice = undefined;
+    if (entry) onopen(control, entry);
+  }
+</script>
+
+<aside
+  id="workspace-help"
+  aria-label="Help & support"
+  hidden={!visible}
+  bind:this={rail}
+>
+  <h2>Help &amp; support</h2>
+  <section>
+    <div class="slot">
+      {#if running}
+        <div class="row">
+          <strong>Troubleshooting</strong><time
+            >{Math.floor(remaining / 60)}:{String(remaining % 60).padStart(
+              2,
+              '0',
+            )}</time
+          >
+        </div>
+        <small>{eventCount(total)} recorded</small>
+        <p class="last" aria-live="polite">{latest}</p>
+      {:else}
+        <p>Start a session, then repeat the steps that caused the problem.</p>
+        <small class="caption">Up to 15 minutes · Local only</small>
+      {/if}
+    </div>
+    <button
+      data-session-control
+      class="primary"
+      disabled={blocked}
+      bind:this={control}
+      onclick={toggle}
+    >
+      <span class:reserve={running} aria-hidden={running}
+        >Start troubleshooting</span
+      >
+      {#if running}<span>Stop</span>{/if}
+    </button>
+  </section>
+  <div class="privacy">
+    <button
+      class="row"
+      disabled={blocked}
+      onclick={(e) => onopen(e.currentTarget)}
+      >Privacy &amp; diagnostics <Icon name="chevron" /></button
+    >
+    <small>Sharing, history, storage, and support requests</small>
+  </div>
+  {#if problem}<p role="alert">
+      This device couldn’t save diagnostic history or preferences.
+    </p>{/if}
+  <small class="version">Scratchtree {version}</small>
+</aside>
+{#if notice}
+  <TroubleshootingNotice
+    {blocked}
+    onexpire={() => (notice = undefined)}
+    onreview={() => {
+      onopen(control, notice);
+      notice = undefined;
+    }}
+  />
+{/if}
+
+<style>
+  aside {
+    min-width: 0;
+    min-height: 0;
+    overflow: auto;
+    background: var(--panel);
+    border-left: 1px solid var(--rail-border);
+    padding: 1rem;
+    font-size: 0.8rem;
+    line-height: 1.45;
+    overflow-wrap: anywhere;
+    --gap: 0.75rem;
+  }
+  aside:not([hidden]) {
+    display: flex;
+    flex-direction: column;
+  }
+  h2 {
+    font-size: 1rem;
+    color: var(--heading);
+    margin: 0 0 1.1rem;
+  }
+  p {
+    margin: 0;
+    color: var(--secondary);
+  }
+  small {
+    font-size: 0.75rem;
+    color: var(--secondary);
+    display: block;
+    margin-top: 0.25rem;
+  }
+  section {
+    container-type: inline-size;
+  }
+  .slot .row {
+    flex-wrap: wrap;
+    overflow-wrap: normal;
+  }
+  .slot {
+    display: flex;
+    flex-direction: column;
+    height: 9.5em;
+    overflow: auto;
+    padding-bottom: 0.55rem;
+  }
+  @container (width < 13em) {
+    .slot {
+      height: 13em;
+    }
+  }
+  .slot > * {
+    flex: none;
+  }
+  .caption {
+    margin-top: auto;
+    text-align: center;
+  }
+  .last {
+    border-left: 2px solid var(--focus);
+    padding-left: 0.5rem;
+    margin-top: 0.55rem;
+  }
+  time {
+    color: var(--focus);
+    font-variant-numeric: tabular-nums;
+  }
+  button {
+    width: 100%;
+    font-size: inherit;
+  }
+  .primary span {
+    grid-area: 1/1;
+  }
+  .reserve {
+    visibility: hidden;
+  }
+  .primary {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+    place-items: center;
+    padding: 0.45rem 0.15rem;
+    background: var(--focus);
+    color: var(--canvas);
+    font-weight: 600;
+    border-color: transparent;
+  }
+  .primary:hover:enabled {
+    background: var(--focus);
+    filter: brightness(1.12);
+  }
+  .row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 0.2rem;
+  }
+  .privacy {
+    margin: var(--gap) 0 1rem;
+    padding-top: var(--gap);
+    border-top: 1px solid var(--divider);
+  }
+  .privacy button {
+    padding: 0;
+    text-align: left;
+    background: transparent;
+    border: 0;
+    min-height: 1.4rem;
+    font-weight: 500;
+  }
+  .privacy button:hover:enabled {
+    color: var(--focus);
+    background: transparent;
+  }
+  .privacy :global(svg) {
+    width: 1rem;
+    height: 1rem;
+    flex: none;
+  }
+  .version {
+    margin-top: auto;
+    padding-top: 0.75rem;
+    border-top: 1px solid var(--divider);
+  }
+</style>

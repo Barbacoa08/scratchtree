@@ -14,6 +14,12 @@ import {
   type Incident,
   type Channel,
   type Troubleshooting,
+  actions,
+  sessionLimit,
+  sessionLength,
+  type Action,
+  type SessionEvent,
+  type InputMethod,
   type Sink,
 } from './model';
 export { day, measure, type Sink } from './model';
@@ -60,8 +66,50 @@ function recent(
       validNumber(row.queue) && row.queue < bands.length
         ? row.queue
         : undefined;
-    return [{ at: row.at, code: row.code as Code, duration, queue }];
+    const totalBand =
+      validNumber(row.totalBand) && row.totalBand < bands.length
+        ? row.totalBand
+        : undefined;
+    return [{ at: row.at, code: row.code as Code, duration, queue, totalBand }];
   });
+}
+function readSession(row: Troubleshooting, time: number): Troubleshooting {
+  const events: SessionEvent[] = [];
+  if (Array.isArray(row.events))
+    for (const event of row.events.slice(-sessionLimit)) {
+      if (
+        !validNumber(event?.at) ||
+        event.at < row.start ||
+        event.at > time ||
+        event.at >= row.start + sessionLength
+      )
+        continue;
+      if ('action' in event) {
+        if (
+          typeof event.action === 'string' &&
+          Object.hasOwn(actions, event.action)
+        ) {
+          const { action, at, input } = event;
+          events.push({
+            action,
+            at,
+            input:
+              input === 'keyboard' || input === 'pointer' ? input : undefined,
+          });
+        }
+      } else events.push(...recent([event], time, 7 * day, 1));
+    }
+  const end =
+    validNumber(row.end) &&
+    row.end >= row.start &&
+    row.end <= Math.min(time, row.start + sessionLength)
+      ? row.end
+      : undefined;
+  const total =
+    validNumber(row.total) && row.total >= events.length
+      ? row.total
+      : events.length;
+  return { start: row.start, events, total, end };
 }
 const serious = new Set<Code>([
   'open',
@@ -93,15 +141,28 @@ export class Diagnostics {
   healthGeneration() {
     return this.health ? this.consent.health : undefined;
   }
+  private historyRevision: number;
+  private savedHistoryRevision() {
+    const revision = read(this.store, 'historyRevision');
+    return validNumber(revision) ? revision : 0;
+  }
+  // A previously parked window can resume before its storage event arrives.
+  // Recheck the clear marker before persisting a buffered session or incident.
+  refreshHistory() {
+    const revision = this.savedHistoryRevision();
+    if (revision === this.historyRevision) return false;
+    this.historyRevision = revision;
+    this.resetHistory();
+    this.changed();
+    return true;
+  }
   private historyTimer?: ReturnType<typeof setTimeout>;
   private persistHistory() {
     if (this.historyTimer === undefined) return;
-    clearTimeout(this.historyTimer);
-    this.historyTimer = undefined;
+    this.cancelHistoryTimer();
     this.write('sessions', this.sessions);
   }
   suspend() {
-    this.persistHistory();
     this.stop();
     for (const request of this.inflight.values()) request.abort();
   }
@@ -135,6 +196,7 @@ export class Diagnostics {
     } catch {
       this.problem = true;
     }
+    this.historyRevision = this.savedHistoryRevision();
     const time = now();
     this.dismissed = read(store, 'dismissed') === true;
     this.incidents = recent(read(store, 'incidents'), time, 30 * day, 500);
@@ -146,10 +208,7 @@ export class Diagnostics {
           row.start <= time &&
           time - row.start < 7 * day
         )
-          this.sessions.push({
-            start: row.start,
-            events: recent(row.events, time, 7 * day, 500),
-          });
+          this.sessions.push(readSession(row, time));
       }
     const readings = read(store, 'readings');
     if (Array.isArray(readings))
@@ -164,7 +223,10 @@ export class Diagnostics {
           (row.bytes === null || validNumber(row.bytes))
         ) {
           const { date, notes, characters, trash, bytes } = row;
-          this.readings.push({ date, notes, characters, trash, bytes });
+          const reading: Reading = { date, notes, characters, trash, bytes };
+          for (const key of ['savedBytes', 'trashBytes', 'diskBytes'] as const)
+            if (validNumber(row[key])) reading[key] = row[key];
+          this.readings.push(reading);
         }
       }
     this.restoreGrants(true);
@@ -234,6 +296,8 @@ export class Diagnostics {
     for (const f of this.listeners) f();
   }
   private write(key: string, value: unknown) {
+    if ((key === 'sessions' || key === 'incidents') && this.refreshHistory())
+      return false;
     try {
       this.store.setItem(prefix + key, JSON.stringify(value));
       return true;
@@ -366,27 +430,69 @@ export class Diagnostics {
     return storageSummary(current, previous);
   }
   start() {
+    this.refreshHistory();
     if (this.until > this.now()) return;
+    if (this.until) this.stop();
     const start = this.now();
-    this.until = start + 900000;
-    this.sessions = [...this.sessions.slice(-19), { start, events: [] }];
+    this.until = start + sessionLength;
+    this.sessions = [
+      ...this.sessions.slice(-19),
+      { start, total: 0, events: [] },
+    ];
     this.write('sessions', this.sessions);
     this.changed();
   }
   stop() {
-    this.persistHistory();
+    const session = this.sessions.at(-1);
+    if (!this.until || !session) return;
+    session.end = Math.max(session.start, Math.min(this.now(), this.until));
     this.until = 0;
+    this.cancelHistoryTimer();
+    this.write('sessions', this.sessions);
     this.changed();
   }
-  clear() {
+  private cancelHistoryTimer() {
+    clearTimeout(this.historyTimer);
+    this.historyTimer = undefined;
+  }
+  private append(event: SessionEvent) {
+    const session = this.sessions.at(-1);
+    if (
+      !this.until ||
+      event.at >= this.until ||
+      !session ||
+      event.at < session.start
+    )
+      return;
+    session.total++;
+    session.events = [...session.events.slice(1 - sessionLimit), event];
+    // Serialize bounded history once per burst, outside save acknowledgment.
+    this.historyTimer ??= setTimeout(() => this.persistHistory(), 100);
+  }
+  activity(action: Action, input?: InputMethod) {
+    if (!this.until) return;
+    const at = this.now();
+    if (at >= this.until) return;
+    this.append({ at, action, input });
+    this.changed();
+  }
+  private resetHistory() {
+    this.cancelHistoryTimer();
     this.incidents = [];
     this.sessions = [];
     this.until = 0;
+  }
+  clear() {
+    const revision = this.savedHistoryRevision() + 1;
+    if (this.write('historyRevision', revision))
+      this.historyRevision = revision;
+    this.resetHistory();
     this.write('incidents', []);
     this.write('sessions', []);
     this.changed();
   }
   prune(force = false) {
+    this.refreshHistory();
     const time = this.now();
     if (this.until && time >= this.until) this.stop();
     for (const key of ['incidents', 'sessions', 'readings'] as const) {
@@ -422,7 +528,9 @@ export class Diagnostics {
       total !== undefined && ms !== undefined
         ? band(Math.max(0, total - ms))
         : undefined;
-    const row = { at, code, duration, queue };
+    const totalBand =
+      total === undefined ? undefined : band(Math.max(0, total));
+    const row = { at, code, duration, queue, totalBand };
     const normal = code === 'syncStarted' || timings.some((t) => t === code);
     const kind =
       code === 'draft' || code === 'draftFailed' || draftFailure
@@ -444,12 +552,7 @@ export class Diagnostics {
       this.incidents = [...this.incidents.slice(-499), row];
       this.write('incidents', this.incidents);
     }
-    if (this.until > at) {
-      const session = this.sessions.at(-1)!;
-      session.events = [...session.events.slice(-499), row];
-      // Serialize the bounded session history once per burst, outside save acknowledgment.
-      this.historyTimer ??= setTimeout(() => this.persistHistory(), 100);
-    }
+    if (this.until > at) this.append(row);
     if (this.health) this.checkConsent();
     if (this.health && share) {
       if (

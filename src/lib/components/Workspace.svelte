@@ -1,4 +1,6 @@
 <script lang="ts">
+  import { observeActivity } from '../diagnostics/workspace-activity';
+  import HelpPanel from './HelpPanel.svelte';
   import DiagnosticsPanel from './DiagnosticsPanel.svelte';
   import * as health from '../diagnostics/runtime';
   import { groupDragType } from '../workspace/group-drag';
@@ -161,20 +163,32 @@
   let signOutRetry = $state<HTMLButtonElement>();
   const controller = new WorkspaceController(
     untrack(() => repository),
-    health,
+    {
+      ...health,
+      captureTransition: () => sessionActivity?.captureTransition(),
+    },
   );
   const { snapshot: initialSnapshot, ...initialView } = controller.state;
   const viewState = $state(initialView);
   // Repository snapshots are immutable. Track their identity once, rather than
   // turning every saved item and its fields into reactive proxies.
   let savedSnapshot = $state.raw(initialSnapshot);
+  let sessionActivity: ReturnType<typeof observeActivity> | undefined;
   let mouseSelection = $state<MouseSelection>(emptyMouseSelection());
+  function selectItems(next: MouseSelection) {
+    sessionActivity?.selection(
+      mouseSelection,
+      next,
+      controller.state.snapshot.items,
+    );
+    mouseSelection = next;
+  }
   let selected = $derived(mouseSelection.primary);
   let selectedIds = $derived(new Set(mouseSelection.ids));
   function setSelected(id: string) {
-    mouseSelection = id
-      ? { ids: [id], primary: id, anchor: id }
-      : emptyMouseSelection();
+    selectItems(
+      id ? { ids: [id], primary: id, anchor: id } : emptyMouseSelection(),
+    );
   }
   let undoPending = $state(false);
   let undoButton = $state<HTMLButtonElement>();
@@ -336,6 +350,15 @@
   let closeReturnFocus: HTMLElement | null = null;
   let detailsOpen = $state(false);
   let groupsOpen = $state(false);
+  let helpOpen = $state(false);
+  let troubleshooting = $state(false);
+  let helpToggle = $state<HTMLButtonElement>();
+  let diagnosticsPanel = $state<DiagnosticsPanel>();
+  function toggleHelp() {
+    helpToggle?.focus();
+    helpOpen = !helpOpen;
+    writePanelPreferences({ helpOpen });
+  }
   let collapsedGroups = $state.raw(new Set<string>());
   let groupMenu = $state.raw<{ x: number; y: number; ids: string[] } | null>(
     null,
@@ -842,7 +865,7 @@
     untrack(() => {
       const next = reconcileMouseSelection(mouseSelection, valid);
       if (JSON.stringify(next) !== JSON.stringify(mouseSelection))
-        mouseSelection = next;
+        selectItems(next);
     });
   });
   let windowClosePending = $state(false);
@@ -1149,6 +1172,7 @@
       startupSync = 'waiting';
     const detachMouseHistory = attachMouseHistory(window, traverseHistory);
     reorderMotion = createReorderMotion(() => stream);
+    sessionActivity = observeActivity(health.diagnostics());
     let previous = controller.state;
     navigation.reset(previous.location);
     const unsubscribe = controller.subscribe((next) => {
@@ -1291,6 +1315,7 @@
     detailsChoice = panelPrefs.detailsOpen ?? null;
     detailsOpen = detailsChoice ?? !narrow;
     groupsOpen = panelPrefs.groupsOpen ?? false;
+    helpOpen = panelPrefs.helpOpen ?? false;
     collapsedGroups = new Set(panelPrefs.collapsed ?? []);
     let focused: HTMLElement | null = null;
     function rememberFocus(event: FocusEvent) {
@@ -1405,6 +1430,7 @@
       unsubscribeSync?.();
       unsubscribe();
       moveSearch.clear();
+      sessionActivity?.destroy();
       health.resetSyncTiming();
       controller.dispose();
     };
@@ -1630,13 +1656,14 @@
     if (selectionBlocked) return;
     ++interaction;
     const siblings = siblingEntries.map((entry) => entry.id);
-    mouseSelection =
+    selectItems(
       viewState.query.trim() || !siblings.includes(id)
         ? { ids: [id], primary: id, anchor: id }
         : mouseSelect(mouseSelection, siblings, id, {
             metaKey: primaryModifier(event),
             shiftKey: event.shiftKey,
-          });
+          }),
+    );
     selection.remember(viewState.location, selected);
     if (activeNote && activeNote.id !== id) leaveEdit(activeNote.id);
     stream?.focus();
@@ -2080,13 +2107,13 @@
         moving = new Set(request.ids),
         ids = valid.filter((id) => moving.has(id));
       if (ids.length)
-        mouseSelection = {
+        selectItems({
           ids,
           primary: ids.includes(primary) ? primary : ids[0],
           anchor: ids.includes(mouseSelection.anchor)
             ? mouseSelection.anchor
             : ids[0],
-        };
+        });
       else
         setSelected(
           entries[Math.min(Math.max(ordinal, 0), entries.length - 1)]?.id ?? '',
@@ -2528,7 +2555,7 @@
         );
         if (next === mouseSelection) return;
         ++interaction;
-        mouseSelection = next;
+        selectItems(next);
         selection.remember(viewState.location, next.primary);
         scrollSelection();
       }
@@ -2992,7 +3019,24 @@
         aria-expanded={detailsOpen}
         aria-controls="workspace-details"
         onclick={toggleDetails}><Icon name="panel" /></button
+      ><button
+        class="toolbar-button help-toggle"
+        class:running={troubleshooting}
+        bind:this={helpToggle}
+        title={troubleshooting
+          ? 'Troubleshooting in progress'
+          : helpOpen
+            ? 'Hide Help & support'
+            : 'Show Help & support'}
+        aria-label={helpOpen ? 'Hide Help & support' : 'Show Help & support'}
+        aria-describedby={troubleshooting ? 'help-running' : undefined}
+        aria-expanded={helpOpen}
+        aria-controls="workspace-help"
+        onclick={toggleHelp}><Icon name="help" /></button
       >
+      {#if troubleshooting}<span class="sr-only" id="help-running"
+          >Troubleshooting in progress</span
+        >{/if}
     {/if}
   </header>
   {#if !viewState.loaded}
@@ -3028,6 +3072,7 @@
       class="workspace"
       class:details-open={detailsOpen}
       class:groups-open={groupsOpen}
+      class:help-open={helpOpen}
     >
       <aside class="sidebar" aria-label="Editor navigation">
         <div class="sidebar-search">
@@ -3120,6 +3165,8 @@
           </div>
         </div>
         <DiagnosticsPanel
+          bind:this={diagnosticsPanel}
+          focusHelp={() => helpToggle?.focus()}
           snapshot={savedSnapshot}
           generation={viewState.cacheGeneration}
           authenticated={authState.authenticated &&
@@ -3709,6 +3756,12 @@
         </aside>
         {@render feedback(!detailsOpen)}
       </div>
+      <HelpPanel
+        visible={helpOpen}
+        blocked={operationBlocked}
+        onactive={(running) => (troubleshooting = running)}
+        onopen={(source, session) => diagnosticsPanel?.open(source, session)}
+      />
     </div>
     {#if viewState.preview}<section
         class="confirmation"

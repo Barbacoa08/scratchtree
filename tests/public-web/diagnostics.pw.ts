@@ -17,13 +17,15 @@ test('offline editor offers local totals without analytics and keeps diagnostics
     .fill('Synthetic🌳');
   await button('Save note').click();
   await expect(page.getByText('Synthetic🌳', { exact: true })).toBeVisible();
+  await button('Show Help & support').click();
   await button('Privacy & diagnostics').click();
-  await button('Customize').click();
+  await button('Sharing preferences').click();
   await expect(page.getByRole('switch').first()).not.toBeChecked();
+  await button('Overview').click();
   await button('Storage').click();
   const dialog = page.getByRole('dialog');
-  await expect(dialog.getByText('10', { exact: true })).toBeVisible();
-  await expect(dialog.getByText(/KiB/)).toBeVisible();
+  await expect(dialog.getByText('13 B', { exact: true })).toBeVisible();
+  await expect(dialog.getByText('Estimated backup size')).toBeVisible();
   await button('Done').click();
   await page.reload();
   await expect(button('Privacy & diagnostics')).toBeVisible();
@@ -77,7 +79,7 @@ test('installed editor sends classified failures and explicit feedback through s
   const button = (name: string) =>
     page.getByRole('button', { name, exact: true });
   await button('Review').click();
-  await button('Customize').click();
+
   expect(await page.evaluate(() => !!navigator.serviceWorker.controller)).toBe(
     true,
   );
@@ -98,7 +100,8 @@ test('installed editor sends classified failures and explicit feedback through s
   await expect.poll(() => posts.length).toBe(1);
   await fault();
   await page.getByRole('switch', { name: 'Share app health' }).click();
-  await button('Support').click();
+  await button('Overview').click();
+  await button('Contact support').click();
   await page.getByLabel('What happened?').fill('Synthetic support message');
   await button('Send message').click();
   await expect(page.getByText(/Report sent/)).toBeVisible();
@@ -150,7 +153,7 @@ test('location alone uses the health project without linking device or report de
   await expect(page.getByText('Ready to reopen offline')).toBeVisible();
   await page.reload();
   await page.getByRole('button', { name: 'Review', exact: true }).click();
-  await page.getByRole('button', { name: 'Customize' }).click();
+
   const location = page.getByRole('switch', {
     name: 'Share approximate location',
   });
@@ -169,8 +172,9 @@ test('location alone uses the health project without linking device or report de
   expect(posts[0].headers.referer).toBeUndefined();
   await location.click();
   await page.reload();
+  await page.getByRole('button', { name: 'Show Help & support' }).click();
   await page.getByRole('button', { name: 'Privacy & diagnostics' }).click();
-  await page.getByRole('button', { name: 'Customize' }).click();
+  await page.getByRole('button', { name: 'Sharing preferences' }).click();
   await expect(location).not.toBeChecked();
   expect(posts).toHaveLength(1);
 });

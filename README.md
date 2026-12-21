@@ -133,7 +133,7 @@ Use the list button in the title bar to open **Favorites and groups**. With one 
 
 Opening a grouped tree shows its children. Opening a grouped leaf selects it in its original tree. The × removes that membership. Hover over an entry and drag its grip to reorder it or move its membership to another group. Drop on a group heading to append. With the grip focused, press Enter and use Up/Down to reorder or Left/Right to move between adjacent groups. Command with those arrow keys also works directly (Ctrl on Linux). The arrows on a group heading reorder the named groups. Favorites is permanent. Use the sidebar’s Undo and Redo for group changes, including deleted groups and their memberships. Groups follow notes through edits and moves. Trash hides their entries until restore, and permanent deletion clears their memberships.
 
-Both right panels open independently, have the same fixed width, and remember your choices on this device. Group names, order, and memberships belong to the shared library.
+Favorites and groups, Details and shortcuts, and Help & support open independently, have the same fixed width, and remember your choices on this device. Group names, order, and memberships belong to the shared library.
 
 Use **Show Details** or **Hide Details** at any width. Before a deliberate choice, Details is shown on wide windows and hidden at 1050px or narrower; an explicit choice survives resizing and reopening. Collapsing releases the wide column, removes the rail from keyboard and accessibility navigation, and moves focus from its contents to the toggle. When resizing opens Details, focus stays in Search or the editor. Clicking the Details toggle focuses the toggle. Details shows the visible note count and reserves room for the selected note’s **Created** timestamp and color. **Created** displays the full date and the viewer’s local 24-hour time with seconds and a named time zone. The status footer sits at the bottom of Details.
 
@@ -184,7 +184,18 @@ The **Status** section at the bottom of Details shows **Local only**, **Offline*
 
 ## Diagnostics and support
 
-Open **Privacy & diagnostics** in the sidebar to review local incidents, start a 15-minute troubleshooting session, see storage totals, or contact support. Health, storage, and approximate location sharing are independent and start off. Review lets you share all available categories, decline, or customize individual choices. Stop sharing turns off automatic reports. Support attachments and email replies are optional for each message. See [diagnostics and support](docs/DIAGNOSTICS.md) for availability, privacy, and setup.
+Open **?** in the title bar for **Help & support**. Choose **Start troubleshooting**, repeat the steps that caused the problem, and choose **Stop** to review the results. You can close Help while you work. A dot on **?** indicates an active session. After 15 minutes, recording stops automatically and a brief notification offers **Review results**.
+
+The session records timings, errors, and changes such as selecting notes, entering trees, moving focus, and assigning colors. It distinguishes keyboard and pointer actions without recording keys, note text, identifiers, or screenshots. Select an error or slow save count to jump to the corresponding step. Sessions stay on this device unless you explicitly attach one to a support request.
+
+Open **Privacy & diagnostics** in Help for four options.
+
+- **Sharing preferences** controls automatic reports. App health, approximate location, and storage trends start off and can be changed independently.
+- **History** shows troubleshooting sessions and recent problems. It keeps up to 20 sessions for seven days, with the latest 500 events from each. Clearing history also stops any active session.
+- **Storage** compares today's note counts and size estimates with readings from seven or 30 days ago.
+- **Contact support** lets you describe a problem. Check any completed sessions you want to include. The count above the list updates as you select or clear sessions. Leave all sessions unchecked to send just your message. Requesting a reply is optional.
+
+See [diagnostics and support](docs/DIAGNOSTICS.md) for availability, privacy, and setup. Keyboard shortcuts stay in **Details and shortcuts**.
 
 ## Persistence and backups
 
