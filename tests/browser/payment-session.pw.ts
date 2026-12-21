@@ -210,3 +210,61 @@ for (const scenario of [
       await expect(page).not.toHaveTitle('opened');
     }
   });
+
+test('a Paddle link cannot resume a different Scratchtree checkout, even on reload', async ({
+  page,
+}) => {
+  let sessions = 0;
+  const external: string[] = [];
+  await page.route('**/*', (route) => {
+    const url = new URL(route.request().url());
+    if (url.origin === new URL(payment).origin) {
+      if (url.pathname === '/payments/session') {
+        sessions++;
+        return route.fulfill({ json: session });
+      }
+      if (
+        [
+          '/payments/',
+          '/payments/payment.js',
+          '/payments/payment.css',
+        ].includes(url.pathname)
+      )
+        return route.fulfill({
+          path:
+            'deploy/account/public' +
+            url.pathname +
+            (url.pathname.endsWith('/') ? 'index.html' : ''),
+        });
+    }
+    external.push(url.origin);
+    return route.abort();
+  });
+  const id = 'txn_' + '1'.repeat(26);
+  for (const query of [
+    '?_ptxn=' + id,
+    '?_paction=recovery',
+    '?_ptxn=' + id + '&_paction=recovery',
+    '?%5Fptxn=' +
+      id +
+      '&_ptxn=duplicate#' +
+      'a'.repeat(43) +
+      '.' +
+      'b'.repeat(43),
+  ]) {
+    await page.goto(payment + query);
+    for (let load = 0; load < 2; load++) {
+      if (load) await page.reload();
+      await expect(page.getByRole('status')).toContainText('Sync account');
+      await expect(page.getByText(session.email)).toHaveCount(0);
+      await expect(page.locator('#checkout')).toBeHidden();
+      expect(page.url()).not.toContain(id);
+      expect(new URL(page.url()).hash).toBe('');
+      expect(sessions).toBe(0);
+      expect(external).toEqual([]);
+    }
+  }
+  await page.goto(payment);
+  await expect(page.getByText(session.email)).toBeVisible();
+  expect(sessions).toBe(1);
+});
