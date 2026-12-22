@@ -6,6 +6,13 @@ const unavailable =
 const token = document.currentScript.dataset.token;
 
 function openLink() {
+  const products = document.getElementById('products');
+  if (products && !location.search && !location.hash) {
+    document.getElementById('payment-link').remove();
+    document.title = 'Software subscriptions · barbajoe.tech';
+    return;
+  }
+  products?.remove();
   const params = new URLSearchParams(location.search);
   const ids = params.getAll('_ptxn');
   const actions = params.getAll('_paction');

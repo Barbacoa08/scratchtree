@@ -38,17 +38,27 @@ if ((await readdir(root)).length)
   throw Error('Choose an empty directory for the standalone payment site.');
 await mkdir(target);
 const source = 'deploy/payment-links';
-if (live) await copyFile(join(source, 'home.html'), join(root, 'index.html'));
+const products = live
+  ? await readFile(join(source, 'products.html'), 'utf8')
+  : '';
+function withProducts(page) {
+  const slot = '<!-- LIVE_PRODUCTS -->';
+  if (page.split(slot).length !== 2)
+    throw Error('Expected one product information slot.');
+  return page.replace(slot, () => products);
+}
+if (live) {
+  const home = await readFile(join(source, 'home.html'), 'utf8');
+  await writeFile(join(root, 'index.html'), withProducts(home));
+}
 const html = await readFile(join(source, 'index.html'), 'utf8');
 const headers = await readFile(join(source, '_headers'), 'utf8');
 await writeFile(
   join(target, 'index.html'),
-  html
-    .replace('PADDLE_CLIENT_TOKEN', token)
-    .replace(
-      '<!-- SANDBOX_NOTICE -->',
-      live ? '' : '<p class="sandbox">Paddle Sandbox · No real charges</p>',
-    ),
+  withProducts(html.replace('PADDLE_CLIENT_TOKEN', token)).replace(
+    '<!-- SANDBOX_NOTICE -->',
+    live ? '' : '<p class="sandbox">Paddle Sandbox · No real charges</p>',
+  ),
 );
 for (const file of ['link.js', 'link.css'])
   await copyFile(join(source, file), join(target, file));
