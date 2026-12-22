@@ -195,3 +195,40 @@ it('restricts enrollment by verified production subject, independent of account 
     vi.unstubAllGlobals();
   }
 });
+
+it('acknowledges authenticated Paddle simulations without reading or recording a real billing event', async () => {
+  const { createHmac } = await import('node:crypto');
+  const env = live();
+  const send = vi.fn();
+  vi.stubGlobal('fetch', send);
+  try {
+    const runtime = createAccountRuntime(env);
+    const call = (event: string, notification: string, secret = 'fixture') => {
+      const raw = JSON.stringify({
+        event_id: id(event, 1),
+        notification_id: id(notification, 2),
+        event_type: 'subscription.updated',
+        occurred_at: new Date().toISOString(),
+        data: { id: id('sub', 3) },
+      });
+      const ts = Math.floor(Date.now() / 1000);
+      const h1 = createHmac('sha256', secret)
+        .update(ts + ':' + raw)
+        .digest('hex');
+      return runtime.handle(
+        new Request(host + '/api/account/webhook', {
+          method: 'POST',
+          headers: { 'Paddle-Signature': 'ts=' + ts + ';h1=' + h1 },
+          body: raw,
+        }),
+      );
+    };
+    expect((await call('ntfsimevt', 'ntfsimntf', 'wrong')).status).toBe(401);
+    expect((await call('ntfsimevt', 'ntf')).status).toBe(400);
+    expect((await call('evt', 'ntfsimntf')).status).toBe(400);
+    expect((await call('ntfsimevt', 'ntfsimntf')).status).toBe(200);
+    expect(send).not.toHaveBeenCalled();
+  } finally {
+    vi.unstubAllGlobals();
+  }
+});

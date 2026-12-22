@@ -473,7 +473,7 @@ function webhookEvent(
   header: string,
   secret: string,
   now: number,
-): BillingEvent {
+): BillingEvent | null {
   const parts = header.split(';').map((part) => part.trim().split('='));
   const time = parts.filter(([key]) => key === 'ts');
   const hashes = parts.filter(
@@ -496,7 +496,15 @@ function webhookEvent(
     )
   )
     throw new RequestError(401, 'Invalid webhook signature.');
-  const event = parseBillingEvent(JSON.parse(raw));
+  const body = record(JSON.parse(raw));
+  // Paddle signs simulations with the destination secret. Acknowledge delivery
+  // without persisting the sample or looking up a simulated customer.
+  const sampleEvent = providerId(body?.event_id, 'ntfsimevt');
+  const sampleNotification = providerId(body?.notification_id, 'ntfsimntf');
+  if (sampleEvent !== sampleNotification)
+    throw new RequestError(400, 'Invalid webhook event.');
+  if (sampleEvent) return null;
+  const event = parseBillingEvent(body);
   if (!event) throw new RequestError(400, 'Invalid webhook event.');
   return event;
 }
@@ -1586,7 +1594,7 @@ export function createAccountService(options: AccountOptions) {
       billing.signatureSecret,
       now(),
     );
-    await processEvent(event);
+    if (event) await processEvent(event);
   }
 
   const handle = async (request: Request) => {
