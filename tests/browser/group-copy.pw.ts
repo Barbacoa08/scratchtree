@@ -7,7 +7,7 @@ const sources = [
   '# Tree source',
   '```js\nconst x = 1;\n```\n',
 ];
-async function seed(page: Page) {
+async function seed(page: Page, markdown = sources) {
   await page.addInitScript(() => {
     (window as any).__copies = [];
     Object.defineProperty(navigator, 'clipboard', {
@@ -24,7 +24,9 @@ async function seed(page: Page) {
   await page.getByRole('textbox', { name: 'New note Markdown' }).waitFor();
   return page.evaluate(async (markdown) => {
     const t = (window as any).__test;
-    const ids = Array.from({ length: 4 }, () => crypto.randomUUID());
+    const ids = Array.from({ length: markdown.length + 1 }, () =>
+      crypto.randomUUID(),
+    );
     t.seed({
       items: [
         ...markdown.map((source, index) => ({
@@ -32,16 +34,20 @@ async function seed(page: Page) {
           markdown: source,
           kind: index === 1 ? 'tree' : 'note',
           position: index,
-          createdAt: 3 - index,
+          createdAt: markdown.length - index,
         })),
-        { id: ids[3], parentId: ids[1], markdown: 'Do not copy descendants' },
+        {
+          id: ids[markdown.length],
+          parentId: ids[1],
+          markdown: 'Do not copy descendants',
+        },
       ],
       drafts: [],
       undoDeleteIds: [],
     });
     await t.controller.start();
     return ids;
-  }, sources);
+  }, markdown);
 }
 const copies = (page: Page) => page.evaluate(() => (window as any).__copies);
 const selected = (page: Page) =>
@@ -51,7 +57,26 @@ const selected = (page: Page) =>
       nodes.map((node) => node.getAttribute('data-entry-id')),
     );
 
-test('C copies nonadjacent selections in displayed order with one newline and exact source', async ({
+test('C spaces each pair independently around multi-paragraph notes', async ({
+  page,
+}) => {
+  const ids = await seed(page, [
+    'First',
+    'Second',
+    'One.\n\nTwo.',
+    'Third',
+    'Last',
+  ]);
+  await card(page, ids[0]).click();
+  await card(page, ids[4]).click({ modifiers: ['Shift'] });
+  await page.getByRole('region', { name: 'Note stream' }).focus();
+  await page.keyboard.press('c');
+  await expect
+    .poll(() => copies(page))
+    .toEqual(['First\n\nSecond\n\n\nOne.\n\nTwo.\n\n\nThird\n\nLast']);
+});
+
+test('C copies nonadjacent selections in displayed order with one blank line and exact source', async ({
   page,
 }) => {
   const ids = await seed(page);
@@ -61,7 +86,7 @@ test('C copies nonadjacent selections in displayed order with one newline and ex
   await page.keyboard.press('c');
   await expect
     .poll(() => copies(page))
-    .toEqual([sources[0] + '\n' + sources[2]]);
+    .toEqual([sources[0] + '\n\n' + sources[2]]);
   await expect.poll(() => selected(page)).toEqual([ids[0], ids[2]]);
 });
 
@@ -76,7 +101,7 @@ test('Copy Markdown copies the selected tree source and sibling, excluding desce
     .click();
   await expect
     .poll(() => copies(page))
-    .toEqual([sources[1] + '\n' + sources[2]]);
+    .toEqual([sources[1] + '\n\n' + sources[2]]);
 });
 
 test('copy failure preserves group selection and exact source', async ({
@@ -110,7 +135,7 @@ test('copy failure preserves group selection and exact source', async ({
   await page.keyboard.press('c');
   await expect
     .poll(() => copies(page))
-    .toEqual([sources[0] + '\n' + sources[2]]);
+    .toEqual([sources[0] + '\n\n' + sources[2]]);
 });
 
 test('typing C in an editor does not invoke card copying', async ({ page }) => {
@@ -130,7 +155,7 @@ test('Command-C copies selected notes once, leaving text selections and editors 
   await card(page, ids[2]).click();
   await card(page, ids[0]).click({ modifiers: ['Meta'] });
   await page.keyboard.press('Meta+c');
-  const group = [sources[0] + '\n' + sources[2]];
+  const group = [sources[0] + '\n\n' + sources[2]];
   expect(await copies(page)).toEqual(group);
   await card(page, ids[0])
     .locator('strong')
