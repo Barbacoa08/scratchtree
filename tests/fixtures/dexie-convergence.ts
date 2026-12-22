@@ -511,6 +511,192 @@ export async function run(
       draft: { key: 'compose', revision: 0 },
     });
     const epoch = await repo.getEpoch();
+    if (scenario.startsWith('logging-')) {
+      const h = await remoteHarness(db, repo);
+      try {
+        await h.engine.retry();
+        const previous = h.state.lastConfirmed;
+        h.advance();
+        const states: import('../../src/lib/sync/service-types').SyncState[] =
+          [];
+        h.engine.subscribe((s) => states.push(s));
+        const runCheck = async () => {
+          window.dispatchEvent(new Event('online'));
+          await h.drain();
+        };
+        const idle = { subscribe: () => ({ unsubscribe() {} }) };
+        Object.assign(db.cloud, {
+          events: { syncComplete: idle },
+          syncState: idle,
+          webSocketStatus: idle,
+        });
+        Object.defineProperty(document, 'hasFocus', {
+          configurable: true,
+          value: () => true,
+        });
+        if (scenario === 'logging-batch') {
+          for (let i = 0; i < 9; i++)
+            await repo.captureItem({
+              id: crypto.randomUUID(),
+              location: { scope: 'live', itemId: null },
+              markdown: 'batch',
+              draft: { key: 'compose', revision: 0 },
+            });
+          assert(advanceConfirmationClock, 'clock required');
+          await advanceConfirmationClock(12000);
+          await h.publishWitnesses();
+          h.server.notes = await db.notes.toArray();
+          h.server.orders = await db.orders.toArray();
+          h.engine.start();
+          await h.drain();
+          await h.drain();
+          assert(
+            !states.some((s) => s.state === 'needs-sync'),
+            'a ninth verified write is progress',
+          );
+          assert(
+            h.state.state === 'up-to-date' && !(await db.pending.count()),
+            'all nine confirmed',
+          );
+          return 'ok';
+        }
+        await repo.saveItemSource(id, 'updated', { key: id, revision: 0 });
+        h.server.notes = await db.notes.toArray();
+        if (scenario === 'logging-offline') {
+          Object.defineProperty(navigator, 'onLine', {
+            configurable: true,
+            value: false,
+          });
+          let attempted = false;
+          h.hook(async () => {
+            attempted = true;
+          });
+          h.engine.start();
+          await h.drain();
+          assert(
+            h.state.state === 'offline' && h.state.pending && !attempted,
+            'offline write stays pending without a failed request',
+          );
+          Reflect.deleteProperty(navigator, 'onLine');
+        } else if (scenario === 'logging-invalid') {
+          h.server.notes[0].markdown = 123 as unknown as string;
+          await h.engine.retry();
+          assert(
+            h.state.issue === 'integrity' && (await db.pending.count()),
+            'valid JSON with malformed rows is a validation failure',
+          );
+          h.server.notes = await db.notes.toArray();
+        } else if (scenario === 'logging-old-receipt') {
+          assert(advanceConfirmationClock, 'clock required');
+          await advanceConfirmationClock(12000);
+          Object.defineProperty(document, 'hidden', {
+            configurable: true,
+            value: true,
+          });
+          h.engine.start();
+          await h.drain();
+          assert(
+            h.state.state === 'syncing' && h.state.quiet,
+            'hidden healthy server waits quietly',
+          );
+          Object.defineProperty(document, 'hidden', {
+            configurable: true,
+            value: false,
+          });
+          window.dispatchEvent(new Event('focus'));
+          await h.drain();
+          assert(
+            h.state.issue === 'syncWaiting',
+            'an old receipt keeps its original deadline on resume',
+          );
+        } else if (scenario === 'logging-receipt') {
+          assert(advanceConfirmationClock, 'clock required');
+          h.engine.start();
+          await h.drain();
+          assert(
+            h.state.state === 'syncing' && h.state.pending,
+            'missing receipt stays pending',
+          );
+          await advanceConfirmationClock(9999);
+          await runCheck();
+          assert(
+            h.state.state === 'syncing',
+            'later checks do not promote waiting to failure',
+          );
+          await advanceConfirmationClock(1);
+          await h.drain();
+          assert(
+            String(h.state.state) === 'needs-sync' &&
+              h.state.issue === 'syncWaiting',
+            'bounded wait offers retry',
+          );
+          assert(
+            previous === h.state.lastConfirmed && (await db.pending.count()),
+            'receipt still required',
+          );
+        } else if (scenario === 'logging-failures') {
+          for (const [status, issue] of [
+            [401, 'syncSignIn'],
+            [403, 'syncDenied'],
+            [503, 'syncUnavailable'],
+            [200, 'syncInvalid'],
+          ] as const) {
+            h.hook(async () => new Response('{', { status }));
+            await h.engine.retry();
+            assert(h.state.issue === issue, 'distinguish ' + issue);
+            assert(
+              previous === h.state.lastConfirmed && (await db.pending.count()),
+              'failed check retains work',
+            );
+          }
+        } else if (scenario === 'logging-timeout') {
+          assert(advanceConfirmationClock, 'clock required');
+          h.hook(async () => advanceConfirmationClock(10000));
+          await h.engine.retry();
+          assert(
+            states.filter((s) => s.state === 'needs-sync').length === 1 &&
+              h.state.issue === 'syncTimeout',
+            'one typed deadline failure',
+          );
+        } else {
+          Object.defineProperty(document, 'hidden', {
+            configurable: true,
+            value: true,
+          });
+          const lost = async () => {
+            h.hook(lost);
+            throw new TypeError('hidden');
+          };
+          h.hook(lost);
+          h.engine.start();
+          await h.drain();
+          assert(
+            h.state.state === 'offline' &&
+              h.state.quiet &&
+              (await db.pending.count()),
+            'hidden interruptions retain work quietly',
+          );
+          Object.defineProperty(document, 'hidden', {
+            configurable: true,
+            value: false,
+          });
+          h.hook(async () => {});
+        }
+        await h.publishWitnesses();
+        await h.engine.retry();
+        assert(
+          h.state.state === 'up-to-date' &&
+            h.state.lastConfirmed !== previous &&
+            !(await db.pending.count()),
+          'fresh proof restores confirmation',
+        );
+        return 'ok';
+      } finally {
+        h.engine.close();
+        Reflect.deleteProperty(document, 'hidden');
+        Reflect.deleteProperty(document, 'hasFocus');
+      }
+    }
     if (scenario === 'overlapping-group-memberships') {
       const other = crypto.randomUUID();
       await repo.captureItem({

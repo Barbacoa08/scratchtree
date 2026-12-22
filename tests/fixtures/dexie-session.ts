@@ -369,6 +369,21 @@ export async function run(which: string) {
         }
         if (serveConfirmation) {
           const path = new URL(String(url)).pathname.split('/');
+          // The synthetic account uses its shared tables as the server.
+          // Single-row confirmation reads must return the requested row.
+          if (
+            staging &&
+            path[3] &&
+            ['notes', 'purges', 'witnesses', 'orders'].includes(path[2])
+          ) {
+            const key = decodeURIComponent(path[3]);
+            const row = await remote
+              .table(path[2])
+              .get(path[2] === 'witnesses' ? key : JSON.parse(key));
+            return row
+              ? Response.json(row)
+              : new Response(null, { status: 404 });
+          }
           switch (path[2]) {
             case 'libraries': {
               if (!firstLibraryVisible) {
@@ -592,6 +607,13 @@ export async function run(which: string) {
         );
         await edit('Written during trial');
         if (firstPayment) {
+          const trialConfirmed = latch();
+          const stopTrial = s.sync.subscribe((s) => {
+            if (s.state === 'up-to-date')
+              void remote.pending.count().then((n) => {
+                if (!n) trialConfirmed.release();
+              });
+          });
           const advance = (
             window as Window & {
               advancePaymentClock?(ms: number): Promise<void>;
@@ -619,6 +641,11 @@ export async function run(which: string) {
             }
             throw Error(error);
           };
+          const pauses: string[] = [];
+          // Finish the trial write before jumping a day in one clock tick.
+          await trialConfirmed.wait;
+          stopTrial();
+          const watchPause = s.sync.subscribe((s) => pauses.push(s.state));
           await advance(
             end - Date.now() + (which === 'first-payment-sleep' ? 130000 : 50),
           );
@@ -626,6 +653,12 @@ export async function run(which: string) {
           if (which === 'first-payment-offline')
             await waitForError('Could not check sync access');
           else await until(() => applied === 1, 'missing deadline status');
+          watchPause();
+          if (which === 'first-payment-delayed')
+            assert(
+              pauses.includes('local-only') && !pauses.includes('needs-sync'),
+              'waiting for existing coverage stays quiet',
+            );
           await edit('Edited while confirming payment');
           assert(
             transportModes.at(-1) === false && receipts.at(-1) === null,
@@ -784,6 +817,8 @@ export async function run(which: string) {
         updateReceipts.at(-1)?.paidUntil === null,
         'trial does not enable automatic updates',
       );
+      const pausedStates: string[] = [];
+      const stopPaused = s.sync.subscribe((s) => pausedStates.push(s.state));
       await billing.refresh();
       assert(
         transportModes.at(-1) === false,
@@ -794,6 +829,12 @@ export async function run(which: string) {
         'billing keeps the verified login',
       );
       await edit('Edited while sync is paused.');
+      stopPaused();
+      assert(
+        pausedStates.at(-1) === 'local-only' &&
+          !pausedStates.slice(1).includes('needs-sync'),
+        'no sync warning when access is off',
+      );
       assert(
         s.repository.viewEpoch === epoch &&
           (await load()).items[0].markdown === 'Edited while sync is paused.',
@@ -1033,6 +1074,14 @@ export async function run(which: string) {
           constructs === 0 &&
           fetches === 0,
         'signed-out cold start must be local-only',
+      );
+      const localStates: string[] = [];
+      const stopLocal = s.sync.subscribe((s) => localStates.push(s.state));
+      await edit('local edit');
+      stopLocal();
+      assert(
+        localStates.every((s) => s === 'local-only'),
+        'local writes never start sync',
       );
       return 'ok';
     }
@@ -1860,6 +1909,14 @@ export async function run(which: string) {
         (await load()).items[0].markdown === 'during logout' &&
           constructs === count,
         'cold detach persisted',
+      );
+      const localStates: string[] = [];
+      const stopLocal = s.sync.subscribe((s) => localStates.push(s.state));
+      await edit('local edit');
+      stopLocal();
+      assert(
+        localStates.every((s) => s === 'local-only'),
+        'local writes never start sync',
       );
       return 'ok';
     }

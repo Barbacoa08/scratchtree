@@ -10,7 +10,7 @@ import {
 } from '../domain/workspace-history';
 import { canonicalJson, digest, type PendingIntent } from './intents';
 import { projectLibrary } from './canonical';
-import { encodeCloudBackup } from './backup';
+import { LibraryCapacityError, encodeCloudBackup } from './backup';
 export interface SharedEnvelope {
   groupRow?: unknown;
   epoch: string;
@@ -45,7 +45,8 @@ const record = (v: unknown): v is Record<string, unknown> =>
   !!v && typeof v === 'object' && !Array.isArray(v);
 /** The cloud adds ownership metadata; all application fields remain strictly validated. */
 export function applicationFields(value: unknown): unknown {
-  if (!record(value)) throw new Error('Invalid server row.');
+  if (!record(value))
+    throw new ConfirmationResponseError('Invalid server row.');
   const { owner: _owner, realmId: _realm, ...fields } = value;
   return fields;
 }
@@ -280,6 +281,35 @@ export interface RemoteReadOptions {
 // Keep transport interruptions distinct from unreadable or invalid responses.
 export class ConfirmationInterrupted extends Error {}
 
+export class ConfirmationResponseError extends Error {
+  constructor(
+    message: string,
+    readonly issue:
+      | 'integrity'
+      | 'syncSignIn'
+      | 'syncDenied'
+      | 'syncUnavailable'
+      | 'syncInvalid'
+      | 'syncFailed' = 'syncInvalid',
+  ) {
+    super(message);
+  }
+}
+function requireSuccess(response: Response) {
+  const status = response.status;
+  if (status === 200) return;
+  throw new ConfirmationResponseError(
+    'Server confirmation is unavailable.',
+    status === 401
+      ? 'syncSignIn'
+      : status === 403
+        ? 'syncDenied'
+        : status === 429 || status >= 500
+          ? 'syncUnavailable'
+          : 'syncFailed',
+  );
+}
+
 async function readBody(response: Response): Promise<unknown> {
   try {
     return await response.json();
@@ -292,7 +322,7 @@ async function readBody(response: Response): Promise<unknown> {
       navigator.onLine === false
     )
       throw new ConfirmationInterrupted('Server confirmation was interrupted.');
-    throw error;
+    throw new ConfirmationResponseError('Invalid server response.');
   }
 }
 
@@ -370,21 +400,20 @@ export async function readRemoteRow(
           headers: { Authorization: `Bearer ${options.token}` },
         },
       );
-      if (filtered.status !== 200)
-        throw new Error('Server confirmation is unavailable.');
+      requireSuccess(filtered);
       const rows = await readBody(filtered);
       if (
         !Array.isArray(rows) ||
         rows.length > 1 ||
         (rows.length === 1 && !exact(rows[0]))
       )
-        throw new Error('Ambiguous server confirmation.');
+        throw new ConfirmationResponseError('Ambiguous server confirmation.');
       return rows[0] ?? null;
     }
-    if (response.status !== 200)
-      throw new Error('Server confirmation is unavailable.');
+    requireSuccess(response);
     const value = await readBody(response);
-    if (!exact(value)) throw new Error('Invalid server row identity.');
+    if (!exact(value))
+      throw new ConfirmationResponseError('Invalid server row identity.');
     return value;
   });
 }
@@ -401,18 +430,28 @@ export async function readRemoteEpochRows(
         headers: { Authorization: `Bearer ${options.token}` },
       },
     );
-    if (
-      response.status !== 200 ||
-      response.headers.has('content-range') ||
-      response.headers.has('link')
-    )
-      throw new Error('Incomplete server confirmation.');
+    requireSuccess(response);
+    if (response.headers.has('content-range') || response.headers.has('link'))
+      throw new ConfirmationResponseError('Incomplete server confirmation.');
     return readBody(response);
   });
-  if (!Array.isArray(values)) throw new Error('Invalid server library.');
+  if (!Array.isArray(values))
+    throw new ConfirmationResponseError('Invalid server library.');
   if (values.some((value) => !record(value) || value.epoch !== epoch))
-    throw new Error('Invalid server epoch filter.');
+    throw new ConfirmationResponseError('Invalid server epoch filter.');
   return values.map(applicationFields);
+}
+
+function validated<T>(read: () => T): T {
+  try {
+    return read();
+  } catch (error) {
+    if (error instanceof LibraryCapacityError) throw error;
+    throw new ConfirmationResponseError(
+      'Invalid shared library rows.',
+      'integrity',
+    );
+  }
 }
 
 /** A fresh user-scoped view is validated in full; malformed/overflow data never acknowledges writes. */
@@ -432,7 +471,7 @@ export async function readRemoteLibrary(
     !pointer.epoch.length ||
     new TextEncoder().encode(pointer.epoch).length > 128
   )
-    throw new Error('Invalid server library.');
+    throw new ConfirmationResponseError('Invalid server library.');
   const epoch = pointer.epoch;
   const rows: unknown[][] = [];
   for (const table of ['notes', 'orders', 'purges'] as const)
@@ -440,21 +479,25 @@ export async function readRemoteLibrary(
   const groupRow = await readRemoteRow(options, 'libraries', groupRowId(epoch));
   const metadata = groupRow && applicationFields(groupRow);
   // projectLibrary checks every raw field before any checked cast below can escape.
-  const projected = projectLibrary(
-    rows[0] as Parameters<typeof projectLibrary>[0],
-    rows[1] as Parameters<typeof projectLibrary>[1],
-    rows[2] as Parameters<typeof projectLibrary>[2],
-    epoch,
-    metadata,
+  const projected = validated(() =>
+    projectLibrary(
+      rows[0] as Parameters<typeof projectLibrary>[0],
+      rows[1] as Parameters<typeof projectLibrary>[1],
+      rows[2] as Parameters<typeof projectLibrary>[2],
+      epoch,
+      metadata,
+    ),
   );
-  encodeCloudBackup({
-    library: {
-      items: projected.items,
-      purgedIds: projected.purgedIds,
-      ...(projected.groups && { groups: projected.groups }),
-    },
-    device: { drafts: [], undoDeleteIds: [], recovery: [] },
-  });
+  validated(() =>
+    encodeCloudBackup({
+      library: {
+        items: projected.items,
+        purgedIds: projected.purgedIds,
+        ...(projected.groups && { groups: projected.groups }),
+      },
+      device: { drafts: [], undoDeleteIds: [], recovery: [] },
+    }),
+  );
   const after = applicationFields(
     await readRemoteRow(options, 'libraries', options.libraryId),
   );
@@ -496,7 +539,7 @@ export async function readRemoteOutcome(
     !pointer.epoch.length ||
     new TextEncoder().encode(pointer.epoch).length > 128
   )
-    throw new Error('Invalid server library.');
+    throw new ConfirmationResponseError('Invalid server library.');
   if (pointer.epoch !== p.epoch)
     return { epoch: pointer.epoch, items: [], purgedIds: [] };
   const raw = await readRemoteRow(options, 'notes', [p.epoch, command.id]);
@@ -506,17 +549,19 @@ export async function readRemoteOutcome(
   ]);
   const note = raw === null ? null : applicationFields(raw),
     purge = tombstone === null ? null : applicationFields(tombstone);
-  const projected = projectLibrary(
-    raw === null
-      ? []
-      : ([applicationFields(raw)] as Parameters<typeof projectLibrary>[0]),
-    [],
-    tombstone === null
-      ? []
-      : ([applicationFields(tombstone)] as Parameters<
-          typeof projectLibrary
-        >[2]),
-    p.epoch,
+  const projected = validated(() =>
+    projectLibrary(
+      raw === null
+        ? []
+        : ([applicationFields(raw)] as Parameters<typeof projectLibrary>[0]),
+      [],
+      tombstone === null
+        ? []
+        : ([applicationFields(tombstone)] as Parameters<
+            typeof projectLibrary
+          >[2]),
+      p.epoch,
+    ),
   );
   const after = applicationFields(
     await readRemoteRow(options, 'libraries', options.libraryId),
@@ -547,6 +592,6 @@ export async function readRemoteEpoch(
     !pointer.epoch.length ||
     new TextEncoder().encode(pointer.epoch).length > 128
   )
-    throw new Error('Invalid server library.');
+    throw new ConfirmationResponseError('Invalid server library.');
   return pointer.epoch;
 }
