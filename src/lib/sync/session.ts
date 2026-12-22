@@ -56,6 +56,11 @@ function queue() {
 const firstPaymentInterval = 10_000;
 const firstPaymentWindow = 120_000;
 const slowCheckInterval = 60_000;
+class SyncPaused extends Error {
+  constructor() {
+    super('Sync is paused. You can keep editing.');
+  }
+}
 const cacheWaitMessage =
   'The local sync storage is still opening. Finish any permission prompt, then retry.';
 const inactive = () =>
@@ -86,6 +91,7 @@ export class PersistentSession {
   private join: string | null = null;
   private automatic = false;
   private needsCacheReopen = false;
+  private paused = false;
   private transportError: string | null = null;
   private expiredRecovery = false;
   private accountService?: ReturnType<typeof createStagingAccount>;
@@ -97,6 +103,8 @@ export class PersistentSession {
   private grantTimer?: ReturnType<typeof setTimeout>;
   private grantDeadline?: number;
   private pausedCheckStart?: number;
+  private statusEpoch?: string;
+  private statusScope = {};
   private receiptState: SyncState = {
     state: 'local-only',
     lastConfirmed: null,
@@ -421,8 +429,10 @@ export class PersistentSession {
           .catch((error) => {
             if (session.closed || session.automatic) return;
             if (!session.grant) session.scheduleGrantCheck();
-            session.transportError =
-              error instanceof Error && error.message === cacheWaitMessage
+            session.paused = error instanceof SyncPaused;
+            session.transportError = session.paused
+              ? null
+              : error instanceof Error && error.message === cacheWaitMessage
                 ? cacheWaitMessage
                 : 'Could not start sync. Retry when connected.';
             session.presentStatus();
@@ -457,7 +467,7 @@ export class PersistentSession {
   attachController(controller: Controller) {
     this.controller = controller;
     if (this.automatic && this.grant?.state === 'setup')
-      void this.engine.retry();
+      void this.engine.retry('setup');
   }
   observeDesktopUpdateAccess(listener: (access: DesktopUpdateAccess) => void) {
     let previousAccount: string | null | undefined;
@@ -743,6 +753,7 @@ export class PersistentSession {
         await this.refreshGrant();
       }).catch((error) => {
         if (!current() || this.automatic) return;
+        this.paused = false;
         this.scheduleGrantCheck();
         this.transportError =
           this.needsCacheReopen && error instanceof Error
@@ -788,9 +799,10 @@ export class PersistentSession {
   private pauseTransport() {
     this.automatic = false;
     this.needsCacheReopen = true;
+    this.paused = true;
     this.engine.close();
     this.repo.close();
-    this.transportError = 'Reopening your saved notes with sync paused.';
+    this.transportError = null;
     this.presentStatus();
   }
   private async restorePausedCache() {
@@ -799,11 +811,14 @@ export class PersistentSession {
     try {
       await this.rebindTransport(this.activation.account!, false);
     } catch (cause) {
-      throw Error('Could not reopen your saved notes. Your work is retained.', {
+      this.transportError =
+        'Could not reopen your saved notes. Your work is retained.';
+      this.presentStatus();
+      throw Error(this.transportError, {
         cause,
       });
     }
-    this.transportError = 'Sync is paused. You can keep editing.';
+    this.transportError = null;
     this.presentStatus();
   }
   private async recoveryEngine() {
@@ -845,7 +860,7 @@ export class PersistentSession {
     if (this.activation.mode !== 'attached' || !account) return;
     if (grant.canSync && !this.automatic) await this.enableTransport(account);
     else if (!grant.canSync) {
-      this.transportError = 'Sync is paused. You can keep editing.';
+      this.transportError = null;
       this.presentStatus();
     }
   }
@@ -881,8 +896,7 @@ export class PersistentSession {
   private async checkAccess(db: ScratchtreeDatabase, account: string) {
     if (!this.accountService) return;
     const grant = await this.requestGrant(db, account);
-    if (!grant.canSync)
-      throw new Error('Sync is paused. You can keep editing.');
+    if (!grant.canSync) throw new SyncPaused();
   }
   private async confirmAccess(
     repo: DexieRepository,
@@ -1206,7 +1220,7 @@ export class PersistentSession {
     });
     if (!result) {
       await this.refreshController();
-      if (this.grant?.state === 'setup') void this.engine.retry();
+      if (this.grant?.state === 'setup') void this.engine.retry('setup');
     }
     return result;
   }
@@ -1222,7 +1236,7 @@ export class PersistentSession {
     )
       await this.checkAccess(this.repo.db, account);
     if (this.grantDeadline !== undefined && Date.now() >= this.grantDeadline)
-      throw Error('Sync is paused. You can keep editing.');
+      throw new SyncPaused();
     await this.rebindTransport(account, true);
   }
   private async rebindTransport(account: string, automatic: boolean) {
@@ -1255,6 +1269,7 @@ export class PersistentSession {
         }
         this.automatic = automatic;
         this.needsCacheReopen = false;
+        this.transportError = null;
         this.bind(repo);
         this.scheduleGrantCheck();
         this.candidate = undefined;
@@ -1275,8 +1290,10 @@ export class PersistentSession {
   private bind(repo: DexieRepository) {
     this.engine?.close();
     this.repo = repo;
-    if (this.automatic || this.activation.mode !== 'attached')
+    if (this.automatic || this.activation.mode !== 'attached') {
+      this.paused = false;
       this.transportError = null;
+    }
     this.engine = new SyncEngine({
       repository: repo,
       db: repo.db,
@@ -1299,16 +1316,41 @@ export class PersistentSession {
     if (!this.expiredRecovery) this.engine.start();
   }
   private publish(s: SyncState) {
-    this.receiptState = s;
+    // A transport-only rebind can reopen the same library. Rotate the
+    // observer scope only when the validated library actually changes.
+    const epoch = this.repo.viewEpoch;
+    if (epoch && epoch !== this.statusEpoch) {
+      this.statusScope = {};
+      this.statusEpoch = epoch;
+    }
+    this.receiptState = { ...s, scope: this.statusScope };
     this.presentStatus();
   }
   private presentStatus() {
     const a = this.auth.state;
-    this.syncState =
-      a.phase === 'syncing'
+    const paused =
+      this.activation.mode === 'attached' &&
+      !this.automatic &&
+      (this.paused || this.grant?.canSync === false) &&
+      !this.transportError &&
+      (this.needsCacheReopen || this.receiptState.state !== 'needs-sync');
+    this.syncState = paused
+      ? {
+          ...this.receiptState,
+          state: 'local-only',
+          pending: false,
+          issue: undefined,
+          detail: this.needsCacheReopen
+            ? 'Reopening your saved notes with sync paused.'
+            : 'Sync is paused. You can keep editing.',
+        }
+      : a.phase === 'syncing'
         ? {
             ...this.receiptState,
             state: a.canCancel ? 'needs-sync' : 'syncing',
+            attempt: undefined,
+            issue: a.canCancel && !a.error ? 'syncAdoption' : undefined,
+            quiet: !!a.join && !a.error,
             detail:
               a.error ??
               (a.join
@@ -1320,6 +1362,9 @@ export class PersistentSession {
           ? {
               ...this.receiptState,
               state: 'needs-sync',
+              attempt: undefined,
+              issue: undefined,
+              quiet: false,
               detail: this.transportError,
             }
           : this.receiptState;

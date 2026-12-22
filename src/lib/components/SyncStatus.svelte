@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { incident } from '../diagnostics/runtime';
+  import { diagnostics, incident } from '../diagnostics/runtime';
   import type { SyncPort, SyncState } from '../sync/service-types';
   import { timestampPresentation } from '../domain/timestamps';
   import Icon from './Icon.svelte';
@@ -90,6 +90,15 @@
     recoveryMessage = '';
     recoveryError = '';
   }
+  async function retrySync() {
+    const failed = diagnostics().sync.retry();
+    try {
+      await sync.retry();
+    } catch (error) {
+      failed();
+      throw error;
+    }
+  }
   async function exportRecovery() {
     if (busy || value.recoveries === 0) return;
     busy = true;
@@ -164,7 +173,7 @@
       <button
         bind:this={retry}
         aria-disabled={busy}
-        onclick={() => void perform(() => sync.retry())}>Retry sync</button
+        onclick={() => void perform(retrySync)}>Retry sync</button
       >
     {/if}
   {:else if value.state === 'local-only' && value.detail}

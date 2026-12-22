@@ -36,6 +36,9 @@ export function incident(code: Code, draftFailure = false) {
   if (typeof window === 'undefined') return;
   const d = diagnostics();
   d.record(code, undefined, undefined, draftFailure);
+  deliverSoon(d);
+}
+function deliverSoon(d: Diagnostics) {
   if (!soon && d.urgent.length) {
     soon = true;
     setTimeout(() => {
@@ -44,54 +47,13 @@ export function incident(code: Code, draftFailure = false) {
     }, 0);
   }
 }
-let invalid = false;
-let confirmedAt: number | null = null;
-let confirmation: number | undefined;
-let consentAtStart: string | undefined;
-let sync: SyncState['state'] = 'local-only';
 export function syncResult(state: SyncState) {
-  if (state.overflow?.invalid && !invalid) incident('integrity');
-  invalid = !!state.overflow?.invalid;
-  if (state.state === 'needs-sync' && sync !== state.state)
-    incident('syncFailed');
-  if (
-    state.state === 'up-to-date' &&
-    state.lastConfirmed !== null &&
-    state.lastConfirmed !== confirmedAt &&
-    confirmation !== undefined
-  )
-    diagnostics().record(
-      'confirmed',
-      performance.now() - confirmation,
-      undefined,
-      false,
-      consentAtStart === diagnostics().healthGeneration(),
-    );
-  else if (
-    confirmation !== undefined &&
-    state.state !== 'syncing' &&
-    state.state !== 'up-to-date'
-  )
-    diagnostics().record(
-      'interrupted',
-      undefined,
-      undefined,
-      false,
-      consentAtStart === diagnostics().healthGeneration(),
-    );
-  if (
-    state.state !== 'syncing' &&
-    !(state.state === 'up-to-date' && state.lastConfirmed === confirmedAt)
-  )
-    confirmation = undefined;
-  confirmedAt = state.lastConfirmed;
-  sync = state.state;
+  const d = diagnostics();
+  d.sync.observe(state);
+  deliverSoon(d);
 }
 export function resetSyncTiming() {
-  confirmation = undefined;
-  invalid = false;
-  confirmedAt = null;
-  sync = 'local-only';
+  instance?.sync.reset();
 }
 export function writeResult(
   code: 'capture' | 'draft' | 'edit',
@@ -104,15 +66,7 @@ export function writeResult(
     now - start,
     submitted === undefined ? undefined : now - submitted,
   );
-  if (
-    code !== 'draft' &&
-    confirmation === undefined &&
-    (sync === 'syncing' || sync === 'up-to-date')
-  ) {
-    confirmation = now;
-    consentAtStart = diagnostics().healthGeneration();
-    diagnostics().record('syncStarted');
-  }
+  if (code !== 'draft') diagnostics().sync.write();
 }
 export function writeFailure(error: unknown, draft = false) {
   incident(

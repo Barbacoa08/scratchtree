@@ -545,3 +545,29 @@ test('a parked or restarting tab neither uses nor erases a different retention g
   expect(create().health).toBe(false);
   expect(values.get(key)).toEqual(other);
 });
+
+test('existing consent shares coarse sync counts and excludes timeline details', async () => {
+  const { d, create, send, advance } = fixture();
+  d.enable('health', true);
+  const current = create();
+  current.start();
+  for (const code of [
+    'syncStarted',
+    'connectionLost',
+    'syncReceiving',
+    'syncReceived',
+    'syncQueued',
+    'syncConflict',
+    'syncRetry',
+    'syncTimeout',
+    'syncRecovered',
+  ] as const)
+    current.record(code);
+  current.stop();
+  expect(current.sessions[0].events).toHaveLength(9);
+  advance(day);
+  await create().flush();
+  expect(send.mock.calls.map(([report]) => report)).toEqual([
+    { kind: 'health', counts: { syncStarted: 1, syncFailed: 1, confirmed: 1 } },
+  ]);
+});

@@ -32,7 +32,29 @@ export type AuthPort = {
   retrySync(): Promise<void>;
   mergeNotes?(): Promise<void>;
 };
+// Closed vocabulary for diagnostics. Display strings can contain account context.
+export type SyncIssue =
+  | 'syncWaiting'
+  | 'syncIncoming'
+  | 'syncSignIn'
+  | 'syncTimeout'
+  | 'syncNetwork'
+  | 'syncUnavailable'
+  | 'syncDenied'
+  | 'syncInvalid'
+  | 'syncCapacity'
+  | 'syncAdoption'
+  | 'integrity'
+  | 'syncFailed';
 export type SyncState = {
+  // Reference identity only. These markers never go into a log or report.
+  scope?: object;
+  attempt?: { manual: boolean };
+  issue?: SyncIssue;
+  incoming?: boolean;
+  pending?: boolean;
+  quiet?: boolean;
+  conflict?: boolean;
   state: 'local-only' | 'offline' | 'needs-sync' | 'syncing' | 'up-to-date';
   lastConfirmed: number | null;
   detail: string | null;

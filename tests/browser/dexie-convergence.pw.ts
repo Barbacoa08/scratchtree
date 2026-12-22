@@ -31,6 +31,18 @@ for (const scenario of [
   'history-confirmation-partial',
   'history-confirmation-unrelated',
   'engine-quiet-status',
+  'logging-receipt',
+  'logging-batch',
+  'logging-failures',
+  'logging-replaced',
+  'logging-ownership',
+  'logging-hidden',
+  'logging-offline',
+  'logging-timeout',
+  'logging-inflight-offline',
+  'connectivity-foreground-timeout',
+  'logging-old-receipt',
+  'logging-invalid',
   'connectivity-foreground',
   'connectivity-background-resume',
   'connectivity-background-timeout',
@@ -75,6 +87,11 @@ for (const scenario of [
 ])
   test(`confirmation real IndexedDB: ${scenario}`, async ({ page }) => {
     const checksDeadline =
+      scenario === 'logging-batch' ||
+      scenario === 'logging-receipt' ||
+      scenario === 'logging-old-receipt' ||
+      scenario === 'logging-timeout' ||
+      scenario === 'connectivity-foreground-timeout' ||
       scenario === 'connectivity-background-timeout' ||
       scenario === 'connectivity-auto-retry' ||
       scenario === 'connectivity-stalled-view' ||

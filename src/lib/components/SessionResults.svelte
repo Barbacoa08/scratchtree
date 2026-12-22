@@ -18,11 +18,15 @@
   } = $props();
   let current = $state(-1),
     log = $state<HTMLOListElement>();
-  const problems = $derived(session.events.map(problemKind));
-  const slow = $derived(problems.filter((k) => k === 'slow').length);
+  const problems = $derived(
+    session.events
+      .map(problemKind)
+      .map((kind) => (kind === 'slow' ? 'warning' : kind)),
+  );
+  const warnings = $derived(problems.filter((k) => k === 'warning').length);
   const errors = $derived(problems.filter((k) => k === 'error').length);
   const dropped = $derived(session.total - session.events.length);
-  function jump(kind: 'error' | 'slow') {
+  function jump(kind: 'error' | 'warning') {
     const next = problems.findIndex((k, i) => i > current && k === kind);
     current = next >= 0 ? next : problems.indexOf(kind);
     if (!log) return;
@@ -51,8 +55,8 @@
   </p>
   <div class="line">
     <strong>{eventCount(session.total)} recorded</strong>
-    {#if slow}<button class="slow" onclick={() => jump('slow')}
-        >{slow} slow {slow === 1 ? 'save' : 'saves'} ↓</button
+    {#if warnings}<button class="warning" onclick={() => jump('warning')}
+        >{warnings} {warnings === 1 ? 'warning' : 'warnings'} ↓</button
       >{/if}
     {#if errors}<button class="session-error" onclick={() => jump('error')}
         >{errors} {errors === 1 ? 'error' : 'errors'} ↓</button
@@ -75,20 +79,30 @@
       {@const kind = problems[i]}
       <li
         class:session-error={kind === 'error'}
-        class:slow={kind === 'slow'}
+        class:warning={kind === 'warning'}
+        class:recovery={'code' in event &&
+          ['recovered', 'syncRecovered', 'connectionRestored'].includes(
+            event.code,
+          )}
         aria-current={current === i ? 'true' : undefined}
       >
         <time>{elapsed(event.at)}</time>
         <span
           >{#if kind}<strong
-              >{kind === 'slow' ? 'Slow save' : 'Error'} ·
-            </strong>{/if}{describe(event)}</span
+              >{problemKind(event) === 'slow'
+                ? 'Slow save'
+                : kind === 'warning'
+                  ? 'Warning'
+                  : 'Error'} ·
+            </strong>{' '}{/if}{describe(event)}</span
         >
       </li>
     {/each}
   </ol>
   <span class="sr-only" role="status"
-    >{#if current >= 0}{elapsed(session.events[current].at)}
+    >{#if current >= 0}{problems[current] === 'error' ? 'Error' : 'Warning'} · {elapsed(
+        session.events[current].at,
+      )}
       {describe(session.events[current])}{/if}</span
   >
 {:else}<p class="empty">No events were recorded.</p>{/if}
@@ -149,26 +163,28 @@
   time {
     font-variant-numeric: tabular-nums;
   }
-  .slow {
-    --tone: light-dark(#80500a, #fac870);
+  .warning {
+    --accent: light-dark(#80500a, #fac870);
   }
   .session-error {
-    --tone: light-dark(#a02c22, #ffaca6);
+    --accent: light-dark(#a02c22, #ffaca6);
   }
-  .slow,
-  .session-error {
-    background: color-mix(in srgb, var(--tone) 10%, var(--panel));
+  .recovery {
+    --accent: light-dark(#215841, #b4efce);
+  }
+  .warning,
+  .session-error,
+  .recovery {
+    --tone: color-mix(in srgb, var(--accent) 62%, var(--foreground));
+    background: color-mix(in srgb, var(--accent) 8%, var(--panel));
     color: var(--tone);
   }
-  li.session-error[aria-current] {
+  li[aria-current] {
     background: var(--tone);
     color: var(--panel);
   }
-  li.session-error[aria-current] time {
+  li:is(.warning, .session-error, .recovery) time {
     color: inherit;
-  }
-  li.slow[aria-current] {
-    box-shadow: inset 4px 0 var(--tone);
   }
   footer {
     border-top: 1px solid var(--divider);
