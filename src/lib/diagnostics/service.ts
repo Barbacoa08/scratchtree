@@ -1,6 +1,9 @@
+import { SyncLog } from './sync-log';
 import { healthNotice, healthNotices } from './retention';
 import {
   allowed,
+  healthMetric,
+  problemKind,
   channels,
   band,
   bands,
@@ -71,7 +74,20 @@ function recent(
       validNumber(row.totalBand) && row.totalBand < bands.length
         ? row.totalBand
         : undefined;
-    return [{ at: row.at, code: row.code as Code, duration, queue, totalBand }];
+    return [
+      {
+        at: row.at,
+        code: row.code as Code,
+        duration,
+        queue,
+        totalBand,
+        ...(validNumber(row.attempts) &&
+        row.attempts > 1 &&
+        row.attempts <= 1000000
+          ? { attempts: row.attempts }
+          : {}),
+      },
+    ];
   });
 }
 function readSession(row: Troubleshooting, time: number): Troubleshooting {
@@ -122,6 +138,7 @@ const serious = new Set<Code>([
 const writes = new Set<Code>(['saveFailed', 'full', 'draftFailed']);
 const schedule = () => ({ health: 0, storage: 0, location: 0 });
 export class Diagnostics {
+  readonly sync = new SyncLog(this);
   incidents: Incident[] = [];
   sessions: Troubleshooting[] = [];
   readings: Reading[] = [];
@@ -165,6 +182,7 @@ export class Diagnostics {
   }
   suspend() {
     this.stop();
+    this.sync.reset();
     for (const request of this.inflight.values()) request.abort();
   }
   // Also recheck durable consent after sleep, storage clearing, or a profile handoff.
@@ -446,6 +464,8 @@ export class Diagnostics {
       ...this.sessions.slice(-19),
       { start, total: 0, events: [] },
     ];
+    if (this.sync.inProgress)
+      this.append({ at: start, code: 'syncInProgress' });
     this.write('sessions', this.sessions);
     this.changed();
   }
@@ -453,6 +473,11 @@ export class Diagnostics {
     const session = this.sessions.at(-1);
     if (!this.until || !session) return;
     session.end = Math.max(session.start, Math.min(this.now(), this.until));
+    if (this.sync.inProgress)
+      this.append({
+        at: Math.min(session.end, this.until - 1),
+        code: 'syncOngoing',
+      });
     this.until = 0;
     this.cancelHistoryTimer();
     this.write('sessions', this.sessions);
@@ -522,12 +547,21 @@ export class Diagnostics {
   private count(key: string) {
     this.counts[key] = Math.min(1000000, (this.counts[key] ?? 0) + 1);
   }
+  interrupted(generation?: string) {
+    if (!generation || generation !== this.healthGeneration()) return;
+    this.checkConsent();
+    if (this.health) this.count('interrupted');
+  }
+  // History can span multiple sessions. Each session counts only attempts
+  // inside its own recording window, even for an older unresolved incident.
+  private sessionRows = new WeakMap<Incident, Incident>();
   record(
     code: Code,
     ms?: number,
     total?: number,
     draftFailure = false,
     share = true,
+    repeat?: Incident,
   ) {
     const at = this.now(),
       duration = ms === undefined ? undefined : band(Math.max(0, ms));
@@ -537,7 +571,7 @@ export class Diagnostics {
         : undefined;
     const totalBand =
       total === undefined ? undefined : band(Math.max(0, total));
-    const row = { at, code, duration, queue, totalBand };
+    const row: Incident = { at, code, duration, queue, totalBand };
     const normal = code === 'syncStarted' || timings.some((t) => t === code);
     const kind =
       code === 'draft' || code === 'draftFailed' || draftFailure
@@ -551,17 +585,38 @@ export class Diagnostics {
       this.record('recovered');
     }
     if (writes.has(code)) this.failures[kind]++;
-    if (
-      !normal ||
-      (ms !== undefined && ms >= 1000) ||
-      (total !== undefined && total >= 1000)
-    ) {
-      this.incidents = [...this.incidents.slice(-499), row];
+    // Replace, never mutate, a row that may also belong to a stopped session.
+    const merged: Incident | undefined =
+      repeat && this.incidents.includes(repeat)
+        ? { ...repeat, attempts: Math.min(1000000, (repeat.attempts ?? 1) + 1) }
+        : undefined;
+    if (problemKind(row) || code === 'recovered') {
+      this.incidents = merged
+        ? this.incidents.map((e) => (e === repeat ? merged : e))
+        : [...this.incidents.slice(-499), row];
       this.write('incidents', this.incidents);
     }
-    if (this.until > at) this.append(row);
+    if (this.until > at) {
+      const session = this.sessions.at(-1);
+      const previous = repeat && this.sessionRows.get(repeat);
+      if (merged && session && previous && session.events.includes(previous)) {
+        const updated = {
+          ...previous,
+          attempts: Math.min(1000000, (previous.attempts ?? 1) + 1),
+        };
+        session.events = session.events.map((e) =>
+          e === previous ? updated : e,
+        );
+        this.sessionRows.set(merged, updated);
+        this.historyTimer ??= setTimeout(() => this.persistHistory(), 100);
+      } else {
+        this.append(row);
+        if (problemKind(row)) this.sessionRows.set(merged ?? row, row);
+      }
+    }
     if (this.health) this.checkConsent();
-    if (this.health && share) {
+    const metric = share ? healthMetric(code) : undefined;
+    if (this.health && metric) {
       if (
         writes.has(code) ||
         code === 'capture' ||
@@ -575,7 +630,7 @@ export class Diagnostics {
         (!this.sent[code] || at - this.sent[code] >= day)
       ) {
         this.pending[code] = at;
-      } else this.count(code);
+      } else this.count(metric);
       if (writes.has(code)) this.count('failures');
       if (queue !== undefined) this.count('queue_' + queue);
       if (normal && duration !== undefined) this.count(code + '_' + duration);
@@ -584,6 +639,7 @@ export class Diagnostics {
     }
     if (!normal || this.health || this.until > at || (ms ?? 0) >= 1000)
       this.changed();
+    return merged ?? row;
   }
   get urgent() {
     return codes.filter((c) => this.pending[c]);

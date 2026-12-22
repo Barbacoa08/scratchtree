@@ -534,7 +534,7 @@ test('History jumps between retained problems without scrolling the results cont
   }
   await expect(current).toHaveCSS('box-shadow', 'none');
   await expect(dialog.getByText('Local writes recovered')).toBeInViewport();
-  await b(/1 slow save/).click();
+  await b(/1 warning/).click();
   await expect(current).toContainText('Slow save');
   await expect(current).toBeInViewport();
   await expect(b('Start another session')).toBeInViewport();
@@ -545,7 +545,7 @@ test('History jumps between retained problems without scrolling the results cont
   await b(/1 error/).click();
   await expect(current).toContainText('Error');
   await expect(current).toBeInViewport();
-  await b(/1 slow save/).press('Enter');
+  await b(/1 warning/).press('Enter');
   await expect(current).toContainText('Slow save');
   await expect(current).toBeInViewport();
   await expect(b('Done')).toBeInViewport();
@@ -692,3 +692,132 @@ test('extended retention requires a new health opt-in before sending queued erro
   ).toBeNull();
   expect(posts).toEqual([]);
 });
+
+for (const colorScheme of ['light', 'dark'] as const)
+  test(
+    'sync timeline contrast and keyboard jumps in ' + colorScheme,
+    async ({ page }) => {
+      await page.emulateMedia({ colorScheme });
+      await page.setViewportSize({ width: 800, height: 600 });
+      await page.addInitScript(() => {
+        const start = Date.now() - 60000;
+        const events = [
+          'syncStarted',
+          'syncSlow',
+          'syncTimeout',
+          'connectionLost',
+          'syncRecovered',
+        ].map((code, i) => ({ at: start + 1000 * i, code }));
+        localStorage.setItem(
+          'scratchtree.diagnostics.v1.sessions',
+          JSON.stringify([
+            { start, end: start + 10000, total: events.length, events },
+          ]),
+        );
+      });
+      await page.goto('/?fixture');
+      const b = (name: string | RegExp) =>
+        page.getByRole('button', { name, exact: true });
+      for (const name of [
+        'No thanks',
+        'Show Help & support',
+        'Privacy & diagnostics',
+        'History',
+        /5 events/,
+      ])
+        await b(name).click();
+      const dialog = page.getByRole('dialog');
+      const rows = dialog
+        .getByRole('list', { name: 'Session events' })
+        .locator('li');
+      const current = dialog.locator('li[aria-current="true"]');
+      const checkContrast = async () => {
+        const ratios = await dialog
+          .locator(
+            'li:has(strong),li:has(strong) time,li.recovery,li.recovery time, .line button',
+          )
+          .evaluateAll((nodes) => {
+            const c = document.createElement('canvas').getContext('2d')!;
+            const luminance = (color: string) => {
+              c.fillStyle = color;
+              c.fillRect(0, 0, 1, 1);
+              const [r, g, b] = Array.from(
+                c.getImageData(0, 0, 1, 1).data,
+                (n) => {
+                  const v = n / 255;
+                  return v <= 0.04045
+                    ? v / 12.92
+                    : ((v + 0.055) / 1.055) ** 2.4;
+                },
+              );
+              return 0.2126 * r + 0.7152 * g + 0.0722 * b;
+            };
+            return nodes.map((el) => {
+              const fg = luminance(getComputedStyle(el).color);
+              const bg = luminance(
+                getComputedStyle(el.closest('li') ?? el).backgroundColor,
+              );
+              return (Math.max(fg, bg) + 0.05) / (Math.min(fg, bg) + 0.05);
+            });
+          });
+        expect(ratios.length).toBeGreaterThanOrEqual(10);
+        expect(
+          Math.min(...ratios),
+          JSON.stringify(ratios),
+        ).toBeGreaterThanOrEqual(7);
+      };
+      await expect(rows).toHaveCount(5);
+      await expect(b(/2 warnings/)).toBeVisible({ timeout: 2500 });
+      await expect(b(/1 error/)).toBeVisible();
+      await checkContrast();
+      for (const [control, label] of [
+        [/2 warnings/, 'Slow sync'],
+        [/2 warnings/, 'Connection lost'],
+        [/1 error/, 'timed out'],
+        [/2 warnings/, 'Connection lost'],
+      ] as const) {
+        await b(control).press('Enter');
+        await expect(current).toContainText(label);
+        await expect(current).toHaveCSS('box-shadow', 'none');
+        await expect(current).toBeInViewport();
+        await expect(dialog.getByRole('status')).toContainText(label);
+        await checkContrast();
+      }
+    },
+  );
+
+for (const expanded of [true, false])
+  test(
+    'Retry and the recorded outcome with Details ' +
+      (expanded ? 'open' : 'closed'),
+    async ({ page }) => {
+      await page.setViewportSize({ width: 1400, height: 820 });
+      await page.goto('/?fixture&authFixture');
+      const b = (name: string | RegExp) =>
+        page.getByRole('button', { name, exact: true });
+      await b('No thanks').click();
+      if (!expanded) await b('Hide Details').click();
+      await b('Show Help & support').click();
+      await b('Start troubleshooting').click();
+      const update = (state: string, issue?: string, manual = false) =>
+        page.evaluate((p) => (window as any).authUiFixture.setSync(p), {
+          state,
+          issue,
+          attempt: { manual },
+          pending: state === 'syncing',
+          lastConfirmed: state === 'up-to-date' ? 103 : 100,
+        });
+      await update('syncing');
+      await update('needs-sync', 'syncUnavailable');
+      await b('Retry sync').press('Enter');
+      await update('needs-sync', 'syncUnavailable', true);
+      await update('syncing');
+      await update('up-to-date');
+      await b('Stop').click();
+      const dialog = page.getByRole('dialog');
+      await expect(b(/2 errors/)).toBeVisible();
+      await expect(dialog.getByText(/Sync retry requested/)).toHaveCount(1);
+      await expect(dialog.getByText(/Sync recovered/)).toHaveCount(1);
+      await expect(dialog.getByText(/Sync service unavailable/)).toHaveCount(2);
+    },
+  );

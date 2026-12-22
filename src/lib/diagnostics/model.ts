@@ -3,7 +3,29 @@ import type { WorkspaceSnapshot } from '../domain/notes';
 export const day = 86400000;
 export const labels = {
   failures: 'Failed write attempts',
-  syncStarted: 'Online sync batches started',
+  syncStarted: 'Sync started',
+  syncSlow: 'Slow sync · 5 seconds or longer',
+  syncWaiting: 'Waiting for sync confirmation',
+  syncReceiving: 'Checking incoming changes',
+  syncReceived: 'Incoming changes confirmed',
+  syncIncoming: 'Waiting for remote changes',
+  syncSignIn: 'Sign in required to resume sync',
+  syncTimeout: 'Sync confirmation timed out',
+  syncNetwork: 'Sync connection failed',
+  syncUnavailable: 'Sync service unavailable',
+  syncDenied: 'Sync access denied',
+  syncInvalid: 'Invalid sync response',
+  syncCapacity: 'Sync storage limit reached',
+  syncAdoption: 'Waiting for the workspace to reopen',
+  syncQueued: 'Waiting for connection to sync',
+  syncRetry: 'Sync retry requested',
+  syncRecovered: 'Sync recovered',
+  connectionLost: 'Connection lost',
+  connectionRestored: 'Connection restored',
+  syncConflict:
+    'Conflicting changes detected · Alternative input retained in Recovery',
+  syncOngoing: 'Sync still in progress when session ended',
+  syncInProgress: 'Sync already in progress',
   interrupted: 'Sync interrupted before confirmation',
   attempts: 'Local write attempts',
   capture: 'New note saved',
@@ -13,7 +35,7 @@ export const labels = {
   full: 'Storage limit reached',
   draftFailed: 'Draft checkpoint failed',
   confirmed: 'Sync confirmed',
-  syncFailed: 'Sync needs attention',
+  syncFailed: 'Sync failed for an unknown reason',
   recovered: 'Local writes recovered',
   open: 'Library could not open',
   render: 'View failed',
@@ -39,6 +61,7 @@ export interface Incident {
   duration?: number;
   queue?: number;
   totalBand?: number;
+  attempts?: number;
 }
 // Interaction vocabulary is deliberately separate from reportable health codes.
 export const actions = {
@@ -90,9 +113,33 @@ export function problemKind(event: SessionEvent) {
       ? 'slow'
       : undefined;
   if (
-    !['syncStarted', 'confirmed', 'recovered', 'attempts', 'failures'].includes(
-      event.code,
-    )
+    [
+      'connectionLost',
+      'syncSlow',
+      'syncWaiting',
+      'syncIncoming',
+      'syncSignIn',
+      'syncConflict',
+      'syncAdoption',
+    ].includes(event.code)
+  )
+    return 'warning';
+  if (
+    ![
+      'syncStarted',
+      'syncReceiving',
+      'syncReceived',
+      'confirmed',
+      'recovered',
+      'attempts',
+      'failures',
+      'syncRecovered',
+      'syncRetry',
+      'syncQueued',
+      'connectionRestored',
+      'syncOngoing',
+      'syncInProgress',
+    ].includes(event.code)
   )
     return 'error';
 }
@@ -148,8 +195,48 @@ export const timings = [
   'queue',
   'total',
 ] as const;
+// Keep the existing App health grant limited to its original metrics.
+// Local timeline vocabulary can grow without expanding the sharing contract.
+const healthCodes = new Set<Code>([
+  'attempts',
+  'failures',
+  'capture',
+  'edit',
+  'draft',
+  'saveFailed',
+  'full',
+  'draftFailed',
+  'recovered',
+  'open',
+  'render',
+  'recovery',
+  'integrity',
+  'cleanup',
+  'backup',
+  'quit',
+  'syncStarted',
+  'interrupted',
+  'confirmed',
+  'syncFailed',
+]);
+export function healthMetric(code: Code) {
+  if (healthCodes.has(code)) return code;
+  switch (code) {
+    case 'syncTimeout':
+    case 'syncNetwork':
+    case 'syncUnavailable':
+    case 'syncDenied':
+    case 'syncInvalid':
+    case 'syncCapacity':
+      return 'syncFailed';
+    case 'syncRecovered':
+      return 'confirmed';
+    default:
+      return undefined;
+  }
+}
 export const allowed = new Set<string>([
-  ...codes,
+  ...healthCodes,
   ...timings.flatMap((key) => bands.map((_, i) => key + '_' + i)),
 ]);
 export function measure(
@@ -218,6 +305,7 @@ export function describe(event: SessionEvent) {
     );
   return (
     labels[event.code] +
+    (event.attempts ? ' · ' + event.attempts + ' attempts' : '') +
     (event.duration === undefined ? '' : ' · ' + bands[event.duration]) +
     (event.queue === undefined ? '' : ' · Queued ' + bands[event.queue]) +
     (event.totalBand === undefined ? '' : ' · Total ' + bands[event.totalBand])

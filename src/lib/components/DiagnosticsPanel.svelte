@@ -202,7 +202,11 @@
       void d.flush(visible);
     }
     const unexpected = () => incident('render');
+    const foreground = () => d.sync.foreground();
+    const background = () => d.sync.background();
     const resumed = () => {
+      if (document.hidden) background();
+      else foreground();
       if (visible()) {
         refreshConsent();
         void d.sampleLocation(visible);
@@ -210,6 +214,8 @@
     };
     const timer = setInterval(flush, 60000),
       first = setTimeout(flush, 1500);
+    window.addEventListener('focus', foreground);
+    window.addEventListener('blur', background);
     window.addEventListener('online', flush);
     window.addEventListener('storage', refreshConsent);
     document.addEventListener('visibilitychange', resumed);
@@ -219,6 +225,8 @@
       ++sampleRequest;
       clearTimeout(first);
       clearInterval(timer);
+      window.removeEventListener('focus', foreground);
+      window.removeEventListener('blur', background);
       window.removeEventListener('online', flush);
       window.removeEventListener('storage', refreshConsent);
       document.removeEventListener('visibilitychange', resumed);

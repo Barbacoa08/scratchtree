@@ -34,6 +34,8 @@ for (const scenario of [
   'logging-receipt',
   'logging-batch',
   'logging-failures',
+  'logging-replaced',
+  'logging-ownership',
   'logging-hidden',
   'logging-offline',
   'logging-timeout',

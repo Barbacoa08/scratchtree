@@ -47,6 +47,8 @@ import {
   cleanupResolvedWitness,
   recoveryChunks,
 } from './recovery';
+type Publish = (value: Partial<SyncState>) => void;
+type Trigger = 'automatic' | 'retry' | 'setup';
 const inBackground = () =>
   typeof document !== 'undefined' && (document.hidden || !document.hasFocus());
 const OFFLINE_ASSESSMENT_MS = 1500;
@@ -178,13 +180,23 @@ export class SyncEngine implements SyncPort {
     }
     if (value.state) {
       // Never carry an old warning across a new check or confirmation.
-      value = { issue: undefined, quiet: undefined, ...value };
+      value = {
+        issue: undefined,
+        quiet: undefined,
+        attempt: undefined,
+        ...value,
+      };
       if (value.state !== 'syncing' && value.issue !== 'syncWaiting')
         this.clearWait();
       if (value.state === 'up-to-date' || value.state === 'local-only')
         value.pending = false;
     }
-    this.state = { ...this.state, conflict: undefined, ...value };
+    this.state = {
+      ...this.state,
+      conflict: undefined,
+      incoming: undefined,
+      ...value,
+    };
     for (const listener of this.listeners) listener(this.state);
   }
   start() {
@@ -314,28 +326,43 @@ export class SyncEngine implements SyncPort {
     this.subscriptions = [];
     this.listeners.clear();
   }
-  retry() {
+  retry(trigger: 'retry' | 'setup' = 'retry') {
     return this.options
-      .serialize(() => this.confirm('retry'))
+      .serialize(() => this.confirm(trigger))
       .then((more) => {
         if (more) this.schedule();
       });
   }
-  private async confirm(trigger: 'automatic' | 'retry'): Promise<boolean> {
+  private async confirm(trigger: Trigger): Promise<boolean> {
     if (this.closed) return false;
     const controller = new AbortController(),
       generation = ++this.generation;
     this.active = controller;
+    const attempt = { manual: trigger === 'retry' };
+    const epoch = this.options.repository.viewEpoch;
+    // A library can be replaced during a network read. Only this turn's
+    // results carry its identity, never unrelated invalidation callbacks.
+    const publish: Publish = (value) => {
+      if (epoch !== this.options.repository.viewEpoch) {
+        if (this.started) this.schedule();
+        return;
+      }
+      this.patch(
+        value.state === 'needs-sync' || value.lastConfirmed != null
+          ? { ...value, attempt }
+          : value,
+      );
+    };
     const duration = Math.min(
       10000,
       Math.max(1, this.options.turnTimeoutMs ?? 10000),
     );
     const timer = setTimeout(() => controller.abort(), duration);
     try {
-      const more = await this.confirmTurn(controller.signal, trigger);
+      const more = await this.confirmTurn(controller.signal, trigger, publish);
       if (more === 'handled') return false;
       if (controller.signal.aborted && !this.closed) {
-        this.patch({
+        publish({
           state: 'needs-sync',
           issue: 'syncTimeout',
           detail: 'Server confirmation timed out. Your work is retained.',
@@ -350,19 +377,22 @@ export class SyncEngine implements SyncPort {
       );
     } catch {
       if (!this.closed)
-        this.patch({
+        publish({
           state: 'needs-sync',
           detail: 'Server confirmation needs retry. Your work is retained.',
         });
       return false;
     } finally {
       clearTimeout(timer);
-      if (this.active === controller) this.active = null;
+      if (this.active === controller) {
+        this.active = null;
+      }
     }
   }
   private async confirmTurn(
     signal: AbortSignal,
-    trigger: 'automatic' | 'retry',
+    trigger: Trigger,
+    publish: Publish,
   ) {
     const resumes = this.resumes;
     const background = inBackground();
@@ -373,17 +403,17 @@ export class SyncEngine implements SyncPort {
     const { db, repository } = this.options;
     if (this.closed) return;
     const recoveries = await db.recovery.count();
-    const local = await this.confirmableView();
+    const local = await this.confirmableView(publish);
     if (!local) return false;
     if (this.closed || signal.aborted) return false;
     if (!db.cloudEnabled) {
-      this.patch({ state: 'local-only', detail: null, recoveries });
+      publish({ state: 'local-only', detail: null, recoveries });
       return;
     }
     // The writable startup cache still needs local validation. The automatic
     // binding owns server confirmation once transport is ready.
     if (this.options.confirmServer === false) {
-      this.patch({ state: 'syncing', detail: null, recoveries });
+      publish({ state: 'syncing', detail: null, recoveries });
       return;
     }
     if (
@@ -394,6 +424,7 @@ export class SyncEngine implements SyncPort {
       this.baseline = null;
       this.reconnecting = true;
       this.waitForConnection(
+        publish,
         recoveries,
         resumes,
         quiet(),
@@ -413,7 +444,7 @@ export class SyncEngine implements SyncPort {
       +user.accessTokenExpiration <= (this.options.now?.() ?? Date.now()) ||
       !databaseUrl
     ) {
-      this.patch({
+      publish({
         state: 'needs-sync',
         issue: 'syncSignIn',
         detail: 'Sign in to confirm shared notes.',
@@ -423,7 +454,7 @@ export class SyncEngine implements SyncPort {
     }
     const announceSync = (pending = local.pendingCount > 0) => {
       if (this.state.state !== 'syncing' || (pending && !this.state.pending))
-        this.patch({
+        publish({
           state: 'syncing',
           pending: pending || this.state.pending,
           detail: null,
@@ -689,7 +720,7 @@ export class SyncEngine implements SyncPort {
         if (this.closed || signal.aborted) return false;
         const resolved = await resolveIntent(db, p, result, signal, successors);
         if (resolved === true && result === 'superseded')
-          this.patch({ conflict: true });
+          publish({ conflict: true });
         if (resolved === 'journal-changed') {
           revisit = p.sequence;
           break;
@@ -738,7 +769,7 @@ export class SyncEngine implements SyncPort {
       this.cleanupAfter = moreCleanup
         ? (cleanup.at(-1)?.key ?? this.cleanupAfter)
         : '';
-      let final = await this.confirmableView();
+      let final = await this.confirmableView(publish);
       if (!final) return false;
       let finalKey = sharedKey(final.shared);
       const baseline = this.baseline;
@@ -757,7 +788,7 @@ export class SyncEngine implements SyncPort {
             ...options,
             libraryId: repository.libraryId,
           }));
-        final = await this.confirmableView();
+        final = await this.confirmableView(publish);
         if (!final) return false;
         finalKey = sharedKey(final.shared);
         evidenced = !!(
@@ -775,7 +806,7 @@ export class SyncEngine implements SyncPort {
       if (ready) {
         await ready;
         if (this.closed || signal.aborted) return false;
-        const current = await this.confirmableView();
+        const current = await this.confirmableView(publish);
         if (!current) return false;
         evidenced = sharedKey(current.shared) === finalKey;
         final = current;
@@ -802,11 +833,26 @@ export class SyncEngine implements SyncPort {
         idle &&
         (reconnecting || this.deliveryTimer)
       ) {
-        announceSync();
+        publish({
+          state: 'syncing',
+          pending: false,
+          incoming: true,
+          detail: null,
+        });
         this.deliveryTimer ??= setTimeout(() => {
           this.deliveryTimer = undefined;
           this.schedule();
         }, INCOMING_GRACE_MS);
+        return more;
+      }
+      if (!remaining && !evidenced && quiet()) {
+        publish({
+          state: 'syncing',
+          pending: false,
+          quiet: true,
+          detail: null,
+        });
+        if (resumes !== this.resumes && !inBackground()) this.schedule();
         return more;
       }
       // An incomplete scan or an outstanding receipt isn't a failed read.
@@ -836,7 +882,7 @@ export class SyncEngine implements SyncPort {
           return more;
         }
         if (quiet()) {
-          this.patch({
+          publish({
             state: 'syncing',
             quiet: true,
             pending: true,
@@ -846,7 +892,7 @@ export class SyncEngine implements SyncPort {
           return more;
         }
       }
-      this.patch({
+      publish({
         state: remaining || !this.baseline ? 'needs-sync' : 'up-to-date',
         issue: remaining
           ? 'syncWaiting'
@@ -877,11 +923,11 @@ export class SyncEngine implements SyncPort {
         this.baseline = null;
         this.reconnecting = true;
         if (quiet() && !idle) {
-          this.waitForConnection(recoveries, resumes, true);
+          this.waitForConnection(publish, recoveries, resumes, true);
           return 'handled' as const;
         }
         if (idle) {
-          const current = await this.confirmableView({ recoveries });
+          const current = await this.confirmableView(publish, { recoveries });
           if (!current || this.closed) return false;
           // Incoming edits can change the view without queuing local work.
           if (
@@ -889,7 +935,12 @@ export class SyncEngine implements SyncPort {
             current.shared.epoch === currentEpoch &&
             this.state.state !== 'needs-sync'
           ) {
-            this.waitForConnection(current.recoveries, resumes, quiet());
+            this.waitForConnection(
+              publish,
+              current.recoveries,
+              resumes,
+              quiet(),
+            );
             return 'handled' as const;
           }
         }
@@ -903,7 +954,7 @@ export class SyncEngine implements SyncPort {
             : error instanceof ConfirmationInterrupted
               ? 'syncNetwork'
               : 'syncFailed';
-      this.patch({
+      publish({
         state: 'needs-sync',
         issue,
         detail:
@@ -914,12 +965,13 @@ export class SyncEngine implements SyncPort {
     }
   }
   private waitForConnection(
+    publish: Publish,
     recoveries: number,
     resumes: number,
     quiet: boolean,
     pending = this.state.pending,
   ) {
-    this.patch({ state: 'offline', detail: null, recoveries, quiet, pending });
+    publish({ state: 'offline', detail: null, recoveries, quiet, pending });
     if (this.closed) return;
     this.offlineTimer ??= setTimeout(() => {
       this.offlineTimer = undefined;
@@ -945,17 +997,19 @@ export class SyncEngine implements SyncPort {
       clearTimeout(timer);
     }
   }
-  private async confirmableView(interruption?: { recoveries: number }) {
+  private async confirmableView(
+    publish: Publish,
+    interruption?: { recoveries: number },
+  ) {
     const assessment = interruption
       ? await this.assessAfterInterruption()
       : await this.options.repository.assessView();
     if (assessment.kind === 'ready') {
-      if (this.state.overflow !== undefined)
-        this.patch({ overflow: undefined });
+      if (this.state.overflow !== undefined) publish({ overflow: undefined });
       return assessment;
     }
     const shared = assessment.kind === 'shared-capacity';
-    this.patch({
+    publish({
       state: 'needs-sync',
       issue:
         assessment.kind === 'invalid-shared'

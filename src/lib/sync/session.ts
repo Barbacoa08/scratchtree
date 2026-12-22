@@ -103,6 +103,8 @@ export class PersistentSession {
   private grantTimer?: ReturnType<typeof setTimeout>;
   private grantDeadline?: number;
   private pausedCheckStart?: number;
+  private statusEpoch?: string;
+  private statusScope = {};
   private receiptState: SyncState = {
     state: 'local-only',
     lastConfirmed: null,
@@ -465,7 +467,7 @@ export class PersistentSession {
   attachController(controller: Controller) {
     this.controller = controller;
     if (this.automatic && this.grant?.state === 'setup')
-      void this.engine.retry();
+      void this.engine.retry('setup');
   }
   observeDesktopUpdateAccess(listener: (access: DesktopUpdateAccess) => void) {
     let previousAccount: string | null | undefined;
@@ -1218,7 +1220,7 @@ export class PersistentSession {
     });
     if (!result) {
       await this.refreshController();
-      if (this.grant?.state === 'setup') void this.engine.retry();
+      if (this.grant?.state === 'setup') void this.engine.retry('setup');
     }
     return result;
   }
@@ -1314,7 +1316,14 @@ export class PersistentSession {
     if (!this.expiredRecovery) this.engine.start();
   }
   private publish(s: SyncState) {
-    this.receiptState = s;
+    // A transport-only rebind can reopen the same library. Rotate the
+    // observer scope only when the validated library actually changes.
+    const epoch = this.repo.viewEpoch;
+    if (epoch && epoch !== this.statusEpoch) {
+      this.statusScope = {};
+      this.statusEpoch = epoch;
+    }
+    this.receiptState = { ...s, scope: this.statusScope };
     this.presentStatus();
   }
   private presentStatus() {
@@ -1339,6 +1348,7 @@ export class PersistentSession {
         ? {
             ...this.receiptState,
             state: a.canCancel ? 'needs-sync' : 'syncing',
+            attempt: undefined,
             issue: a.canCancel && !a.error ? 'syncAdoption' : undefined,
             quiet: !!a.join && !a.error,
             detail:
@@ -1352,6 +1362,9 @@ export class PersistentSession {
           ? {
               ...this.receiptState,
               state: 'needs-sync',
+              attempt: undefined,
+              issue: undefined,
+              quiet: false,
               detail: this.transportError,
             }
           : this.receiptState;

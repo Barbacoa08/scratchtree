@@ -1,3 +1,5 @@
+import { Diagnostics } from '../../src/lib/diagnostics/service';
+import { problemKind } from '../../src/lib/diagnostics/model';
 import { groupRowId } from '../../src/lib/sync/group-metadata';
 import {
   preservePendingIntent,
@@ -32,6 +34,19 @@ const files = {
 };
 function assert(v: unknown, m: string): asserts v {
   if (!v) throw new Error(m);
+}
+function observeLog(engine: SyncEngine) {
+  const history = new Diagnostics(
+    { getItem: () => null, setItem: () => {}, removeItem: () => {} },
+    async () => true,
+  );
+  history.start();
+  engine.subscribe((s) => history.sync.observe(s));
+  const events = () => history.sessions[0].events;
+  return {
+    codes: () => events().map((e) => ('code' in e ? e.code : e.action)),
+    problems: () => events().map(problemKind).filter(Boolean),
+  };
 }
 async function remoteHarness(db: ScratchtreeDatabase, repo: DexieRepository) {
   const server = {
@@ -198,6 +213,7 @@ async function checkConnectivity(
       confirmed && !(await db.pending.count()),
       'confirmed before going idle',
     );
+    const log = observeLog(h.engine);
     const states: string[] = [];
     h.engine.subscribe((s) => states.push(s.state));
     h.advance();
@@ -317,6 +333,11 @@ async function checkConnectivity(
     } else if (!['socket', 'overlap', 'late-body'].includes(scenario))
       expectOffline();
 
+    if (scenario.startsWith('background-'))
+      assert(
+        !log.problems().length,
+        'inactive window produced a problem ' + log.codes(),
+      );
     switch (scenario) {
       case 'closed': {
         h.engine.close();
@@ -386,6 +407,11 @@ async function checkConnectivity(
               h.state.lastConfirmed === confirmed,
             'persistent mismatch needs retry',
           );
+          assert(
+            log.codes().filter((c) => c === 'syncIncoming').length === 1 &&
+              !log.problems().includes('error'),
+            'one delivery warning',
+          );
           return;
         }
         await db.notes.put(h.server.notes[0]);
@@ -422,6 +448,23 @@ async function checkConnectivity(
         resume();
     }
     await h.drain();
+    if (scenario === 'foreground' || scenario === 'background-offline')
+      assert(
+        log.codes().join(',') === 'connectionLost,connectionRestored',
+        'one foreground warning then verified restoration ' + log.codes(),
+      );
+    else if (scenario.startsWith('background-'))
+      assert(
+        !log.problems().length,
+        'background resume is quiet ' + log.codes(),
+      );
+    if (scenario === 'incoming')
+      assert(
+        log.codes().includes('syncReceiving') &&
+          log.codes().includes('syncReceived') &&
+          !log.problems().includes('error'),
+        'verified incoming change ' + log.codes(),
+      );
     assert(
       !states.includes('needs-sync') &&
         states.at(-1) === 'up-to-date' &&
@@ -515,6 +558,7 @@ export async function run(
       const h = await remoteHarness(db, repo);
       try {
         await h.engine.retry();
+        const log = observeLog(h.engine);
         const previous = h.state.lastConfirmed;
         h.advance();
         const states: import('../../src/lib/sync/service-types').SyncState[] =
@@ -534,6 +578,34 @@ export async function run(
           configurable: true,
           value: () => true,
         });
+        if (scenario === 'logging-replaced') {
+          h.hook(async () => {
+            await db.libraries.put({
+              id: repo.libraryId,
+              epoch: 'replacement',
+            });
+            const result = await repo.refreshFromRemote([]);
+            assert(result.replaced, 'new epoch installed before stale reply');
+            return new Response(null, { status: 503 });
+          });
+          await h.engine.retry();
+          assert(
+            repo.viewEpoch === 'replacement' && !log.problems().length,
+            'previous library error must not reach replacement ' + log.codes(),
+          );
+          return 'ok';
+        }
+        if (scenario === 'logging-ownership') {
+          for (const kind of ['setup', 'retry'] as const) {
+            h.hook(async () => new Response(null, { status: 503 }));
+            await h.engine.retry(kind);
+            assert(
+              h.state.attempt?.manual === (kind === 'retry'),
+              'only deliberate retry is manual',
+            );
+          }
+          return 'ok';
+        }
         if (scenario === 'logging-batch') {
           for (let i = 0; i < 9; i++)
             await repo.captureItem({
@@ -557,6 +629,10 @@ export async function run(
           assert(
             h.state.state === 'up-to-date' && !(await db.pending.count()),
             'all nine confirmed',
+          );
+          assert(
+            log.codes().join(',') === 'syncStarted,confirmed',
+            'one measured batch across scans ' + log.codes(),
           );
           return 'ok';
         }
@@ -634,6 +710,10 @@ export async function run(
             previous === h.state.lastConfirmed && (await db.pending.count()),
             'receipt still required',
           );
+          assert(
+            log.problems().join(',') === 'warning',
+            'single wait warning ' + log.codes(),
+          );
         } else if (scenario === 'logging-failures') {
           for (const [status, issue] of [
             [401, 'syncSignIn'],
@@ -681,6 +761,10 @@ export async function run(
             value: false,
           });
           h.hook(async () => {});
+          assert(
+            !log.problems().length,
+            'a hidden but running window stays quiet',
+          );
         }
         await h.publishWitnesses();
         await h.engine.retry();
@@ -690,6 +774,22 @@ export async function run(
             !(await db.pending.count()),
           'fresh proof restores confirmation',
         );
+        if (scenario === 'logging-timeout')
+          assert(
+            log.problems().filter((k) => k === 'error').length === 1 &&
+              log.codes().at(-1) === 'syncRecovered',
+            'one failed check and verified recovery ' + log.codes(),
+          );
+        if (scenario === 'logging-hidden')
+          assert(
+            !log.problems().length,
+            'no deferred incident after reopening ' + log.codes(),
+          );
+        if (scenario === 'logging-receipt')
+          assert(
+            log.codes().at(-1) === 'confirmed',
+            'receipt ends the original measured batch',
+          );
         return 'ok';
       } finally {
         h.engine.close();
