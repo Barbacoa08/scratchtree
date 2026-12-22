@@ -1,5 +1,5 @@
 import { timingSafeEqual } from 'node:crypto';
-import { createStagingRuntime, enabled, type DeployContext } from '../runtime';
+import { createAccountRuntime, enabled, type DeployContext } from '../runtime';
 
 export const config = { background: true };
 
@@ -17,9 +17,9 @@ export default async function billingReconcile(
     !timingSafeEqual(received, expected)
   )
     return;
-  const reconcile = createStagingRuntime().reconcile;
+  const reconcile = createAccountRuntime().reconcile;
   if (!reconcile)
-    throw Error('Staging billing reconciliation is not configured.');
+    throw Error('Scratchtree billing reconciliation is not configured.');
   const result = await reconcile();
-  console.info(`Staging billing reconciliation ${result}.`);
+  console.info(`Scratchtree billing reconciliation ${result}.`);
 }

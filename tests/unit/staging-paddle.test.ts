@@ -13,10 +13,10 @@ const reservation = '00000000-0000-4000-8000-000000000001';
 const offer = { priceId, productId, amount: 200, interval: 'month' as const };
 const checkoutUrl = 'https://checkout.example.com/payments/';
 
-function fixture(config?: { checkoutUrl?: string }) {
+function fixture(config?: { checkoutUrl?: string; live?: boolean }) {
   const metadata = {
     product: 'scratchtree',
-    environment: 'sandbox',
+    environment: config?.live ? 'live' : 'sandbox',
     account_key: key,
     reservation_id: reservation,
   };
@@ -77,12 +77,17 @@ function fixture(config?: { checkoutUrl?: string }) {
     status: 'active',
   };
   const client = createPaddleBilling({
-    key: 'pdl_sdbx_apikey_fixture',
+    environment: config?.live ? 'live' : 'sandbox',
+    key: config?.live ? 'pdl_live_apikey_fixture' : 'pdl_sdbx_apikey_fixture',
     checkoutUrl: config ? config.checkoutUrl : checkoutUrl,
     catalog: { 'standard-monthly': offer },
     fetch: async (url) => {
       const parsed = new URL(String(url));
-      expect(parsed.origin).toBe('https://sandbox-api.paddle.com');
+      expect(parsed.origin).toBe(
+        config?.live
+          ? 'https://api.paddle.com'
+          : 'https://sandbox-api.paddle.com',
+      );
       if (parsed.pathname === `/transactions/${transactionId}`)
         return Response.json({ data: transfer });
       if (parsed.pathname === '/transactions') {
@@ -891,4 +896,59 @@ it('distinguishes a rejected billing address from an uncertain provider failure'
     else
       await expect(failure).rejects.not.toBeInstanceOf(InvalidBillingLocation);
   }
+});
+
+it('settles only live Scratchtree transactions with live credentials', async () => {
+  const live = fixture({
+    live: true,
+    checkoutUrl: 'https://scratchtree.barbajoe.tech/payments/',
+  });
+  expect(await live.settle()).toMatchObject({ kind: 'paid', accountKey: key });
+  live.transfer.custom_data.environment = 'sandbox';
+  expect(await live.settle()).toBeNull();
+  const staging = fixture();
+  staging.transfer.custom_data.environment = 'live';
+  expect(await staging.settle()).toBeNull();
+});
+
+it('routes live provider links to the neutral handler while keeping the app checkout separate', async () => {
+  const app = 'https://scratchtree.barbajoe.tech/payments/';
+  const neutral = 'https://pay.barbajoe.tech/pay/';
+  let returned = neutral;
+  let sent = '';
+  const provider = createPaddleBilling({
+    environment: 'live',
+    key: 'pdl_live_apikey_fixture',
+    checkoutUrl: app,
+    catalog: { 'standard-monthly': offer },
+    fetch: async (url, options) => {
+      expect(String(url)).toBe('https://api.paddle.com/transactions');
+      const request = JSON.parse(String(options?.body));
+      sent = request.checkout.url;
+      return Response.json({
+        data: {
+          ...request,
+          id: transactionId,
+          origin: 'api',
+          status: 'draft',
+          items: fixture().transfer.items,
+          checkout: { url: returned + '?_ptxn=' + transactionId },
+        },
+      });
+    },
+  });
+  const held = {
+    id: reservation,
+    offer,
+    customerId,
+    createdAt: 0,
+    dispatchedAt: 0,
+  };
+  expect(await provider.create(key, held)).toEqual({
+    transactionId,
+    url: neutral + '?_ptxn=' + transactionId,
+  });
+  expect(sent).toBe(neutral);
+  returned = app;
+  await expect(provider.create(key, held)).rejects.toThrow();
 });

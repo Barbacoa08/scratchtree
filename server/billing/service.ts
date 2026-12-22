@@ -1,3 +1,4 @@
+import type { BillingEnvironment } from './environment';
 import {
   cancellationLead,
   methodLead,
@@ -197,6 +198,7 @@ export interface EarlyIntent {
   version: number;
 }
 interface AccountOptions {
+  environment?: BillingEnvironment;
   earlyHandoff?: (intent: EarlyIntent) => Promise<string>;
   store: StrongStore;
   origins: ReadonlySet<string>;
@@ -273,9 +275,13 @@ function sameBinding(left: SubscriptionBinding, right: SubscriptionBinding) {
   );
 }
 
-export function accountKey(databaseUrl: string, subject: string) {
+export function accountKey(
+  databaseUrl: string,
+  subject: string,
+  environment: BillingEnvironment = 'sandbox',
+) {
   return createHash('sha256')
-    .update(JSON.stringify(['scratchtree', 'sandbox', databaseUrl, subject]))
+    .update(JSON.stringify(['scratchtree', environment, databaseUrl, subject]))
     .digest('hex');
 }
 
@@ -467,7 +473,7 @@ function webhookEvent(
   header: string,
   secret: string,
   now: number,
-): BillingEvent {
+): BillingEvent | null {
   const parts = header.split(';').map((part) => part.trim().split('='));
   const time = parts.filter(([key]) => key === 'ts');
   const hashes = parts.filter(
@@ -490,7 +496,15 @@ function webhookEvent(
     )
   )
     throw new RequestError(401, 'Invalid webhook signature.');
-  const event = parseBillingEvent(JSON.parse(raw));
+  const body = record(JSON.parse(raw));
+  // Paddle signs simulations with the destination secret. Acknowledge delivery
+  // without persisting the sample or looking up a simulated customer.
+  const sampleEvent = providerId(body?.event_id, 'ntfsimevt');
+  const sampleNotification = providerId(body?.notification_id, 'ntfsimntf');
+  if (sampleEvent !== sampleNotification)
+    throw new RequestError(400, 'Invalid webhook event.');
+  if (sampleEvent) return null;
+  const event = parseBillingEvent(body);
   if (!event) throw new RequestError(400, 'Invalid webhook event.');
   return event;
 }
@@ -1032,7 +1046,12 @@ export function createAccountService(options: AccountOptions) {
     const reminders = options.reminders;
     if (
       reminders?.accountKey !== key ||
-      key === accountKey(options.databaseUrl, options.lifetimeSubject)
+      key ===
+        accountKey(
+          options.databaseUrl,
+          options.lifetimeSubject,
+          options.environment,
+        )
     )
       return 'skipped';
     const current = activeRenewalReminder(account);
@@ -1575,7 +1594,7 @@ export function createAccountService(options: AccountOptions) {
       billing.signatureSecret,
       now(),
     );
-    await processEvent(event);
+    if (event) await processEvent(event);
   }
 
   const handle = async (request: Request) => {
@@ -1618,7 +1637,11 @@ export function createAccountService(options: AccountOptions) {
       const identity = token && (await options.authenticate(token));
       if (!identity)
         throw new RequestError(401, 'Sign in to Scratchtree again.');
-      const key = accountKey(options.databaseUrl, identity.subject);
+      const key = accountKey(
+        options.databaseUrl,
+        identity.subject,
+        options.environment,
+      );
       const grant = (account: Account) =>
         accessStatus(
           account,

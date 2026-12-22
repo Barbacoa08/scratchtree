@@ -1,3 +1,4 @@
+import type { BillingEnvironment } from './environment';
 import {
   providerId,
   record,
@@ -48,15 +49,6 @@ function zero(row: Row) {
 function date(value: unknown) {
   return typeof value === 'string' ? Date.parse(value) : NaN;
 }
-function owned(row: Row, key: string, q: Reservation) {
-  const data = record(row.custom_data);
-  return (
-    data?.product === 'scratchtree' &&
-    data.environment === 'sandbox' &&
-    data.account_key === key &&
-    data.reservation_id === q.id
-  );
-}
 function buyer(row: Row, q: Reservation) {
   return (
     row.customer_id === q.customerId &&
@@ -76,6 +68,7 @@ function scheduled(row: Row, end: number) {
   );
 }
 export function earlyPaddle(
+  environment: BillingEnvironment,
   config: Pick<EarlyBilling, 'enabled' | 'catalog'>,
   one: One,
   list: (path: string) => Promise<Row[]>,
@@ -88,6 +81,15 @@ export function earlyPaddle(
     canceledAt: number,
   ) => boolean,
 ): EarlyBilling {
+  function owned(row: Row, key: string, q: Reservation) {
+    const data = record(row.custom_data);
+    return (
+      data?.product === 'scratchtree' &&
+      data.environment === environment &&
+      data.account_key === key &&
+      data.reservation_id === q.id
+    );
+  }
   async function subscription(key: string, q: Reservation) {
     const id = q.early?.subscriptionId;
     check(providerId(id, 'sub'));
@@ -146,7 +148,7 @@ export function earlyPaddle(
           items: [{ price_id: q.offer.priceId, quantity: 1 }],
           custom_data: {
             product: 'scratchtree',
-            environment: 'sandbox',
+            environment,
             account_key: key,
             reservation_id: q.id,
           },

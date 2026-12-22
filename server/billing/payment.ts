@@ -1,3 +1,8 @@
+import {
+  paymentPage,
+  paddleEnvironment,
+  type BillingEnvironment,
+} from './environment';
 import { cancelBefore } from '../../src/lib/sync/checkout-policy';
 import { createHash, randomBytes, timingSafeEqual } from 'node:crypto';
 import {
@@ -34,6 +39,7 @@ interface PaymentRecord {
 
 export function createPaymentHandoff(options: {
   store: StrongStore;
+  environment?: BillingEnvironment;
   checkoutUrl: string;
   clientToken: string;
   current: (
@@ -52,13 +58,13 @@ export function createPaymentHandoff(options: {
   };
   now?: () => number;
 }) {
-  const paymentUrl = new URL(options.checkoutUrl);
+  const environment = options.environment ?? 'sandbox';
+  const paymentUrl = paymentPage(options.checkoutUrl, environment);
   if (
-    paymentUrl.protocol !== 'https:' ||
-    paymentUrl.pathname !== '/payments/' ||
-    !/^test_[A-Za-z0-9_]+$/.test(options.clientToken)
+    !paymentUrl ||
+    !paddleEnvironment[environment].clientToken.test(options.clientToken)
   )
-    throw Error('Invalid sandbox payment page configuration.');
+    throw Error('Invalid payment page configuration.');
   const now = options.now ?? Date.now;
   const storageKey = (id: string) => `handoffs/${id}`;
   const load = async (id: string) => {
@@ -150,7 +156,7 @@ export function createPaymentHandoff(options: {
     };
     if (!(await options.store.write(storageKey(id), data, null)))
       throw Error('Could not reserve purchase handoff.');
-    const url = new URL(paymentUrl);
+    const url = new URL(options.checkoutUrl);
     url.hash = `${id}.${claim}`;
     return url.href;
   }

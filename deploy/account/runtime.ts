@@ -1,11 +1,14 @@
+import { liveAccount, liveEditor } from '../../src/lib/sync/production';
+import { cloudConfiguration } from '../../src/lib/sync/configuration';
+import {
+  paymentPage,
+  paddleEnvironment,
+} from '../../server/billing/environment';
 import { refreshDueAccounts } from '../../server/billing/due-accounts';
 import { reconcileBillingEvents } from '../../server/billing/reconcile';
 import { getStore } from '@netlify/blobs';
 import { createDexieVerification } from '../../server/billing/dexie';
-import {
-  createPaddleBilling,
-  sandboxPaymentPage,
-} from '../../server/billing/paddle';
+import { createPaddleBilling } from '../../server/billing/paddle';
 import { createPaymentHandoff } from '../../server/billing/payment';
 import {
   createStagingReminders,
@@ -36,23 +39,57 @@ export type DeployContext = {
   deploy: { context: string; published: boolean };
   site?: { url: string };
 };
-export const enabled = (context: DeployContext) =>
-  context.deploy.context === 'production' &&
-  context.deploy.published &&
-  process.env.SCRATCHTREE_ACCOUNT_ENABLED === 'true';
+function billingEnvironment(env: NodeJS.ProcessEnv) {
+  const environment = env.SCRATCHTREE_BILLING_ENVIRONMENT ?? 'sandbox';
+  if (environment !== 'sandbox' && environment !== 'live') return;
+  const live = environment === 'live';
+  if (live !== (env.URL === liveAccount)) return;
+  const forbidden = live
+    ? 'SCRATCHTREE_PADDLE_SANDBOX_'
+    : 'SCRATCHTREE_PADDLE_LIVE_';
+  if (Object.keys(env).some((k) => k.startsWith(forbidden) && env[k])) return;
+  return environment;
+}
+export function enabled(context: DeployContext, env = process.env) {
+  const environment = billingEnvironment(env);
+  return (
+    context.deploy.context === 'production' &&
+    context.deploy.published &&
+    env.SCRATCHTREE_ACCOUNT_ENABLED === 'true' &&
+    (environment === 'live'
+      ? context.site?.url === liveAccount
+      : environment === 'sandbox' && context.site?.url !== liveAccount)
+  );
+}
 
-export function createStagingRuntime(env = process.env) {
+export function createAccountRuntime(env = process.env) {
+  const environment = billingEnvironment(env);
+  if (!environment) throw Error('Billing environment unavailable.');
+  const live = environment === 'live';
+  const provider = paddleEnvironment[environment];
+  const prefix = 'SCRATCHTREE_PADDLE_' + environment.toUpperCase() + '_';
   const database = new URL(env.SCRATCHTREE_DEXIE_DATABASE_URL ?? '');
   if (
     !/^https:\/\/[a-z0-9-]+\.dexie\.cloud$/.test(database.origin) ||
-    database.hostname === 'z9hvfxrwq.dexie.cloud' ||
+    live !== (database.origin === cloudConfiguration.databaseUrl) ||
     database.href !== `${database.origin}/`
   )
-    throw Error('Staging Dexie configuration is unavailable.');
+    throw Error('Dexie configuration is unavailable.');
   const origins = entries(env.SCRATCHTREE_ACCOUNT_ORIGINS);
   const stagingSubjects = entries(env.SCRATCHTREE_STAGING_SUBJECTS);
+  const pilotSubjects = entries(env.SCRATCHTREE_PILOT_SUBJECTS);
+  if (
+    live &&
+    (!env.SCRATCHTREE_LIFETIME_SUBJECT?.trim() ||
+      stagingSubjects.size ||
+      !origins.size ||
+      [...origins].some(
+        (origin) => origin !== liveEditor && origin !== 'tauri://localhost',
+      ))
+  )
+    throw Error('Production account configuration unavailable.');
   const blobs = getStore({
-    name: 'scratchtree-sandbox-accounts-v1',
+    name: `scratchtree-${environment}-accounts-v1`,
     consistency: 'strong',
   });
   const store: StrongStore = {
@@ -73,26 +110,26 @@ export function createStagingRuntime(env = process.env) {
       return result.modified;
     },
   };
-  const key = env.SCRATCHTREE_PADDLE_SANDBOX_API_KEY;
-  const checkoutUrl = sandboxPaymentPage(
+  const key = env[prefix + 'API_KEY'];
+  const checkoutUrl = paymentPage(
     env.SCRATCHTREE_PADDLE_CHECKOUT_URL,
+    environment,
   )?.href;
-  const signatureSecret = env.SCRATCHTREE_PADDLE_SANDBOX_WEBHOOK_SECRET;
-  const configuredToken = env.SCRATCHTREE_PADDLE_SANDBOX_CLIENT_TOKEN;
+  const signatureSecret = env[prefix + 'WEBHOOK_SECRET'];
+  const configuredToken = env[prefix + 'CLIENT_TOKEN'];
   const clientToken =
-    configuredToken && /^test_[A-Za-z0-9_]+$/.test(configuredToken)
+    configuredToken && provider.clientToken.test(configuredToken)
       ? configuredToken
       : undefined;
-  const productId = env.SCRATCHTREE_PADDLE_SANDBOX_PRODUCT_ID;
+  const productId = env[prefix + 'PRODUCT_ID'];
   const selling = env.SCRATCHTREE_CHECKOUT_ENABLED === 'true';
   const catalog: Catalog = {};
+  const pricePrefix = live ? prefix : 'SCRATCHTREE_PADDLE_';
   const priceIds = new Set<string>();
   if (providerId(productId, 'pro')) {
     for (const name of Object.keys(offers) as OfferName[]) {
       const id =
-        env[
-          `SCRATCHTREE_PADDLE_${name.toUpperCase().replace('-', '_')}_PRICE_ID`
-        ];
+        env[`${pricePrefix}${name.toUpperCase().replace('-', '_')}_PRICE_ID`];
       if (providerId(id, 'pri')) {
         catalog[name] = { ...offers[name], priceId: id, productId };
         priceIds.add(id);
@@ -105,7 +142,7 @@ export function createStagingRuntime(env = process.env) {
     for (const name of Object.keys(offers) as OfferName[]) {
       const id =
         env[
-          `SCRATCHTREE_PADDLE_${name.toUpperCase().replace('-', '_')}_TRIAL_PRICE_ID`
+          `${pricePrefix}${name.toUpperCase().replace('-', '_')}_TRIAL_PRICE_ID`
         ];
       if (providerId(id, 'pri') && !priceIds.has(id)) {
         earlyCatalog[name] = {
@@ -126,15 +163,15 @@ export function createStagingRuntime(env = process.env) {
       env.SCRATCHTREE_EARLY_CHECKOUT_ENABLED === 'true',
   };
   const billing =
-    key?.startsWith('pdl_sdbx_apikey_') && signatureSecret
+    key?.startsWith(provider.keyPrefix) && signatureSecret
       ? {
           ...createPaddleBilling({
+            environment,
             key,
             early,
             checkoutUrl,
             catalog,
-            diagnostic: (entry) =>
-              console.warn('Scratchtree Sandbox billing', entry),
+            diagnostic: (entry) => console.warn('Scratchtree billing', entry),
           }),
           signatureSecret,
           catalog,
@@ -144,6 +181,7 @@ export function createStagingRuntime(env = process.env) {
   const payment =
     billing && checkoutReady && checkoutUrl && clientToken
       ? createPaymentHandoff({
+          environment,
           store,
           checkoutUrl,
           clientToken,
@@ -186,6 +224,7 @@ export function createStagingRuntime(env = process.env) {
   const reminderKind = env.SCRATCHTREE_REMINDER_TEST_KIND;
   const resendKey = env.SCRATCHTREE_REMINDER_RESEND_KEY;
   const reminders =
+    !live &&
     billing &&
     reminderSubject &&
     stagingSubjects.has(reminderSubject) &&
@@ -193,7 +232,7 @@ export function createStagingRuntime(env = process.env) {
     (reminderKind === 'renewal-failed' || reminderKind === 'renewal-final')
       ? createStagingReminders({
           store,
-          accountKey: accountKey(database.origin, reminderSubject),
+          accountKey: accountKey(database.origin, reminderSubject, environment),
           kind: reminderKind,
           resendKey,
           diagnostic: (entry) =>
@@ -201,19 +240,22 @@ export function createStagingRuntime(env = process.env) {
         })
       : undefined;
   const handle = createAccountService({
+    environment,
     store,
     origins,
     databaseUrl: database.origin,
     enabled: true,
     signupAllowed: (subject) =>
-      env.SCRATCHTREE_SIGNUP_ENABLED === 'true' &&
-      (!stagingSubjects.size || stagingSubjects.has(subject)),
+      live
+        ? env.SCRATCHTREE_SIGNUP_ENABLED === 'true' ||
+          pilotSubjects.has(subject)
+        : env.SCRATCHTREE_SIGNUP_ENABLED === 'true' &&
+          (!stagingSubjects.size || stagingSubjects.has(subject)),
     lifetimeSubject: env.SCRATCHTREE_LIFETIME_SUBJECT ?? '',
     ...createDexieVerification({ databaseUrl: database.origin }),
     billing,
     reminders,
-    checkoutDiagnostic: (entry) =>
-      console.warn('Scratchtree Sandbox billing', entry),
+    checkoutDiagnostic: (entry) => console.warn('Scratchtree billing', entry),
     paymentHandoff: payment?.issue,
     earlyHandoff: payment?.issueEarly,
   });
@@ -237,10 +279,12 @@ export function createStagingRuntime(env = process.env) {
               refresh: handle.refreshDueAccount,
             }),
           ]);
-          const reminderStatus = await stagingReminderStatus(store);
+          const reminderStatus = live
+            ? 'off'
+            : await stagingReminderStatus(store);
           if (events.status === 'rejected' || accounts.status === 'rejected')
             throw Error(
-              `Staging billing reconciliation could not finish. Reminders ${reminderStatus}.`,
+              `Billing reconciliation could not finish. Reminders ${reminderStatus}.`,
             );
           return `events ${events.value}, accounts ${accounts.value}, reminders ${reminderStatus}`;
         }

@@ -1,5 +1,5 @@
 import { expect, it, vi } from 'vitest';
-import { createStagingRuntime } from '../../deploy/account/runtime';
+import { createAccountRuntime } from '../../deploy/account/runtime';
 import * as reminders from '../../server/billing/reminders';
 import type { StrongStore } from '../../server/billing/service';
 
@@ -278,7 +278,7 @@ it('reports a pending receipt when every scanned account is ineligible and the s
     throw Error('Unexpected fixture request.');
   });
   try {
-    const runtime = createStagingRuntime({
+    const runtime = createAccountRuntime({
       SCRATCHTREE_DEXIE_DATABASE_URL: 'https://example.dexie.cloud',
       SCRATCHTREE_PADDLE_SANDBOX_API_KEY: 'pdl_sdbx_apikey_fixture',
       SCRATCHTREE_PADDLE_SANDBOX_WEBHOOK_SECRET: 'fixture',
@@ -315,7 +315,7 @@ it('keeps the account service available when the reminder credential is invalid'
     ).toString('base64'),
   );
   try {
-    const runtime = createStagingRuntime({
+    const runtime = createAccountRuntime({
       SCRATCHTREE_DEXIE_DATABASE_URL: 'https://example.dexie.cloud',
       SCRATCHTREE_PADDLE_SANDBOX_API_KEY: 'pdl_sdbx_apikey_fixture',
       SCRATCHTREE_PADDLE_SANDBOX_WEBHOOK_SECRET: 'fixture',
