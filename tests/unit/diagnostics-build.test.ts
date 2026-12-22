@@ -21,7 +21,7 @@ test('activation requires two separate public projects and confirmed plan settin
     SCRATCHTREE_SENTRY_RETENTION: 'developer-30',
   };
   const trial = { ...settings, SCRATCHTREE_SENTRY_RETENTION: 'trial-90' };
-  expect(diagnosticsConfig(trial)).toBeNull();
+  expect(diagnosticsConfig(trial)).toEqual(diagnosticsConfig(confirmed));
   for (const retention of [
     'confirmed',
     'trial-30',

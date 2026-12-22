@@ -524,3 +524,24 @@ test('split queue and write delays still yield a slow-save jump after reload', (
   expect(problemKind(event)).toBe('slow');
   expect(describe(event)).toContain('Total 1–4.9 s');
 });
+
+test('a parked or restarting tab neither uses nor erases a different retention grant', async () => {
+  const { d, values, send, create } = fixture();
+  d.enable('health', true);
+  d.record('open');
+  const key = 'scratchtree.diagnostics.v1.health';
+  const current = JSON.parse(values.get(key)!);
+  const other = JSON.stringify({
+    ...current,
+    generation: crypto.randomUUID(),
+    notice: current.notice === 'health-v4-90' ? 'health-v4-30' : 'health-v4-90',
+  });
+  values.set(key, other);
+  d.refreshChoices(true);
+  await d.flush();
+  expect(d.health).toBe(false);
+  expect(send).not.toHaveBeenCalled();
+  expect(values.get(key)).toEqual(other);
+  expect(create().health).toBe(false);
+  expect(values.get(key)).toEqual(other);
+});

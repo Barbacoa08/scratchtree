@@ -254,13 +254,14 @@ test('successful full backup replacement resets all session visits', async ({
   await expect(back(page)).toBeDisabled();
   await expect(forward(page)).toBeDisabled();
 });
-test('responsive default hides focused rail safely, reopening preserves Search, explicit choice survives resize', async ({
+test('narrowing hides focused Details behind Favorites and preserves Search on widening', async ({
   page,
 }) => {
   await page.setViewportSize({ width: 1400, height: 800 });
   await page.goto('/?fixture');
   await expect(capture(page)).toBeVisible();
   const rail = page.getByRole('complementary', { name: 'Note details' });
+  await page.getByRole('button', { name: 'Show open tabs' }).click();
   await rail.focus();
   await page.setViewportSize({ width: 800, height: 600 });
   const toggle = page.getByRole('button', {
@@ -271,9 +272,9 @@ test('responsive default hides focused rail safely, reopening preserves Search, 
   await expect(rail).toBeHidden();
   await page.getByRole('searchbox').focus();
   await page.setViewportSize({ width: 1400, height: 800 });
-  await expect(rail).toBeVisible();
+  await expect(rail).toBeHidden();
   await expect(page.getByRole('searchbox')).toBeFocused();
-  await page.getByRole('button', { name: 'Hide Details', exact: true }).click();
+
   await page.setViewportSize({ width: 800, height: 600 });
   await page.getByRole('button', { name: 'Show Details', exact: true }).click();
   await page.setViewportSize({ width: 1400, height: 800 });
@@ -571,7 +572,7 @@ test('restoring a recorded Trash destination makes that forward visit stale with
   await expect.poll(() => at(page)).toEqual({ scope: 'trash', itemId: null });
 });
 
-test('expanded recovery Retry retains focus through automatic collapse and reopening', async ({
+test('expanded recovery Retry retains focus through automatic collapse and widening', async ({
   page,
 }) => {
   await page.setViewportSize({ width: 1400, height: 800 });
@@ -579,6 +580,7 @@ test('expanded recovery Retry retains focus through automatic collapse and reope
   await expect(capture(page)).toBeVisible();
   const rail = page.getByRole('complementary', { name: 'Note details' });
   await expect(rail).toBeVisible();
+  await page.getByRole('button', { name: 'Show open tabs' }).click();
   await failCheckpoint(page);
   await capture(page).fill('exact retained recovery draft');
   await page.getByRole('button', { name: 'Root', exact: true }).click();
@@ -591,7 +593,7 @@ test('expanded recovery Retry retains focus through automatic collapse and reope
   await expect(capture(page)).toHaveText('exact retained recovery draft');
   await expect(page.getByRole('alert')).toContainText('checkpoint failure');
   await page.setViewportSize({ width: 1400, height: 800 });
-  await expect(rail).toBeVisible();
+  await expect(rail).toBeHidden();
   await expect(retry).toBeFocused();
   await expect(capture(page)).toHaveText('exact retained recovery draft');
 });

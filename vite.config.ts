@@ -60,15 +60,17 @@ export default defineConfig(({ mode }) => {
   // SvelteKit's postbuild workers resolve this file again using MODE.
   // Keep their generated-file paths aligned with the initiating timing build.
   if (timing) process.env.MODE = mode;
+  const reporting = !timing && !staging ? diagnosticsConfig(process.env) : null;
   return {
     define: {
       SCRATCHTREE_STAGING_SYNC: JSON.stringify(staging),
       SCRATCHTREE_LOCATION_ENABLED: JSON.stringify(
         process.env.SCRATCHTREE_SENTRY_LOCATION === 'confirmed',
       ),
-      SCRATCHTREE_REPORTING: JSON.stringify(
-        !timing && !staging ? diagnosticsConfig(process.env) : null,
+      SCRATCHTREE_EXTENDED_RETENTION: JSON.stringify(
+        !!reporting && process.env.SCRATCHTREE_SENTRY_RETENTION === 'trial-90',
       ),
+      SCRATCHTREE_REPORTING: JSON.stringify(reporting),
       SCRATCHTREE_BROWSER_EDITOR: JSON.stringify(publicWeb),
       ...(timing && {
         [sidebarTiming ? 'SIDEBAR_TIMING_SOURCE' : 'MOVE_TIMING_SOURCE']:

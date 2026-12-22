@@ -268,6 +268,8 @@ for (const inline of [false, true])
   test(`${inline ? 'inline' : 'capture'} wrapped overflow keeps blank-line caret inside clip at 800x600 and 150% text`, async ({
     page,
   }) => {
+    // Exercise the original narrow editor layout. Resizing now preserves Details.
+    await page.getByRole('button', { name: 'Hide Details' }).click();
     await page.setViewportSize({ width: 800, height: 600 });
     await page.addStyleTag({
       content: ':root { font-size: 24px !important; }',

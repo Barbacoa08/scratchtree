@@ -216,6 +216,7 @@ test('responsive narrowing retains visible retry focus without changing source o
   page,
 }) => {
   const capture = await failedCapture(page, 1440);
+  await page.getByRole('button', { name: 'Show open tabs' }).click();
   const retry = page.getByRole('button', { name: 'Retry save', exact: true });
   await retry.focus();
   await expect(retry).toBeFocused();
@@ -245,7 +246,7 @@ test('responsive narrowing retains visible retry focus without changing source o
     ),
   ).toBe(0);
 });
-test('responsive widening retains focused Details disclosure while revealing its default panel', async ({
+test('widening keeps zero panels open and retains focused Details disclosure', async ({
   page,
 }) => {
   const capture = await failedCapture(page, 800);
@@ -253,7 +254,7 @@ test('responsive widening retains focused Details disclosure while revealing its
   await details.focus();
   await page.setViewportSize({ width: 1440, height: 900 });
   const panel = page.getByRole('complementary', { name: 'Note details' });
-  await expect(panel).toBeVisible();
+  await expect(panel).toBeHidden();
   await expect(details).toBeFocused();
   await expect(details).toHaveCSS('outline-style', 'solid');
   await page.screenshot({
@@ -291,6 +292,7 @@ test('responsive changes never steal newer unrelated Search or capture focus', a
   const search = page.getByRole('searchbox');
   const details = page.getByRole('button', { name: /^(Show|Hide) Details$/ });
   await expect(details).toHaveAttribute('aria-expanded', 'true');
+  await page.getByRole('button', { name: 'Show open tabs' }).click();
   await retry.focus();
   await search.focus();
   await page.setViewportSize({ width: 800, height: 600 });
@@ -298,7 +300,7 @@ test('responsive changes never steal newer unrelated Search or capture focus', a
   await expect(search).toBeFocused();
   await capture.focus();
   await page.setViewportSize({ width: 1440, height: 900 });
-  await expect(details).toHaveAttribute('aria-expanded', 'true');
+  await expect(details).toHaveAttribute('aria-expanded', 'false');
   await expect(capture).toBeFocused();
   await page.setViewportSize({ width: 800, height: 600 });
   await search.focus();

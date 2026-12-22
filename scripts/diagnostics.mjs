@@ -37,9 +37,7 @@ export function diagnosticsConfig(env) {
   const paths = Object.values(config).map((url) => new URL(url).pathname);
   if (new Set(paths).size !== paths.length)
     throw Error('Use a separate Sentry project for every destination.');
-  // The in-app notice covers standard retention only. Keep older build
-  // settings local-only until the shorter period has been verified.
-  return retention === 'developer-30' ? config : null;
+  return config;
 }
 /** @param {string} csp @param {ReturnType<typeof diagnosticsConfig>} config */
 export function connectPolicy(csp, config) {

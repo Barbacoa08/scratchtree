@@ -354,10 +354,59 @@
   let troubleshooting = $state(false);
   let helpToggle = $state<HTMLButtonElement>();
   let diagnosticsPanel = $state<DiagnosticsPanel>();
-  function toggleHelp() {
-    helpToggle?.focus();
-    helpOpen = !helpOpen;
-    writePanelPreferences({ helpOpen });
+  let panelMedia: MediaQueryList;
+  function savePanels() {
+    writePanelPreferences({ groupsOpen, detailsOpen, helpOpen });
+  }
+  function togglePanel(
+    panel: 'groups' | 'details' | 'help',
+    event: MouseEvent,
+  ) {
+    const narrow = panelMedia.matches;
+    const active = document.activeElement;
+    // Keep a newer editor or recovery target on synthetic activation.
+    if (
+      event.detail > 0 ||
+      (active?.closest(
+        '#workspace-groups, #workspace-details, #workspace-help',
+      ) &&
+        (narrow || active.closest('#workspace-' + panel)))
+    ) {
+      (event.currentTarget as HTMLButtonElement).focus();
+    }
+    groupsOpen = panel === 'groups' ? !groupsOpen : !narrow && groupsOpen;
+    detailsOpen = panel === 'details' ? !detailsOpen : !narrow && detailsOpen;
+    helpOpen = panel === 'help' ? !helpOpen : !narrow && helpOpen;
+    if (narrow) savePanels();
+    else {
+      // Preserve a first wide layout for narrow startup, without overwriting
+      // an explicit Details choice saved by another window.
+      const saved = readPanelPreferences();
+      writePanelPreferences({
+        detailsOpen:
+          panel === 'details'
+            ? detailsOpen
+            : (saved.detailsOpen ?? detailsOpen),
+        ...(panel === 'groups' && { groupsOpen }),
+        ...(panel === 'help' && { helpOpen }),
+      });
+    }
+  }
+  function keepLeftmostPanel(target: HTMLElement | null) {
+    if (
+      !panelMedia.matches ||
+      [groupsOpen, detailsOpen, helpOpen].filter(Boolean).length < 2
+    )
+      return;
+    if (groupsOpen && detailsOpen) {
+      if (target && detailsRail?.contains(target)) detailsToggle?.focus();
+      detailsOpen = false;
+    }
+    if ((groupsOpen || detailsOpen) && helpOpen) {
+      if (target?.closest('#workspace-help')) helpToggle?.focus();
+      helpOpen = false;
+    }
+    savePanels();
   }
   let collapsedGroups = $state.raw(new Set<string>());
   let groupMenu = $state.raw<{ x: number; y: number; ids: string[] } | null>(
@@ -379,10 +428,6 @@
   let groupTargets = $derived(
     commandSelection().filter((id) => scopes.get(id) === 'live'),
   );
-  function toggleGroups() {
-    groupsOpen = !groupsOpen;
-    writePanelPreferences({ groupsOpen });
-  }
   function toggleSection(id: string) {
     const next = new Set(collapsedGroups);
     if (next.has(id)) next.delete(id);
@@ -529,7 +574,6 @@
       void openTree(id, undefined, 'live', true);
     else void revealSelectedResult(id, true);
   }
-  let detailsChoice: boolean | null = null;
   let nativeChrome = $state(false);
   let linuxDesktop = $state(false);
   let closeAdapter: CloseAdapter;
@@ -1308,14 +1352,14 @@
     });
     // CSS can drop activeElement to body before the breakpoint event arrives.
     // Remember only the current focus, and let any newer real target take precedence.
-    const detailsMedia = window.matchMedia('(max-width: 1050px)');
-    let narrow = detailsMedia.matches;
+    panelMedia = window.matchMedia('(max-width: 1050px)');
+    let narrow = panelMedia.matches;
     keepFormatting = readPastePreference();
     const panelPrefs = readPanelPreferences();
-    detailsChoice = panelPrefs.detailsOpen ?? null;
-    detailsOpen = detailsChoice ?? !narrow;
+    detailsOpen = panelPrefs.detailsOpen ?? !narrow;
     groupsOpen = panelPrefs.groupsOpen ?? false;
     helpOpen = panelPrefs.helpOpen ?? false;
+    keepLeftmostPanel(null);
     collapsedGroups = new Set(panelPrefs.collapsed ?? []);
     let focused: HTMLElement | null = null;
     function rememberFocus(event: FocusEvent) {
@@ -1328,7 +1372,7 @@
         closeReturnFocus = event.target;
       if (
         event.target instanceof HTMLElement &&
-        (event.target !== document.body || detailsMedia.matches === narrow)
+        (event.target !== document.body || panelMedia.matches === narrow)
       )
         focused = event.target;
     }
@@ -1337,12 +1381,12 @@
       if (event.relatedTarget instanceof HTMLElement)
         focused = event.relatedTarget;
       else if (
-        detailsMedia.matches === narrow &&
+        panelMedia.matches === narrow &&
         focused?.getClientRects().length
       )
         focused = null;
     }
-    function respondToDetailsWidth() {
+    function respondToPanelWidth() {
       const active = document.activeElement;
       const target =
         active instanceof HTMLElement &&
@@ -1350,16 +1394,8 @@
         active !== document.documentElement
           ? active
           : focused;
-      const open = detailsChoice ?? !detailsMedia.matches;
-      if (
-        detailsOpen &&
-        !open &&
-        target?.isConnected &&
-        detailsRail?.contains(target)
-      )
-        detailsToggle?.focus();
-      detailsOpen = open;
-      narrow = detailsMedia.matches;
+      keepLeftmostPanel(target);
+      narrow = panelMedia.matches;
     }
     // Capture only global navigation keys before CodeMirror's comment keymap.
     window.addEventListener('keydown', globalCommands, true);
@@ -1378,7 +1414,7 @@
     document.addEventListener('selectionchange', updateHintContext);
     document.addEventListener('focusin', rememberFocus);
     document.addEventListener('focusout', forgetFocus);
-    detailsMedia.addEventListener('change', respondToDetailsWidth);
+    panelMedia.addEventListener('change', respondToPanelWidth);
     let detach = () => {};
     if (windowAdapter || isTauri())
       detach = attachCloseGuard(
@@ -1424,7 +1460,7 @@
       document.removeEventListener('selectionchange', updateHintContext);
       document.removeEventListener('focusin', rememberFocus);
       document.removeEventListener('focusout', forgetFocus);
-      detailsMedia.removeEventListener('change', respondToDetailsWidth);
+      panelMedia.removeEventListener('change', respondToPanelWidth);
       detach();
       unsubscribeAuth?.();
       unsubscribeSync?.();
@@ -2704,17 +2740,6 @@
       scrollSelection();
     }
   }
-  function toggleDetails(event: MouseEvent) {
-    // Real pointer activation owns focus; synthetic toggles retain newer focus.
-    if (
-      event.detail > 0 ||
-      (detailsOpen && detailsRail?.contains(document.activeElement))
-    )
-      detailsToggle?.focus();
-    detailsChoice = !detailsOpen;
-    detailsOpen = detailsChoice;
-    writePanelPreferences({ detailsOpen });
-  }
   function traverseHistory(direction: -1 | 1) {
     if (navigationBlocked) return;
     const visit = navigation.begin(direction, validVisit);
@@ -3010,7 +3035,8 @@
         aria-label={groupsOpen ? 'Hide open tabs' : 'Show open tabs'}
         aria-expanded={groupsOpen}
         aria-controls="workspace-groups"
-        onclick={toggleGroups}><Icon name="list" /></button
+        onclick={(event) => togglePanel('groups', event)}
+        ><Icon name="list" /></button
       ><button
         class="details-toggle toolbar-button"
         bind:this={detailsToggle}
@@ -3018,7 +3044,8 @@
         title={detailsOpen ? 'Hide Details' : 'Show Details'}
         aria-expanded={detailsOpen}
         aria-controls="workspace-details"
-        onclick={toggleDetails}><Icon name="panel" /></button
+        onclick={(event) => togglePanel('details', event)}
+        ><Icon name="panel" /></button
       ><button
         class="toolbar-button help-toggle"
         class:running={troubleshooting}
@@ -3032,7 +3059,8 @@
         aria-describedby={troubleshooting ? 'help-running' : undefined}
         aria-expanded={helpOpen}
         aria-controls="workspace-help"
-        onclick={toggleHelp}><Icon name="help" /></button
+        onclick={(event) => togglePanel('help', event)}
+        ><Icon name="help" /></button
       >
       {#if troubleshooting}<span class="sr-only" id="help-running"
           >Troubleshooting in progress</span
