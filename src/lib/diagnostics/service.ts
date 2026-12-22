@@ -1,3 +1,4 @@
+import { healthNotice, healthNotices } from './retention';
 import {
   allowed,
   channels,
@@ -26,7 +27,7 @@ export { day, measure, type Sink } from './model';
 type Store = Pick<Storage, 'getItem' | 'setItem' | 'removeItem'>;
 const prefix = 'scratchtree.diagnostics.v1.';
 // A change of purpose must never silently extend an existing opt-in.
-const notices = { health: 'health-v3', location: 'country-subdivision-v2' };
+const notices = { health: healthNotice, location: 'country-subdivision-v2' };
 const validNumber = (v: unknown): v is number =>
   typeof v === 'number' && Number.isSafeInteger(v) && v >= 0;
 function read(store: Store, key: string) {
@@ -246,7 +247,13 @@ export class Diagnostics {
         saved?.enabled === true &&
         saved.notice !== notices[ch]
       ) {
-        this.disable(ch, true);
+        // A tab with the other retention period can still own a current grant.
+        // Ignore it here. Only retire obsolete notices and their pending data.
+        if (
+          ch !== 'health' ||
+          !Object.values(healthNotices).includes(saved.notice)
+        )
+          this.disable(ch, true);
         continue;
       }
       if (

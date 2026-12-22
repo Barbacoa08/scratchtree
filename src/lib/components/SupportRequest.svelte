@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { reportRetention } from '../diagnostics/retention';
   import { tick } from 'svelte';
   import { diagnostics } from '../diagnostics/runtime';
   import {
@@ -173,9 +174,9 @@
         automatic sharing unchanged.
       </p>
       <p id="support-retention">
-        Scratchtree processes reports in the US and normally keeps reports and
-        attachments for 30 days. Your connection reveals your IP address.
-        Backups and correspondence may last longer.
+        Scratchtree processes reports in the US and keeps messages and
+        attachments for {reportRetention}. Your connection reveals your IP
+        address. Backups and correspondence may last longer.
       </p>
     </details>
     <div class="send">

@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { reportRetention } from '../diagnostics/retention';
   import { onMount, tick, untrack } from 'svelte';
   import type { WorkspaceSnapshot } from '../domain/notes';
   import {
@@ -533,8 +534,8 @@
       {#if page === 'Sharing'}
         <footer>
           <small id="retention"
-            >Scratchtree normally keeps daily summaries, location samples, and
-            error reports for 30 days. Backups may last longer.</small
+            >Scratchtree keeps daily summaries and location samples for 30 days
+            and error reports for {reportRetention}. Backups may last longer.</small
           >
           <div class="actions">
             <button

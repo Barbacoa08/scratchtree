@@ -80,9 +80,9 @@ test('groups retain notes, expose membership actions, and undo deletion at 800px
   ).toBeVisible();
   await expect(note).toBeVisible();
   const details = page.getByRole('complementary', { name: 'Note details' });
-  if (!(await details.isVisible()))
-    await page.getByRole('button', { name: 'Show Details' }).click();
   expect((await rail.boundingBox())!.width).toBe(240);
+  await page.getByRole('button', { name: 'Show Details' }).click();
+  await expect(rail).toBeHidden();
   expect((await details.boundingBox())!.width).toBe(240);
 });
 
@@ -185,7 +185,6 @@ test('both panels remain reachable at a 500px window width', async ({
   await page.goto('/?fixture');
   await page.getByRole('button', { name: 'Show open tabs' }).click();
   const detailsToggle = page.getByRole('button', { name: 'Show Details' });
-  if (await detailsToggle.isVisible()) await detailsToggle.click();
   const rail = page.getByRole('complementary', {
     name: 'Favorites and groups',
   });
@@ -196,6 +195,8 @@ test('both panels remain reachable at a 500px window width', async ({
   await expect(
     rail.getByRole('button', { name: 'Favorites', exact: true }),
   ).toBeInViewport();
+  await detailsToggle.click();
+  await expect(rail).toHaveCount(0);
   await details
     .getByRole('heading', { name: 'Details and shortcuts' })
     .scrollIntoViewIfNeeded();
@@ -203,7 +204,6 @@ test('both panels remain reachable at a 500px window width', async ({
     details.getByRole('heading', { name: 'Details and shortcuts' }),
   ).toBeInViewport();
   await page.getByRole('button', { name: 'Hide Details' }).click();
-  await page.getByRole('button', { name: 'Hide open tabs' }).click();
   await expect(rail).toHaveCount(0);
   await expect(details).toBeHidden();
 });

@@ -16,6 +16,13 @@ test('diagnostics invitation, private history, support, and keyboard dismissal',
   await expect(dialog.getByRole('switch')).toHaveCount(3);
   await expect(button('Share all')).toHaveAccessibleDescription(/30 days/);
   const health = dialog.getByRole('switch', { name: 'Share app health' });
+  const extended =
+    process.env.SCRATCHTREE_SENTRY_RETENTION === 'trial-90' &&
+    !!process.env.SCRATCHTREE_HEALTH_DSN;
+  if (extended) {
+    await expect(health).toBeEnabled();
+    await expect(health).toHaveAccessibleDescription(/up to 90 days/i);
+  } else await expect(health).not.toHaveAccessibleDescription(/90 days/);
   await expect(health).not.toBeChecked();
   await expect(health).toHaveAccessibleDescription(/30 days/i);
   await expect(health).toHaveAccessibleDescription(/take effect immediately/);
@@ -58,7 +65,9 @@ test('diagnostics invitation, private history, support, and keyboard dismissal',
   await button('Contact support').click();
   await expect(dialog.getByText('0 selected')).toBeVisible();
   await expect(dialog.getByText('No completed sessions yet.')).toBeVisible();
-  await expect(button('Send message')).toHaveAccessibleDescription(/30 days/i);
+  await expect(button('Send message')).toHaveAccessibleDescription(
+    extended ? /up to 90 days/i : /30 days/i,
+  );
   await expect(dialog.getByRole('textbox')).toHaveCount(1);
   await dialog.getByRole('checkbox', { name: /like a reply/i }).check();
   await expect(dialog.getByRole('textbox')).toHaveCount(2);
@@ -289,6 +298,10 @@ test('Help is independent and remembers visibility alongside Details and groups'
     page.getByText('Move selected notes', { exact: true }),
   ).toBeVisible();
   await page.setViewportSize({ width: 800, height: 600 });
+  await expect(help).toBeHidden();
+  await expect(b('Hide open tabs')).toBeVisible();
+  await b('Show Help & support').click();
+  await expect(b('Show open tabs')).toBeVisible();
   await b('Privacy & diagnostics').click();
   await b('Storage').click();
   await expect(page.getByRole('heading', { name: 'Storage' })).toBeVisible();
@@ -296,9 +309,9 @@ test('Help is independent and remembers visibility alongside Details and groups'
   await expect(b('Privacy & diagnostics')).toBeFocused();
   await b('Hide Help & support').click();
   await expect(help).toBeHidden();
-  await expect(b('Hide open tabs')).toBeVisible();
+  await expect(b('Show open tabs')).toBeVisible();
   await page.setViewportSize({ width: 1440, height: 800 });
-  await expect(b('Hide Details')).toBeVisible();
+  await expect(b('Show Details')).toBeVisible();
 });
 
 test('a session keeps running with Help closed and shows results without attaching them', async ({
@@ -628,4 +641,50 @@ test('Retry discards expired attachments and asks for review before sending the 
   expect(posts).toHaveLength(2);
   expect(posts[1]).toContain('Opened Root');
   expect(posts[1]).not.toContain('Opened Trash');
+});
+
+test('extended retention requires a new health opt-in before sending queued errors', async ({
+  page,
+}) => {
+  test.skip(
+    process.env.SCRATCHTREE_SENTRY_RETENTION !== 'trial-90' ||
+      !process.env.SCRATCHTREE_HEALTH_DSN?.includes('@o0.ingest.us.sentry.io/'),
+    'Requires synthetic extended-retention destinations',
+  );
+  const posts: string[] = [];
+  await page.route('https://**/*', async (route) => {
+    if (route.request().method() === 'POST') posts.push(route.request().url());
+    await route.fulfill({ status: 200, body: '{}' });
+  });
+  await page.addInitScript(() => {
+    const prefix = 'scratchtree.diagnostics.v1.';
+    const grant = {
+      enabled: true,
+      generation: crypto.randomUUID(),
+      due: Date.now() + 86_400_000,
+    };
+    localStorage.setItem(
+      prefix + 'health',
+      JSON.stringify({
+        ...grant,
+        notice: 'health-v3',
+        pending: { open: Date.now() },
+      }),
+    );
+    localStorage.setItem(prefix + 'storage', JSON.stringify(grant));
+  });
+  await page.goto('/?fixture');
+  await page.getByRole('button', { name: 'Review', exact: true }).click();
+  await expect(
+    page.getByRole('switch', { name: 'Share app health' }),
+  ).not.toBeChecked();
+  await expect(
+    page.getByRole('switch', { name: 'Share storage trends' }),
+  ).toBeChecked();
+  expect(
+    await page.evaluate(() =>
+      localStorage.getItem('scratchtree.diagnostics.v1.health'),
+    ),
+  ).toBeNull();
+  expect(posts).toEqual([]);
 });

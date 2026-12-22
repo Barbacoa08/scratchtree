@@ -258,8 +258,9 @@ h2 {
   min-height: 0;
   display: grid;
   --workspace-sidebar-width: 15.25rem;
+  --workspace-gap: 0.25rem;
   grid-template-columns: var(--workspace-sidebar-width) minmax(0, 1fr);
-  gap: 0.25rem;
+  gap: var(--workspace-gap);
 }
 .sidebar,
 .details-rail {
@@ -2023,7 +2024,16 @@ html[data-theme='light'] .note-card.done .markdown-view {
 /* Each visible right panel adds one fixed-width column. */
 .workspace:is(.groups-open, .details-open, .help-open) {
   grid-auto-flow: column;
-  grid-auto-columns: 240px;
+  --panel-width: 240px;
+  grid-auto-columns: var(--panel-width);
+}
+/* The second rail occupies the gutter as well as its narrower grid track. */
+.workspace.groups-open.details-open {
+  grid-auto-columns: var(--panel-width)
+    calc(var(--panel-width) - var(--workspace-gap)) var(--panel-width);
+}
+.workspace.groups-open .details-pane.open {
+  margin-inline-start: calc(-1 * var(--workspace-gap));
 }
 .workspace.help-open {
   overflow-x: auto;

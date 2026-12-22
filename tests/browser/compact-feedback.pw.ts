@@ -286,6 +286,8 @@ test('dismissing recovery with already confirmed notes does not announce a new s
   page,
 }) => {
   await page.setViewportSize({ width: 1280, height: 700 });
+  await page.getByRole('button', { name: 'Show Details' }).click();
+  await page.getByRole('button', { name: 'Show open tabs' }).click();
   await page.getByRole('button', { name: 'Hide Details' }).waitFor();
   await page.evaluate(() =>
     (window as any).authUiFixture.setSync({

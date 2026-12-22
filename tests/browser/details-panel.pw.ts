@@ -217,6 +217,7 @@ test('an open recovery view retains keyboard focus as Details resizes', async ({
       recoveries: 1,
     }),
   );
+  await page.getByRole('button', { name: 'Show open tabs' }).click();
   await page.getByText('Sync details', { exact: true }).click();
   await page.getByRole('button', { name: 'Recovery options' }).click();
   const exportRecovery = page.getByRole('button', { name: 'Export recovery' });
