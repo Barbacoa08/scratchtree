@@ -69,8 +69,9 @@ if (
 const dsn = process.env.SCRATCHTREE_LANDING_HEALTH_DSN;
 const destination =
   process.env.CONTEXT === 'production' && dsn ? endpoint(dsn) : null;
+const policy =
+  "default-src 'self'; style-src 'self'; img-src 'self'; script-src 'self'; connect-src https://o4512625337434112.ingest.us.sentry.io/api/4512625356111872/envelope/; base-uri 'none'; frame-ancestors 'none'";
 if (destination) {
-  const policy = await readFile(new URL('../netlify.toml', here), 'utf8');
   if (!policy.includes('connect-src ' + destination.split('?')[0] + ';'))
     throw Error('Expected the approved landing health destination.');
 }
@@ -107,7 +108,25 @@ await mkdir(new URL('assets/', output));
 await mkdir(new URL('releases/', output));
 await writeFile(new URL('releases/mac.json', output), macUpdateSource);
 await writeFile(new URL('index.html', output), html);
-for (const page of ['pricing', 'privacy', 'terms', 'refunds', 'support']) {
+const pages = ['pricing', 'privacy', 'terms', 'refunds', 'support'];
+// A global CSP overrides the checkout service's own policy on proxied requests.
+// Scope the landing policy to the HTML documents this build actually publishes.
+const documents = [
+  '/',
+  '/index.html',
+  ...pages.flatMap((page) => [
+    '/' + page,
+    '/' + page + '/',
+    '/' + page + '/index.html',
+  ]),
+];
+await writeFile(
+  new URL('_headers', output),
+  documents
+    .map((path) => path + '\n  Content-Security-Policy: ' + policy)
+    .join('\n\n') + '\n',
+);
+for (const page of pages) {
   await mkdir(new URL(`${page}/`, output));
   await cp(
     new URL(`pages/${page}.html`, here),

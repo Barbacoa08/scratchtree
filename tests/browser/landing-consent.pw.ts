@@ -33,8 +33,8 @@ test.afterAll(() => {
 test.beforeEach(async ({ context }) => {
   messages = [];
   unexpected = [];
-  const policy = /Content-Security-Policy = "([^"]+)"/.exec(
-    readFileSync('netlify.toml', 'utf8'),
+  const policy = /^\/\n  Content-Security-Policy: (.+)$/m.exec(
+    readFileSync(join(folder, 'dist', '_headers'), 'utf8'),
   )![1];
   await context.route('**/*', async (route) => {
     const req = route.request(),

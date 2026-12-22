@@ -60,9 +60,29 @@ it('keeps unconfigured builds static and limits connections to the health projec
     [],
   );
   const config = readFileSync('netlify.toml', 'utf8');
-  expect(config).toContain(
-    'connect-src https://o4512625337434112.ingest.us.sentry.io/api/4512625356111872/envelope/;',
-  );
+  // A global CSP replaces the proxy response policy on Netlify.
+  expect(config).not.toContain('Content-Security-Policy');
+  const headers = readFileSync(join(output, '_headers'), 'utf8');
+  const pages = ['pricing', 'privacy', 'terms', 'refunds', 'support'];
+  const paths = [
+    '/',
+    '/index.html',
+    ...pages.flatMap((name) => [
+      '/' + name,
+      '/' + name + '/',
+      '/' + name + '/index.html',
+    ]),
+  ];
+  const blocks = headers.trim().split('\n\n');
+  expect(blocks.map((block) => block.split('\n')[0])).toEqual(paths);
+  for (const block of blocks) {
+    expect(block).toContain("Content-Security-Policy: default-src 'self';");
+    expect(block).toContain("script-src 'self';");
+    expect(block).toContain(
+      'connect-src https://o4512625337434112.ingest.us.sentry.io/api/4512625356111872/envelope/;',
+    );
+    expect(block).not.toContain('paddle.com');
+  }
 });
 
 it('builds signed-out information routes with a complete footer', () => {
