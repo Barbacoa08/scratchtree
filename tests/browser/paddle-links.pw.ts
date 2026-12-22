@@ -14,14 +14,18 @@ const base = 'https://pay.example.invalid/pay/';
 const script = 'https://cdn.paddle.com/paddle/v2/paddle.js';
 const txn = 'txn_' + '1'.repeat(26);
 const token = 'test_' + 'a'.repeat(27);
+const liveToken = 'live_' + 'b'.repeat(27);
+const liveBase = 'https://pay.barbajoe.tech/pay/';
 let directory: string;
 
-function build(value: string) {
+function build(value: string, live = false) {
   execFileSync(
     process.execPath,
-    ['scripts/build-payment-links.mjs', directory],
+    ['scripts/build-payment-links.mjs', directory, ...(live ? ['--live'] : [])],
     {
-      env: { PADDLE_SANDBOX_CLIENT_TOKEN: value },
+      env: live
+        ? { PADDLE_LIVE_CLIENT_TOKEN: value }
+        : { PADDLE_SANDBOX_CLIENT_TOKEN: value },
       stdio: 'pipe',
     },
   );
@@ -42,6 +46,7 @@ test('payment link build excludes live credentials and server keys', () => {
   ])
     expect(() => build(value)).toThrow();
   build(token);
+  expect(existsSync(join(directory, 'index.html'))).toBe(false);
   const policy = readFileSync(join(directory, '_headers'), 'utf8');
   for (const rule of [
     'Referrer-Policy: no-referrer',
@@ -61,8 +66,11 @@ test('a preview build never mixes a payment page with an installed app', () => {
   expect(existsSync(join(directory, 'pay'))).toBe(false);
 });
 
-async function intercept(page: Page, blocked = false) {
-  build(token);
+async function intercept(
+  page: Page,
+  { blocked = false, live = false, site = base } = {},
+) {
+  build(live ? liveToken : token, live);
   const headers = Object.fromEntries(
     readFileSync(join(directory, '_headers'), 'utf8')
       .trim()
@@ -77,8 +85,8 @@ async function intercept(page: Page, blocked = false) {
   await page.route('**/*', (route) => {
     const url = new URL(route.request().url());
     if (
-      url.origin === new URL(base).origin &&
-      ['/pay/', '/pay/link.js', '/pay/link.css'].includes(url.pathname)
+      url.origin === new URL(site).origin &&
+      ['/', '/pay/', '/pay/link.js', '/pay/link.css'].includes(url.pathname)
     )
       return route.fulfill({
         headers,
@@ -105,6 +113,33 @@ async function intercept(page: Page, blocked = false) {
   });
   return requests;
 }
+
+test('the live home page explains both products without opening checkout', async ({
+  page,
+}) => {
+  const requests = await intercept(page, { live: true, site: liveBase });
+  await page.setViewportSize({ width: 320, height: 640 });
+  await page.goto(new URL('/?_ptxn=' + txn, liveBase).href);
+  await expect(page.getByRole('heading', { level: 1 })).toHaveText(
+    'Payment links',
+  );
+  for (const [product, host] of [
+    ['Scratchtree', 'scratchtree'],
+    ['Our List', 'our-list'],
+  ])
+    await expect(page.getByRole('link', { name: product })).toHaveAttribute(
+      'href',
+      'https://' + host + '.barbajoe.tech/pricing/',
+    );
+  await expect(
+    page.getByRole('link', { name: 'support@barbajoe.tech' }),
+  ).toHaveAttribute('href', 'mailto:support@barbajoe.tech');
+  await expect(page.locator('script, iframe, form')).toHaveCount(0);
+  expect(
+    await page.evaluate(() => document.documentElement.scrollWidth),
+  ).toBeLessThanOrEqual(320);
+  expect(requests).toEqual([]);
+});
 
 test('invalid or ambiguous links never load Paddle or an app session', async ({
   page,
@@ -154,6 +189,9 @@ for (const recovery of [false, true])
       await expect(page.locator('body')).not.toContainText(
         /Scratchtree|Our List|untrusted|private/,
       );
+      await expect(
+        page.getByText('Paddle Sandbox · No real charges'),
+      ).toBeVisible();
       const event = async (name: string, id = txn) =>
         page.evaluate(
           ({ name, id }) =>
@@ -172,7 +210,7 @@ for (const recovery of [false, true])
 test('blocked Paddle script leaves accessible recovery guidance', async ({
   page,
 }) => {
-  await intercept(page, true);
+  await intercept(page, { blocked: true });
   await page.goto(base + '?_ptxn=' + txn);
   await expect(page.getByRole('status')).toContainText('could not load');
   await expect(
@@ -209,5 +247,72 @@ for (const [width, height] of [
     expect(await canReachStatus()).toBe(false);
     await overlay.evaluate((el) => el.remove());
     expect(await canReachStatus()).toBe(true);
+  });
+}
+
+test('live payment build requires explicit mode, isolated output, and a public live token', () => {
+  for (const value of [
+    '',
+    token,
+    'pdl_live_apikey_fake',
+    'live_short',
+    liveToken + 'x',
+    liveToken + '"',
+  ]) {
+    expect(() => build(value, true)).toThrow();
+  }
+  const run = (args: string[], extraEnv = {}) =>
+    execFileSync(
+      process.execPath,
+      ['scripts/build-payment-links.mjs', ...args],
+      {
+        env: { PADDLE_LIVE_CLIENT_TOKEN: liveToken, ...extraEnv },
+        stdio: 'pipe',
+      },
+    );
+  expect(() => run([directory])).toThrow();
+  expect(() => run(['--live'])).toThrow();
+  expect(() =>
+    run([directory, '--live'], { PADDLE_SANDBOX_CLIENT_TOKEN: token }),
+  ).toThrow();
+  build(liveToken, true);
+  const policy = readFileSync(join(directory, '_headers'), 'utf8');
+  expect(policy).toContain('frame-src https://buy.paddle.com;');
+  expect(policy).toContain('https://api.paddle.com');
+  expect(policy).not.toContain('sandbox-');
+  expect(policy).not.toContain('unsafe-inline');
+  expect(() => build(liveToken, true)).toThrow();
+});
+
+for (const recovery of [false, true]) {
+  test(`production page uses only the existing live transaction, recovery=${recovery}`, async ({
+    page,
+  }) => {
+    const requests = await intercept(page, { live: true, site: liveBase });
+    const url =
+      liveBase + '?_ptxn=' + txn + (recovery ? '&_paction=recovery' : '');
+    await page.goto(url + '&paddle_env=sandbox&_penv=sandbox#discard');
+    await expect(page.getByRole('status')).toContainText('opened');
+    expect(JSON.parse(await page.title())).toEqual([
+      url,
+      null,
+      liveToken,
+      expect.objectContaining({ variant: 'one-page', displayMode: 'overlay' }),
+    ]);
+    expect(requests).toEqual([script]);
+    await expect(page.locator('body')).not.toContainText(
+      /sandbox|no real charges/i,
+    );
+  });
+}
+for (const live of [true, false]) {
+  test(`misrouted payment build never loads Paddle, live=${live}`, async ({
+    page,
+  }) => {
+    const site = live ? base : liveBase;
+    const requests = await intercept(page, { live, site });
+    await page.goto(site + '?_ptxn=' + txn);
+    await expect(page.getByRole('status')).toContainText('could not load');
+    expect(requests).toEqual([]);
   });
 }
