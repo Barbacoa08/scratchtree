@@ -15,7 +15,7 @@
   import type { PersistentSession } from '../lib/sync/session';
   import type { WorkspaceController } from '../lib/workspace/controller';
   import { cloudConfiguration } from '../lib/sync/configuration';
-  import { stagingSyncConfiguration } from '../lib/sync/staging-configuration';
+  import { syncProfile } from '../lib/sync/sync-profile';
   import {
     desktopUpdatePort,
     macDesktopUpdates,
@@ -135,7 +135,7 @@
           ]);
         controller.signal.throwIfAborted();
         const candidate = await PersistentSession.open({
-          ...(stagingSyncConfiguration ?? cloudConfiguration),
+          ...(syncProfile ?? cloudConfiguration),
           useLocalRecovery,
           files: nativeBackupFiles,
           signal: controller.signal,
@@ -194,7 +194,7 @@
           await session?.refreshDesktopUpdateAccess(account);
         },
       );
-    else if (isTauri() && !stagingSyncConfiguration)
+    else if (isTauri() && !syncProfile)
       desktopUpdates = { ...desktopUpdatePort, checkOnMount: true };
     void open();
     return () => {

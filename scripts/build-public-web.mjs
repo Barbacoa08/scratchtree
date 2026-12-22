@@ -2,18 +2,20 @@ import { createHash } from 'node:crypto';
 import { readFileSync, readdirSync, unlinkSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { connectPolicy, diagnosticsConfig } from './diagnostics.mjs';
-import { stagingSyncConfig } from './staging-sync.mjs';
+import { liveSyncConfig, stagingSyncConfig } from './staging-sync.mjs';
 
 const output = resolve(process.argv[2] ?? 'public-web-dist');
 const mode = JSON.parse(
   readFileSync(join(output, '_app/version.json'), 'utf8'),
 ).version;
-if (mode !== 'public-web' && mode !== 'public-web-staging')
+if (!['public-web', 'public-web-staging', 'public-web-sync'].includes(mode))
   throw new Error('Expected an editor build.');
 const staging =
   mode === 'public-web-staging' ? stagingSyncConfig(process.env) : null;
 if (mode === 'public-web-staging' && !staging)
   throw new Error('The staging editor requires staging service URLs.');
+const account =
+  mode === 'public-web-sync' ? liveSyncConfig(process.env) : staging;
 const digest = (bytes) => createHash('sha256').update(bytes).digest('hex');
 const immutable = '_app/immutable';
 const shell = join(output, 'index.html');
@@ -48,11 +50,11 @@ let headers = readFileSync(
   new URL('../deploy/web/_headers', import.meta.url),
   'utf8',
 );
-if (staging) {
-  const socket = staging.databaseUrl.replace('https:', 'wss:');
+if (account) {
+  const socket = account.databaseUrl.replace('https:', 'wss:');
   headers = headers.replace(
     "connect-src 'self';",
-    `connect-src 'self' ${staging.databaseUrl} ${socket} ${staging.accountUrl};`,
+    `connect-src 'self' ${account.databaseUrl} ${socket} ${account.accountUrl};`,
   );
 }
 const reporting = staging ? null : diagnosticsConfig(process.env);
@@ -99,10 +101,10 @@ if (reporting)
   );
 writeFileSync(
   join(output, 'offline-worker.js'),
-  staging
+  account
     ? worker.replace(
         '/* STAGING_NETWORK_POLICY */ null',
-        JSON.stringify(staging.policy),
+        JSON.stringify(account.policy),
       )
     : worker,
 );

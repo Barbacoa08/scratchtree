@@ -11,6 +11,9 @@ import {
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, expect, test } from 'vitest';
+import { liveSyncConfig } from '../../scripts/staging-sync.mjs';
+import { cloudConfiguration } from '../../src/lib/sync/configuration';
+import { liveAccount } from '../../src/lib/sync/production';
 
 const directories: string[] = [];
 afterEach(() => {
@@ -30,6 +33,13 @@ function artifact(
   const dir = join(fixture, 'output');
   const script = join(fixture, 'scripts', 'build-public-web.mjs');
   mkdirSync(join(fixture, 'scripts'));
+  mkdirSync(join(fixture, 'src/lib/sync'), { recursive: true });
+  for (const file of [
+    'src/lib/sync/configuration.ts',
+    'src/lib/sync/production.ts',
+  ]) {
+    copyFileSync(file, join(fixture, file));
+  }
   mkdirSync(join(fixture, 'deploy/web'), { recursive: true });
   copyFileSync('scripts/build-public-web.mjs', script);
   copyFileSync(
@@ -182,4 +192,99 @@ test('a compatible offline worker implementation preserves the cached editor’s
       SCRATCHTREE_STAGING_ACCOUNT_URL: 'https://different.example.test',
     }).id,
   ).not.toBe(previous.id);
+});
+
+test('production registration requires explicit opt-in', () => {
+  expect(liveSyncConfig({}).register).toBe(false);
+  expect(
+    liveSyncConfig({ SCRATCHTREE_LIVE_REGISTRATION: 'off' }).register,
+  ).toBe(false);
+  expect(liveSyncConfig({ SCRATCHTREE_LIVE_REGISTRATION: 'on' }).register).toBe(
+    true,
+  );
+  expect(() =>
+    liveSyncConfig({ SCRATCHTREE_LIVE_REGISTRATION: 'yes' }),
+  ).toThrow();
+});
+
+test('the opt-in production editor pins the account API, preserves reporting, and permits the cancellation contract', () => {
+  const { dir } = artifact(
+    'self.appearance = 1',
+    undefined,
+    {
+      SCRATCHTREE_SENTRY_RETENTION: 'developer-30',
+      SCRATCHTREE_HEALTH_DSN:
+        'https://' + 'a'.repeat(32) + '@o0.ingest.us.sentry.io/1',
+      SCRATCHTREE_SUPPORT_DSN:
+        'https://' + 'b'.repeat(32) + '@o0.ingest.us.sentry.io/2',
+    },
+    undefined,
+    'public-web-sync',
+  );
+  const headers = readFileSync(join(dir, '_headers'), 'utf8');
+  const worker = readFileSync(join(dir, 'offline-worker.js'), 'utf8');
+  expect(headers).toContain(
+    "connect-src 'self' https://z9hvfxrwq.dexie.cloud wss://z9hvfxrwq.dexie.cloud https://scratchtree-sync-account.netlify.app https://o0.ingest.us.sentry.io/api/1/envelope/",
+  );
+  expect(headers).not.toContain('paddle.com');
+  const policy = JSON.parse(/^const syncNetwork = (.+);$/m.exec(worker)![1]);
+  expect(policy).toMatchObject({
+    protocol: 2,
+    databaseOrigin: cloudConfiguration.databaseUrl,
+    accountOrigin: liveAccount,
+  });
+  expect(worker).toContain('https://o0.ingest.us.sentry.io/api/2/envelope/');
+});
+test('build profiles reject mismatched live and disposable services', () => {
+  const input = {
+    SCRATCHTREE_STAGING_DATABASE_URL: 'https://temporary.dexie.cloud',
+    SCRATCHTREE_STAGING_ACCOUNT_URL:
+      'https://scratchtree-sync-account.netlify.app',
+  };
+  for (const suffix of ['', '.', ':444']) {
+    expect(() =>
+      artifact('self.appearance = 1', undefined, {
+        ...input,
+        SCRATCHTREE_STAGING_ACCOUNT_URL:
+          input.SCRATCHTREE_STAGING_ACCOUNT_URL + suffix,
+      }),
+    ).toThrow();
+  }
+  expect(() =>
+    artifact(
+      'self.appearance = 1',
+      undefined,
+      input,
+      undefined,
+      'public-web-sync',
+    ),
+  ).toThrow();
+});
+
+test('the live Mac override retains the Mac shell and limits connections to the existing database and new account service', () => {
+  const base = JSON.parse(readFileSync('src-tauri/tauri.conf.json', 'utf8'));
+  const cfg = JSON.parse(
+    execFileSync(
+      process.execPath,
+      ['scripts/diagnostics-native.mjs', '--sync'],
+      { encoding: 'utf8', env: {} },
+    ),
+  );
+  const regular = JSON.parse(
+    execFileSync(process.execPath, ['scripts/diagnostics-native.mjs'], {
+      encoding: 'utf8',
+      env: {},
+    }),
+  );
+  expect(regular.app.security.csp).toBe(base.app.security.csp);
+  expect(Object.keys(cfg).sort()).toEqual(['app', 'build']);
+  expect(cfg.build.beforeBuildCommand).toBe(
+    'pnpm exec vite build --mode mac-sync',
+  );
+  expect(cfg.app.security.csp).toBe(
+    base.app.security.csp.replace(
+      'https://scratchtree.netlify.app/api/account-exists',
+      'https://scratchtree-sync-account.netlify.app',
+    ),
+  );
 });

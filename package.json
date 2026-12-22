@@ -13,6 +13,7 @@
     "test:public-web": "playwright test -c playwright.public-web.config.ts",
     "build:web": "vite build",
     "build:public-web": "vite build --mode public-web && node scripts/build-public-web.mjs",
+    "build:sync-web": "vite build --mode public-web-sync && node scripts/build-public-web.mjs .projects/public-web-sync-dist",
     "build:staging-web": "vite build --mode public-web-staging && node scripts/build-public-web.mjs .projects/public-web-staging-dist",
     "build:site": "node website/build.mjs",
     "tauri:dev": "tauri dev --config src-tauri/tauri.preview.conf.json",

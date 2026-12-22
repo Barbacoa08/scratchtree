@@ -887,7 +887,7 @@ test('staging verifies email before announcing that sync setup is complete', asy
   page,
 }) => {
   await page.goto('/?fixture&authFixture=staging');
-  await page.getByRole('button', { name: 'Sign in / sign up' }).click();
+  await page.getByRole('button', { name: 'Sign in', exact: true }).click();
   await page.evaluate(() => {
     (window as any).authUiFixture.setAuth({
       phase: 'syncing',
@@ -916,7 +916,7 @@ test('staging verifies email before announcing that sync setup is complete', asy
 
 test('a paused staged account keeps billing reachable', async ({ page }) => {
   await page.goto('/?fixture&authFixture=staging');
-  await page.getByRole('button', { name: 'Sign in / sign up' }).waitFor();
+  await page.getByRole('button', { name: 'Sign in', exact: true }).waitFor();
   await page.evaluate(() => {
     (window as any).authUiFixture.setAuth({
       phase: 'signed-in',
@@ -950,7 +950,7 @@ test('prepared checkout announces readiness and focuses its Open action', async 
   page,
 }) => {
   await page.goto('/?fixture&authFixture=staging');
-  await page.getByRole('button', { name: 'Sign in / sign up' }).waitFor();
+  await page.getByRole('button', { name: 'Sign in', exact: true }).waitFor();
   await page.evaluate(() =>
     (window as any).authUiFixture.setAuth({
       phase: 'signed-in',
@@ -974,7 +974,7 @@ test('prepared portal announces readiness without stealing newer focus', async (
   page,
 }) => {
   await page.goto('/?fixture&authFixture=staging');
-  await page.getByRole('button', { name: 'Sign in / sign up' }).waitFor();
+  await page.getByRole('button', { name: 'Sign in', exact: true }).waitFor();
   await page.evaluate(() =>
     (window as any).authUiFixture.setAuth({
       phase: 'signed-in',
@@ -1002,7 +1002,7 @@ test('closing and reopening ignores a late prepared payment link', async ({
   page,
 }) => {
   await page.goto('/?fixture&authFixture=staging');
-  await page.getByRole('button', { name: 'Sign in / sign up' }).waitFor();
+  await page.getByRole('button', { name: 'Sign in', exact: true }).waitFor();
   await page.evaluate(() =>
     (window as any).authUiFixture.setAuth({
       phase: 'signed-in',
@@ -1030,7 +1030,7 @@ async function accountDialog(
   grant: Partial<import('../../src/lib/sync/staging-account').StagingGrant>,
 ) {
   await page.goto('/?fixture&authFixture=staging');
-  await page.getByRole('button', { name: 'Sign in / sign up' }).waitFor();
+  await page.getByRole('button', { name: 'Sign in', exact: true }).waitFor();
   await page.evaluate((patch) => {
     const ui = (window as any).authUiFixture;
     ui.setGrant(patch);

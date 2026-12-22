@@ -362,7 +362,7 @@ function isSyncRequest(request, url) {
     return (
       request.method === 'POST' &&
       !url.search &&
-      /^\/api\/account\/(status|ready|setup|checkout|manage)$/.test(
+      /^\/api\/account\/(status|ready|setup|checkout|manage|cancel-early)$/.test(
         url.pathname,
       )
     );
