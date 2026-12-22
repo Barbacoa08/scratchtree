@@ -354,3 +354,42 @@ test('a rejected manual pull records its own failure before any confirmation tur
     'syncRecovered',
   ]);
 });
+
+test('offline interruption survives restart without transmitting the local connectivity timeline', () => {
+  const { create, start, state } = fixture();
+  start();
+  state('offline', { pending: true });
+  expect(create().counts).toEqual({ syncStarted: 1, interrupted: 1 });
+});
+test('a proven network failure followed by the offline signal produces one problem for that outage', () => {
+  const { start, state, fail, confirm, codes, events } = fixture();
+  start();
+  fail('syncNetwork');
+  state('offline', { pending: true });
+  confirm();
+  expect(events().filter((e) => problemKind(e))).toHaveLength(1);
+  expect(codes()).toContain('syncNetwork');
+  expect(codes()).toContain('syncRecovered');
+});
+
+test.each(['syncWaiting', 'syncIncoming'] as const)(
+  'healthy overdue %s stays pending and never becomes an interrupted batch',
+  (issue) => {
+    const { d, start, fail, confirm, codes } = fixture();
+    start();
+    fail(issue);
+    start();
+    fail(issue);
+    expect(d.sync.inProgress).toBe(true);
+    expect(d.counts.interrupted).toBeUndefined();
+    vi.advanceTimersByTime(6000);
+    confirm();
+    expect(codes()).toEqual(['syncStarted', issue, 'confirmed']);
+    expect(d.counts.confirmed_4).toBe(1);
+  },
+);
+test('conflict wording does not promise that an alternative was retained', () => {
+  const { state, events } = fixture();
+  state('syncing', { conflict: true });
+  expect(describe(events()[0])).toBe('Conflicting changes detected');
+});

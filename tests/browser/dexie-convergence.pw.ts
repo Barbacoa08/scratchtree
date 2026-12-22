@@ -39,6 +39,8 @@ for (const scenario of [
   'logging-hidden',
   'logging-offline',
   'logging-timeout',
+  'logging-inflight-offline',
+  'connectivity-foreground-timeout',
   'logging-old-receipt',
   'logging-invalid',
   'connectivity-foreground',
@@ -89,6 +91,7 @@ for (const scenario of [
       scenario === 'logging-receipt' ||
       scenario === 'logging-old-receipt' ||
       scenario === 'logging-timeout' ||
+      scenario === 'connectivity-foreground-timeout' ||
       scenario === 'connectivity-background-timeout' ||
       scenario === 'connectivity-auto-retry' ||
       scenario === 'connectivity-stalled-view' ||

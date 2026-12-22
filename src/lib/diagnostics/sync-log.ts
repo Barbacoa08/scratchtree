@@ -15,7 +15,7 @@ export class SyncLog {
   private suspended = false;
   private receiving = false;
   private timer?: ReturnType<typeof setTimeout>;
-  private slow = false;
+  private waitWarned = false;
   private disconnected = false;
   private queued = false;
   private failure?: Incident;
@@ -30,6 +30,7 @@ export class SyncLog {
   get inProgress() {
     return (
       this.state === 'syncing' ||
+      (this.waitWarned && !this.failure) ||
       (this.started !== undefined && !this.failure) ||
       this.queued
     );
@@ -55,7 +56,7 @@ export class SyncLog {
   foreground() {
     if (
       this.started === undefined ||
-      this.slow ||
+      this.waitWarned ||
       this.failure ||
       this.foregroundSince !== undefined ||
       background()
@@ -67,14 +68,14 @@ export class SyncLog {
   private warnSlow() {
     if (
       this.started === undefined ||
-      this.slow ||
+      this.waitWarned ||
       this.failure ||
       this.foregroundSince === undefined ||
       performance.now() - this.foregroundSince < 5000 ||
       background()
     )
       return;
-    this.slow = true;
+    this.waitWarned = true;
     this.emit('syncSlow');
   }
   write() {
@@ -124,7 +125,7 @@ export class SyncLog {
   private end() {
     clearTimeout(this.timer);
     this.started = undefined;
-    this.slow = false;
+    this.waitWarned = false;
     this.failure = undefined;
     this.automatic = undefined;
     this.foregroundSince = undefined;
@@ -178,22 +179,30 @@ export class SyncLog {
       case 'offline':
         this.interrupt();
         clearTimeout(this.timer);
-        if (!this.disconnected && !background()) {
+        if (
+          !this.disconnected &&
+          !background() &&
+          this.failure?.code !== 'syncNetwork'
+        ) {
           this.disconnected = true;
           this.emit('connectionLost');
         }
         this.started = undefined;
         this.foregroundSince = undefined;
-        this.slow = false;
+        this.waitWarned = false;
         if (next.pending) this.write();
         break;
       case 'needs-sync': {
         const code = next.overflow?.invalid
           ? 'integrity'
           : (next.issue ?? 'syncFailed');
-        if (code === 'syncWaiting') {
-          this.warnSlow();
-          if (this.slow) break;
+        if (code === 'syncWaiting' || code === 'syncIncoming') {
+          // A receipt may already be overdue when we reopen. A healthy
+          // response still leaves the original batch eligible for confirmation.
+          if (!this.waitWarned) this.emit(code);
+          this.waitWarned = true;
+          clearTimeout(this.timer);
+          break;
         }
         if (
           previous !== 'needs-sync' ||

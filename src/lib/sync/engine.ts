@@ -917,7 +917,11 @@ export class SyncEngine implements SyncPort {
       if (this.closed) return false;
       // A new connection check is already queued. A failed response from
       // the previous connection must not turn that check into a manual retry.
-      if (idle && connection !== this.connectionRevision)
+      if (
+        connection !== this.connectionRevision &&
+        (idle ||
+          (trigger === 'automatic' && error instanceof ConfirmationInterrupted))
+      )
         return 'handled' as const;
       if (error instanceof ConfirmationInterrupted) {
         this.baseline = null;
@@ -928,7 +932,10 @@ export class SyncEngine implements SyncPort {
         }
         if (idle) {
           const current = await this.confirmableView(publish, { recoveries });
-          if (!current || this.closed) return false;
+          if (!current || this.closed) return 'handled' as const;
+          // Preserve the bounded final local assessment. An elapsed foreground
+          // deadline alone says nothing about connectivity.
+          if (signal.aborted && !quiet()) return false;
           // Incoming edits can change the view without queuing local work.
           if (
             !current.pendingCount &&

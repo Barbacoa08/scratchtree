@@ -215,7 +215,11 @@ async function checkConnectivity(
     );
     const log = observeLog(h.engine);
     const states: string[] = [];
-    h.engine.subscribe((s) => states.push(s.state));
+    const deadlines: (number | null)[] = [];
+    h.engine.subscribe((s) => {
+      states.push(s.state);
+      if (s.issue === 'syncTimeout') deadlines.push(s.lastConfirmed);
+    });
     h.advance();
     const expectOffline = () =>
       assert(
@@ -297,6 +301,10 @@ async function checkConnectivity(
         case 'background-inflight':
           resume();
           break;
+        case 'foreground-timeout':
+          assert(advanceClock, 'clock required');
+          await advanceClock(10000);
+          return;
         case 'background-timeout': {
           assert(advanceClock, 'paused clock required');
           const disconnected = async () => {
@@ -316,6 +324,20 @@ async function checkConnectivity(
     else socket('disconnected');
     await h.drain();
 
+    if (scenario === 'foreground-timeout') {
+      // A queued SDK turn may already have verified recovery by drain().
+      const expected =
+        h.state.lastConfirmed === confirmed
+          ? 'syncTimeout'
+          : 'syncTimeout,syncRecovered';
+      assert(
+        deadlines.length === 1 &&
+          deadlines[0] === confirmed &&
+          log.codes().join(',') === expected,
+        'timeout preserves confirmation until fresh proof ' + log.codes(),
+      );
+      return;
+    }
     if (['change', 'invalid', 'body', 'http', 'manual'].includes(scenario)) {
       assert(
         states.includes('needs-sync'),
@@ -400,7 +422,17 @@ async function checkConnectivity(
         );
         if (scenario === 'delivery-timeout') {
           assert(advanceClock, 'paused clock required');
-          await advanceClock(10001);
+          // Let any queued SDK check finish before crossing its request
+          // deadline. This case holds delivery, while the server stays responsive.
+          await advanceClock(9999);
+          await h.drain();
+          assert(
+            states.at(-1) === 'syncing' &&
+              h.state.lastConfirmed === confirmed &&
+              !log.codes().includes('syncIncoming'),
+            'delivery remains pending before grace expires',
+          );
+          await advanceClock(1);
           await h.drain();
           assert(
             states.at(-1) === 'needs-sync' &&
@@ -638,7 +670,26 @@ export async function run(
         }
         await repo.saveItemSource(id, 'updated', { key: id, revision: 0 });
         h.server.notes = await db.notes.toArray();
-        if (scenario === 'logging-offline') {
+        if (scenario === 'logging-inflight-offline') {
+          h.hook(async () => {
+            Object.defineProperty(navigator, 'onLine', {
+              configurable: true,
+              value: false,
+            });
+            window.dispatchEvent(new Event('offline'));
+            throw new TypeError('network changed');
+          });
+          h.engine.start();
+          await h.drain();
+          assert(
+            h.state.state === 'offline' &&
+              (await db.pending.count()) &&
+              log.problems().join(',') === 'warning',
+            'a known disconnection supersedes the automatic check ' +
+              log.codes(),
+          );
+          Reflect.deleteProperty(navigator, 'onLine');
+        } else if (scenario === 'logging-offline') {
           Object.defineProperty(navigator, 'onLine', {
             configurable: true,
             value: false,

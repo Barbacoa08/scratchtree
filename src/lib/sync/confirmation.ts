@@ -310,6 +310,14 @@ function requireSuccess(response: Response) {
   );
 }
 
+function transportFailure(error: unknown) {
+  // Firefox wraps a failed response stream in an AbortError.
+  return (
+    error instanceof TypeError ||
+    (error instanceof DOMException && error.name === 'AbortError')
+  );
+}
+
 async function readBody(response: Response): Promise<unknown> {
   try {
     return await response.json();
@@ -317,7 +325,7 @@ async function readBody(response: Response): Promise<unknown> {
     // An unreadable body alone may be corrupt. Require independent evidence
     // of disconnection before treating a stream failure as an interruption.
     if (
-      error instanceof TypeError &&
+      transportFailure(error) &&
       typeof navigator !== 'undefined' &&
       navigator.onLine === false
     )
@@ -351,10 +359,7 @@ async function withRemoteAbort<T>(
     try {
       response = await (options.fetch ?? fetch)(input, { ...init, signal });
     } catch (error) {
-      if (
-        error instanceof TypeError ||
-        (error instanceof DOMException && error.name === 'AbortError')
-      )
+      if (transportFailure(error))
         throw new ConfirmationInterrupted(
           'Server confirmation is unavailable.',
         );

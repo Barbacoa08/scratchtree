@@ -22,8 +22,7 @@ export const labels = {
   syncRecovered: 'Sync recovered',
   connectionLost: 'Connection lost',
   connectionRestored: 'Connection restored',
-  syncConflict:
-    'Conflicting changes detected · Alternative input retained in Recovery',
+  syncConflict: 'Conflicting changes detected',
   syncOngoing: 'Sync still in progress when session ended',
   syncInProgress: 'Sync already in progress',
   interrupted: 'Sync interrupted before confirmation',

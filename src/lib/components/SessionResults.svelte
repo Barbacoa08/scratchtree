@@ -94,7 +94,7 @@
                 : kind === 'warning'
                   ? 'Warning'
                   : 'Error'} ·
-            </strong>{/if}{describe(event)}</span
+            </strong>{' '}{/if}{describe(event)}</span
         >
       </li>
     {/each}

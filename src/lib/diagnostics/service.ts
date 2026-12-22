@@ -550,7 +550,10 @@ export class Diagnostics {
   interrupted(generation?: string) {
     if (!generation || generation !== this.healthGeneration()) return;
     this.checkConsent();
-    if (this.health) this.count('interrupted');
+    if (this.health) {
+      this.count('interrupted');
+      this.save('health');
+    }
   }
   // History can span multiple sessions. Each session counts only attempts
   // inside its own recording window, even for an older unresolved incident.

@@ -767,6 +767,12 @@ for (const colorScheme of ['light', 'dark'] as const)
         ).toBeGreaterThanOrEqual(7);
       };
       await expect(rows).toHaveCount(5);
+      await expect(rows.nth(1)).toContainText('Warning · Slow sync', {
+        timeout: 1000,
+      });
+      await expect(rows.nth(2)).toContainText('Error · Sync confirmation', {
+        timeout: 1000,
+      });
       await expect(b(/2 warnings/)).toBeVisible({ timeout: 2500 });
       await expect(b(/1 error/)).toBeVisible();
       await checkContrast();
