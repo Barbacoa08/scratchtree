@@ -335,7 +335,7 @@ for (const recovery of [false, true]) {
     ]);
     expect(requests).toEqual([script]);
     await expect(page.locator('body')).not.toContainText(
-      /sandbox|no real charges/i,
+      /sandbox|no real charges|Scratchtree|Our List/i,
     );
   });
 }
@@ -350,3 +350,67 @@ for (const live of [true, false]) {
     expect(requests).toEqual([]);
   });
 }
+
+test('bare live payment path identifies both digital subscriptions and their prices without starting payment', async ({
+  page,
+}) => {
+  const requests = await intercept(page, { live: true, site: liveBase });
+  const productMarkup = readFileSync(join(directory, 'pay/index.html'), 'utf8');
+  expect(productMarkup).toContain('<div id="products">');
+  expect(productMarkup).toContain('Our List Household');
+  expect(productMarkup).toContain('Scratchtree Sync');
+  await page.setViewportSize({ width: 320, height: 640 });
+  for (const path of [liveBase, new URL('/', liveBase).href]) {
+    await page.goto(path);
+    await expect(page.getByRole('heading', { level: 1 })).toHaveText(
+      'Software subscriptions',
+    );
+    await expect(page.locator('main')).toContainText('cloud sync software');
+    for (const product of ['Our List', 'Scratchtree']) {
+      const area = page.getByRole('region', { name: product, exact: true });
+      await expect(area).toContainText(
+        'Standard US$2 per month or US$18 per year',
+      );
+      await expect(area).toContainText(
+        'Generous US$3 per month or US$20 per year',
+      );
+      await expect(
+        area.getByRole('link', { name: 'View ' + product }),
+      ).toHaveAttribute(
+        'href',
+        product === 'Our List'
+          ? 'https://our-list.barbajoe.tech/'
+          : 'https://scratchtree.barbajoe.tech/',
+      );
+    }
+    await expect(page.locator('main')).not.toContainText(
+      /invalid|Enable JavaScript/,
+    );
+    await expect(page.locator('form,iframe')).toHaveCount(0);
+    expect(
+      await page.evaluate(() => document.documentElement.scrollWidth),
+    ).toBeLessThanOrEqual(320);
+  }
+  await page.goto(liveBase + '?_ptxn=invalid');
+  await expect(page.getByRole('status')).toContainText('invalid');
+  await expect(page.locator('body')).not.toContainText(/Our List|Scratchtree/);
+  expect(requests).toEqual([]);
+});
+
+test.describe('static subscription information', () => {
+  test.use({ javaScriptEnabled: false });
+  test('shows both apps and prices even if scripts do not run', async ({
+    page,
+  }) => {
+    const requests = await intercept(page, { live: true, site: liveBase });
+    await page.goto(liveBase);
+    await expect(page.getByRole('region', { name: 'Our List' })).toBeVisible();
+    await expect(
+      page.getByRole('region', { name: 'Scratchtree' }),
+    ).toBeVisible();
+    await expect(
+      page.getByText('US$2 per month or US$18 per year', { exact: false }),
+    ).toHaveCount(2);
+    expect(requests).toEqual([]);
+  });
+});
