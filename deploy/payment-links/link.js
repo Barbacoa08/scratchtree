@@ -25,7 +25,9 @@ function openLink() {
     statusLine.textContent = invalid;
     return;
   }
-  if (!/^test_[A-Za-z0-9]+$/.test(token)) throw Error();
+  const live = location.origin === 'https://pay.barbajoe.tech';
+  const format = live ? /^live_[A-Za-z0-9]{27}$/ : /^test_[A-Za-z0-9]{27}$/;
+  if (!format.test(token)) throw Error();
   statusLine.textContent = 'Opening the secure Paddle payment form…';
   const script = document.createElement('script');
   let finished = false;
@@ -65,7 +67,7 @@ function openLink() {
   script.onerror = fail;
   script.onload = () => {
     try {
-      window.Paddle.Environment.set('sandbox');
+      if (!live) window.Paddle.Environment.set('sandbox');
       window.Paddle.Initialize({
         token,
         checkout: {
