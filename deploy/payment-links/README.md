@@ -4,7 +4,7 @@ This standalone page opens an existing transaction or payment-method update. Eac
 
 ## Build one environment at a time
 
-Use a [public client-side token](https://developer.paddle.com/paddle-js/about/client-side-tokens/) for exactly one environment. Never supply an API key or webhook secret. The build requires an empty destination. Publish only the output, which contains the three static files under `pay/` and the root `_headers`. Keep it separate from editors, functions, and service workers.
+Use a [public client-side token](https://developer.paddle.com/paddle-js/about/client-side-tokens/) for exactly one environment. Never supply an API key or webhook secret. The build requires an empty destination. Publish only the output, which contains the three static files under `pay/` and the root `_headers`. The live build also includes a static home page at `/` with product and support links. Only `/pay/` handles transactions. Keep it separate from editors, functions, and service workers.
 
 | Environment | Client token variable         | Build command                                                    | Intended default link                    |
 | ----------- | ----------------------------- | ---------------------------------------------------------------- | ---------------------------------------- |

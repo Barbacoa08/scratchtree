@@ -46,6 +46,7 @@ test('payment link build excludes live credentials and server keys', () => {
   ])
     expect(() => build(value)).toThrow();
   build(token);
+  expect(existsSync(join(directory, 'index.html'))).toBe(false);
   const policy = readFileSync(join(directory, '_headers'), 'utf8');
   for (const rule of [
     'Referrer-Policy: no-referrer',
@@ -85,7 +86,7 @@ async function intercept(
     const url = new URL(route.request().url());
     if (
       url.origin === new URL(site).origin &&
-      ['/pay/', '/pay/link.js', '/pay/link.css'].includes(url.pathname)
+      ['/', '/pay/', '/pay/link.js', '/pay/link.css'].includes(url.pathname)
     )
       return route.fulfill({
         headers,
@@ -112,6 +113,33 @@ async function intercept(
   });
   return requests;
 }
+
+test('the live home page explains both products without opening checkout', async ({
+  page,
+}) => {
+  const requests = await intercept(page, { live: true, site: liveBase });
+  await page.setViewportSize({ width: 320, height: 640 });
+  await page.goto(new URL('/?_ptxn=' + txn, liveBase).href);
+  await expect(page.getByRole('heading', { level: 1 })).toHaveText(
+    'Payment links',
+  );
+  for (const [product, host] of [
+    ['Scratchtree', 'scratchtree'],
+    ['Our List', 'our-list'],
+  ])
+    await expect(page.getByRole('link', { name: product })).toHaveAttribute(
+      'href',
+      'https://' + host + '.barbajoe.tech/pricing/',
+    );
+  await expect(
+    page.getByRole('link', { name: 'support@barbajoe.tech' }),
+  ).toHaveAttribute('href', 'mailto:support@barbajoe.tech');
+  await expect(page.locator('script, iframe, form')).toHaveCount(0);
+  expect(
+    await page.evaluate(() => document.documentElement.scrollWidth),
+  ).toBeLessThanOrEqual(320);
+  expect(requests).toEqual([]);
+});
 
 test('invalid or ambiguous links never load Paddle or an app session', async ({
   page,

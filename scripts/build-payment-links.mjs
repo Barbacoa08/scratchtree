@@ -38,6 +38,7 @@ if ((await readdir(root)).length)
   throw Error('Choose an empty directory for the standalone payment site.');
 await mkdir(target);
 const source = 'deploy/payment-links';
+if (live) await copyFile(join(source, 'home.html'), join(root, 'index.html'));
 const html = await readFile(join(source, 'index.html'), 'utf8');
 const headers = await readFile(join(source, '_headers'), 'utf8');
 await writeFile(
