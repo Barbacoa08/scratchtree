@@ -121,16 +121,50 @@ test('the live home page explains both products without opening checkout', async
   await page.setViewportSize({ width: 320, height: 640 });
   await page.goto(new URL('/?_ptxn=' + txn, liveBase).href);
   await expect(page.getByRole('heading', { level: 1 })).toHaveText(
-    'Payment links',
+    'Software subscriptions',
   );
-  for (const [product, host] of [
-    ['Scratchtree', 'scratchtree'],
-    ['Our List', 'our-list'],
-  ])
-    await expect(page.getByRole('link', { name: product })).toHaveAttribute(
-      'href',
-      'https://' + host + '.barbajoe.tech/pricing/',
-    );
+  for (const [product, host, coverage, plans] of [
+    [
+      'Scratchtree',
+      'scratchtree',
+      'one person',
+      [
+        ['Standard', '2', '18'],
+        ['Generous', '3', '20'],
+      ],
+    ],
+    [
+      'Our List',
+      'our-list',
+      'up to four people',
+      [
+        ['Standard', '2', '18'],
+        ['Generous', '3', '20'],
+      ],
+    ],
+  ] as const) {
+    const section = page.getByRole('region', { name: product, exact: true });
+    await expect(section).toContainText(coverage);
+    for (const [plan, monthly, yearly] of plans) {
+      await expect(section).toContainText(
+        plan + ' US$' + monthly + ' per month or US$' + yearly + ' per year',
+      );
+    }
+    for (const route of ['pricing', 'privacy', 'terms', 'refunds']) {
+      await expect(
+        section.getByRole('link', { name: new RegExp(route, 'i') }),
+      ).toHaveAttribute(
+        'href',
+        'https://' + host + '.barbajoe.tech/' + route + '/',
+      );
+    }
+  }
+  await expect(page.getByRole('region', { name: 'Scratchtree' })).toContainText(
+    'not yet available',
+  );
+  await expect(page.getByRole('region', { name: 'Our List' })).toContainText(
+    'shopping list',
+  );
   await expect(
     page.getByRole('link', { name: 'support@barbajoe.tech' }),
   ).toHaveAttribute('href', 'mailto:support@barbajoe.tech');
