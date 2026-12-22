@@ -52,6 +52,8 @@ The planned card-free trial lasts one calendar month from the moment the person'
 
 **Accepted checkout flow.** Keep plan selection, the first payment date, and one short cancellation deadline in Sync account. The separate Scratchtree checkout page in the browser collects billing country and postal code and explains the 30-minute Paddle cancellation lock. Paddle collects the card. Allow more than 62 minutes for a new setup and close payment entry one hour before billing. Keep the full trial. Verify the final flow in Sandbox before enabling early checkout.
 
+Use a neutral barbajoe.tech page only for Paddle-generated payment and recovery links. Scratchtree and Our List each keep their own plan selection, pricing, and checkout explanations. Verify both products in Sandbox before changing the shared default.
+
 A failed first charge does not grant extra sync time. While collection is unresolved, keep payment management available and hold duplicate purchases. Allow seven days from the first failed renewal in a billing period and 180 days to recover the cloud copy after coverage ends. Keep the sole private alpha account's lifetime grant independent of billing.
 
 ### Agreed sync account screens

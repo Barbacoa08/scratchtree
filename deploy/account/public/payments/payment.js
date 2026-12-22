@@ -1,6 +1,13 @@
 const handoff = location.hash.slice(1);
+const parameters = new URLSearchParams(location.search);
+const paddleLink = parameters.has('_ptxn') || parameters.has('_paction');
 if (location.hash || location.search)
-  history.replaceState(null, '', location.pathname);
+  // Keep an empty marker so reloading a misdirected link cannot resume another checkout.
+  history.replaceState(
+    null,
+    '',
+    location.pathname + (paddleLink ? '?_ptxn' : ''),
+  );
 // Opening another Scratchtree link in this same tab changes only the fragment.
 // Start a fresh document so the previous checkout can never handle the new link.
 window.addEventListener('hashchange', () => {
@@ -95,6 +102,11 @@ clear.addEventListener('click', async () => {
 });
 
 async function begin() {
+  if (paddleLink) {
+    status.textContent =
+      'This payment link cannot open here. Return to Sync account in Scratchtree to review your subscription.';
+    return;
+  }
   const response = await request(
     handoff
       ? {

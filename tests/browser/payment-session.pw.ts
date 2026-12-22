@@ -210,3 +210,130 @@ for (const scenario of [
       await expect(page).not.toHaveTitle('opened');
     }
   });
+
+test('a Paddle link cannot resume a different Scratchtree checkout, even on reload', async ({
+  page,
+}) => {
+  let sessions = 0;
+  const external: string[] = [];
+  await page.route('**/*', (route) => {
+    const url = new URL(route.request().url());
+    if (url.origin === new URL(payment).origin) {
+      if (url.pathname === '/payments/session') {
+        sessions++;
+        return route.fulfill({ json: session });
+      }
+      if (
+        [
+          '/payments/',
+          '/payments/payment.js',
+          '/payments/payment.css',
+        ].includes(url.pathname)
+      )
+        return route.fulfill({
+          path:
+            'deploy/account/public' +
+            url.pathname +
+            (url.pathname.endsWith('/') ? 'index.html' : ''),
+        });
+    }
+    external.push(url.origin);
+    return route.abort();
+  });
+  const id = 'txn_' + '1'.repeat(26);
+  for (const query of [
+    '?_ptxn=' + id,
+    '?_paction=recovery',
+    '?_ptxn=' + id + '&_paction=recovery',
+    '?%5Fptxn=' +
+      id +
+      '&_ptxn=duplicate#' +
+      'a'.repeat(43) +
+      '.' +
+      'b'.repeat(43),
+  ]) {
+    await page.goto(payment + query);
+    for (let load = 0; load < 2; load++) {
+      if (load) await page.reload();
+      await expect(page.getByRole('status')).toContainText('Sync account');
+      await expect(page.getByText(session.email)).toHaveCount(0);
+      await expect(page.locator('#checkout')).toBeHidden();
+      expect(page.url()).not.toContain(id);
+      expect(new URL(page.url()).hash).toBe('');
+      expect(sessions).toBe(0);
+      expect(external).toEqual([]);
+    }
+  }
+  await page.goto(payment);
+  await expect(page.getByText(session.email)).toBeVisible();
+  expect(sessions).toBe(1);
+});
+
+for (const [width, height] of [
+  [1280, 720],
+  [360, 640],
+]) {
+  test(`Scratchtree checkout covers the viewport and releases it at ${width}px`, async ({
+    page,
+  }) => {
+    const root = 'deploy/account/public/';
+    const policy = readFileSync(root + '_headers', 'utf8')
+      .split('\n')
+      .find((line) => line.trim().startsWith('Content-Security-Policy:'));
+    if (!policy) throw Error('Missing checkout content security policy.');
+    await page.setViewportSize({ width, height });
+    await page.route('**/*', async (route) => {
+      const url = route.request().url();
+      if (url === payment)
+        return route.fulfill({
+          path: root + 'payments/index.html',
+          headers: {
+            'Content-Security-Policy': policy
+              .slice(policy.indexOf(':') + 1)
+              .trim(),
+          },
+        });
+      for (const file of ['payment.js', 'payment.css'])
+        if (url === payment + file)
+          return route.fulfill({ path: root + 'payments/' + file });
+      if (url === payment + 'session') return route.fulfill({ json: session });
+      if (url === 'https://cdn.paddle.com/paddle/v2/paddle.js')
+        return route.fulfill({
+          contentType: 'application/javascript',
+          body: `
+            window.Paddle = {
+              Environment: { set() {} },
+              Initialize() {},
+              Checkout: {
+                open() {
+                  const frame = document.createElement('iframe');
+                  frame.className = 'paddle-frame paddle-frame-overlay';
+                  document.body.append(frame);
+                },
+                close() { document.querySelector('iframe').remove() }
+              }
+            }
+          `,
+        });
+      return route.abort();
+    });
+    await page.clock.install();
+    await page.goto(payment);
+    const checkout = page.getByRole('button', { name: 'Continue to Paddle' });
+    await checkout.click();
+    const frame = page.locator('iframe.paddle-frame-overlay');
+    await expect(frame).toBeVisible();
+    expect(await frame.boundingBox()).toEqual({ x: 0, y: 0, width, height });
+    const clear = page.getByRole('button', { name: 'Clear this checkout' });
+    const reachable = () =>
+      clear.evaluate((el) => {
+        const { x, y, width, height } = el.getBoundingClientRect();
+        return document.elementFromPoint(x + width / 2, y + height / 2) === el;
+      });
+    expect(await reachable()).toBe(false);
+    await page.clock.fastForward(session.remainingMs + 1000);
+    await expect(frame).toHaveCount(0);
+    await expect(page.getByRole('status')).toContainText('Checkout expired');
+    expect(await reachable()).toBe(true);
+  });
+}
