@@ -1,10 +1,10 @@
 {
-  "version": "0.5.1",
-  "notes": "Open Help & support from the question mark to record a local troubleshooting session, review problems, and compare storage use. Automatic reporting and in-app delivery are unavailable in this build.",
+  "version": "0.5.2",
+  "notes": "Sharing and contact support are available again. Review your choices in Help & support. On narrow windows, switching panels keeps just one open. Favorites and Details now share one divider.",
   "platforms": {
     "darwin-aarch64": {
-      "url": "https://github.com/Barbacoa08/scratchtree/releases/download/v0.5.1/Scratchtree-0.5.1-aarch64.app.tar.gz",
-      "signature": "dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIHRhdXJpIHNlY3JldCBrZXkKUlVUaW83ZFZDaDRveEJhZGxHdFJ4a1VsQjJISnpCZEFERGJQbUxCQTd2aDR1TUNaNElmRnNyZDU3UVBJT0Q1eTJ1STRxcTRUeHB0R3h4ZWYvZzRUNFFmZEtjNW8xSzZZUVFJPQp0cnVzdGVkIGNvbW1lbnQ6IHRpbWVzdGFtcDoxNzk3ODk2ODk2CWZpbGU6U2NyYXRjaHRyZWUtMC41LjEtYWFyY2g2NC5hcHAudGFyLmd6CXZlcnNpb246MC41LjEKdi8zdFIvU3NXODQ4bUd4KzBsRXkvZ0J2ZEtmRWZ5R2gxMWlVWHh4ZUpZQUVuUVdhcGhlejhRV0VCZHdMK3NPNEIvcHpDbDNOQmZ2Vkhsd2dXVVRuQmc9PQo="
+      "url": "https://github.com/Barbacoa08/scratchtree/releases/download/v0.5.2/Scratchtree-0.5.2-aarch64.app.tar.gz",
+      "signature": "dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIHRhdXJpIHNlY3JldCBrZXkKUlVUaW83ZFZDaDRveE5nNGQzbmdNcDF0TnA0azF6S2pQUlovVXpIT3o3ajNWclViYUxyS21Fd3hiK0docE01ZFFnNkRGdUdkRnpZMlJXYkpnSERQSlpEclFXWUVEYmJvcXdjPQp0cnVzdGVkIGNvbW1lbnQ6IHRpbWVzdGFtcDoxNzk3OTA1NzU3CWZpbGU6U2NyYXRjaHRyZWUtMC41LjItYWFyY2g2NC5hcHAudGFyLmd6CXZlcnNpb246MC41LjIKaUE2RkpvYnJlQXMrait6Z015Z1EzY3owYkwvYnBUK0xoUWRIQjJYRit3c2h2a25HYkR6RTBGUzRMWURtV01EZDg1NTc5aHp6ZmR3RG5GMVlRa2RmQmc9PQo="
     }
   }
 }
