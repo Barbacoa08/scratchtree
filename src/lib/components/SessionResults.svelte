@@ -54,7 +54,7 @@
     {#if slow}<button class="slow" onclick={() => jump('slow')}
         >{slow} slow {slow === 1 ? 'save' : 'saves'} ↓</button
       >{/if}
-    {#if errors}<button class="error" onclick={() => jump('error')}
+    {#if errors}<button class="session-error" onclick={() => jump('error')}
         >{errors} {errors === 1 ? 'error' : 'errors'} ↓</button
       >
     {:else}<span
@@ -74,7 +74,7 @@
     {#each session.events as event, i}
       {@const kind = problems[i]}
       <li
-        class:error={kind === 'error'}
+        class:session-error={kind === 'error'}
         class:slow={kind === 'slow'}
         aria-current={current === i ? 'true' : undefined}
       >
@@ -152,15 +152,22 @@
   .slow {
     --tone: light-dark(#80500a, #fac870);
   }
-  .error {
+  .session-error {
     --tone: light-dark(#a02c22, #ffaca6);
   }
   .slow,
-  .error {
+  .session-error {
     background: color-mix(in srgb, var(--tone) 10%, var(--panel));
     color: var(--tone);
   }
-  li[aria-current] {
+  li.session-error[aria-current] {
+    background: var(--tone);
+    color: var(--panel);
+  }
+  li.session-error[aria-current] time {
+    color: inherit;
+  }
+  li.slow[aria-current] {
     box-shadow: inset 4px 0 var(--tone);
   }
   footer {
