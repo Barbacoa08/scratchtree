@@ -1,6 +1,6 @@
 # Scratchtree landing page
 
-Build with `pnpm build:site`. This copies the pinned `@barbajoe/css-lib` stylesheet and the existing synthetic editor overview into `website/dist`.
+Build with `pnpm build:site`. This copies the pinned `@barbajoe/css-lib` stylesheet and the existing synthetic editor overview into `website/dist`. The public site includes Pricing, Privacy, Terms, Refunds, and Support. Those pages are static, share the same source with account staging, and include no reporting scripts or checkout. Public sign-up and paid sync remain unavailable.
 
 `release.json` owns the Mac and Arch download links, release notes, and observed Mac build environment. Update it when publishing an authorized app release, after verifying the included packages and their platform evidence. The build requires `downloadUrl` and `archDownloadUrl` to point to packages from the same release. The development screenshot is labeled separately from the downloadable release.
 

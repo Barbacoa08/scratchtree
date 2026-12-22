@@ -17,24 +17,15 @@ beforeEach(() => {
 });
 afterEach(() => rmSync(outputRoot, { recursive: true, force: true }));
 
-function build(policies = false, dsn = '', context = 'production') {
-  execFileSync(
-    process.execPath,
-    [
-      'website/build.mjs',
-      '--output',
-      output,
-      ...(policies ? ['--include-policy-pages'] : []),
-    ],
-    {
-      stdio: 'pipe',
-      env: {
-        ...process.env,
-        CONTEXT: context,
-        SCRATCHTREE_LANDING_HEALTH_DSN: dsn,
-      },
+function build(dsn = '', context = 'production') {
+  execFileSync(process.execPath, ['website/build.mjs', '--output', output], {
+    stdio: 'pipe',
+    env: {
+      ...process.env,
+      CONTEXT: context,
+      SCRATCHTREE_LANDING_HEALTH_DSN: dsn,
     },
-  );
+  });
   return readFileSync(join(output, 'index.html'), 'utf8');
 }
 
@@ -75,13 +66,17 @@ it('keeps unconfigured builds static and limits connections to the health projec
 });
 
 it('builds signed-out information routes with a complete footer', () => {
-  const landing = build(true);
+  const landing = build();
+  expect(landing).toContain('inspired by Stashpad Lists');
+  expect(existsSync(join(output, 'payments'))).toBe(false);
   const routes = ['pricing', 'privacy', 'terms', 'refunds', 'support'];
   for (const route of routes) {
     const page = readFileSync(join(output, route, 'index.html'), 'utf8');
     expect(landing).toContain(`href="/${route}/"`);
     expect(page).toContain('<h1>');
-    expect(page).not.toContain('<script');
+    expect(page).not.toContain('Stashpad Lists');
+    expect(page).toContain('Scratchtree is provided by barbajoe.tech.');
+    expect(page).not.toMatch(/<script|<form|data-analytics-event/i);
     for (const destination of routes)
       expect(page).toContain(`href="/${destination}/"`);
   }
@@ -91,15 +86,6 @@ it('builds signed-out information routes with a complete footer', () => {
   expect(pricing).toMatch(/not\s+available yet/);
 });
 
-it('does not publish draft policy routes or footer links by default', () => {
-  const landing = build();
-  for (const route of ['pricing', 'privacy', 'terms', 'refunds', 'support']) {
-    expect(existsSync(join(output, route, 'index.html'))).toBe(false);
-    expect(landing).not.toContain(`href="/${route}/"`);
-  }
-  expect(landing).toContain('inspired by Stashpad Lists');
-});
-
 const publicDsn =
   'https://' +
   '0'.repeat(32) +
@@ -107,17 +93,17 @@ const publicDsn =
 it.each(['deploy-preview', 'branch-deploy', 'dev'])(
   'does not publish reporting assets in %s',
   (context) => {
-    expect(build(false, publicDsn, context)).not.toContain('consent.js');
+    expect(build(publicDsn, context)).not.toContain('consent.js');
     expect(existsSync(join(output, 'destination.js'))).toBe(false);
   },
 );
 it('keeps the production landing choice independent of policy publication', () => {
-  expect(build(true, publicDsn)).toContain('consent.js');
+  expect(build(publicDsn)).toContain('consent.js');
   const policy = readFileSync(join(output, 'privacy/index.html'), 'utf8');
   expect(policy).not.toContain('<script');
 });
 it('rejects any other project even on the same ingest host', () => {
   expect(() =>
-    build(false, publicDsn.replace('4512625356111872', '4512625356177408')),
+    build(publicDsn.replace('4512625356111872', '4512625356177408')),
   ).toThrow();
 });

@@ -4,7 +4,7 @@ Use a dedicated Netlify site with the repository root as the base and `deploy/ac
 
 ## Staging site build
 
-Run `node scripts/build-account-site.mjs` to generate `.projects/account-staging-dist/`. It combines the landing page and the five canonical policy drafts from `website/` with the staging-only payment page and its security headers. The account Netlify build uses this same command and publish directory. Draft policy routes and their landing-page links are omitted from the normal website build; `node website/build.mjs --include-policy-pages` is the explicit opt-in for an authorized publication. A staging build does not authorize a public deployment.
+Run `node scripts/build-account-site.mjs` to generate `.projects/account-staging-dist/`. It combines the landing page and the five public information pages from `website/` with the staging-only payment page and its security headers. The account Netlify build uses this same command and publish directory. The public website uses the same information pages and footer links. Its build excludes the staging payment page. A staging build does not authorize a public deployment.
 
 ## Configuration
 
