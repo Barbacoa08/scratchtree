@@ -1,4 +1,4 @@
-// Build only the standalone Sandbox payment-link site, never an editor or app.
+// Build only the standalone payment-link site, never an editor or app.
 import {
   copyFile,
   mkdir,
@@ -7,10 +7,31 @@ import {
   writeFile,
 } from 'node:fs/promises';
 import { join } from 'node:path';
-const token = process.env.PADDLE_SANDBOX_CLIENT_TOKEN;
-if (!token || !/^test_[A-Za-z0-9]+$/.test(token))
-  throw Error('A public Paddle Sandbox client token is required.');
-const root = process.argv[2] || '.projects/payment-links-dist';
+
+const [output, mode, ...extra] = process.argv.slice(2);
+const live = mode === '--live';
+if (
+  extra.length ||
+  (mode !== undefined && !live) ||
+  output?.startsWith('-') ||
+  (live && !output?.trim())
+)
+  throw Error(
+    'Usage: node scripts/build-payment-links.mjs [directory [--live]]',
+  );
+
+const {
+  PADDLE_SANDBOX_CLIENT_TOKEN: sandboxToken,
+  PADDLE_LIVE_CLIENT_TOKEN: liveToken,
+} = process.env;
+const token = live ? liveToken : sandboxToken;
+const format = live ? /^live_[A-Za-z0-9]{27}$/ : /^test_[A-Za-z0-9]{27}$/;
+if (!token || !format.test(token) || (live ? sandboxToken : liveToken))
+  throw Error(
+    'Set only the public client token for the selected Paddle environment.',
+  );
+
+const root = output || '.projects/payment-links-dist';
 const target = join(root, 'pay');
 await mkdir(root, { recursive: true });
 if ((await readdir(root)).length)
@@ -18,10 +39,29 @@ if ((await readdir(root)).length)
 await mkdir(target);
 const source = 'deploy/payment-links';
 const html = await readFile(join(source, 'index.html'), 'utf8');
+const headers = await readFile(join(source, '_headers'), 'utf8');
 await writeFile(
   join(target, 'index.html'),
-  html.replace('SANDBOX_CLIENT_TOKEN', token),
+  html
+    .replace('PADDLE_CLIENT_TOKEN', token)
+    .replace(
+      '<!-- SANDBOX_NOTICE -->',
+      live ? '' : '<p class="sandbox">Paddle Sandbox · No real charges</p>',
+    ),
 );
 for (const file of ['link.js', 'link.css'])
   await copyFile(join(source, file), join(target, file));
-await copyFile(join(source, '_headers'), join(root, '_headers'));
+await writeFile(
+  join(root, '_headers'),
+  headers
+    .replace(
+      'PADDLE_CONNECT',
+      live
+        ? 'https://api.paddle.com https://buy.paddle.com https://create-checkout.paddle.com'
+        : 'https://sandbox-api.paddle.com https://sandbox-buy.paddle.com https://sandbox-checkout-service.paddle.com',
+    )
+    .replace(
+      'PADDLE_FRAME',
+      live ? 'https://buy.paddle.com' : 'https://sandbox-buy.paddle.com',
+    ),
+);
