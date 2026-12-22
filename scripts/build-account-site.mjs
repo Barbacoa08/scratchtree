@@ -9,14 +9,10 @@ const output = resolve(values.output ?? '.projects/account-staging-dist');
 const temporary = await mkdtemp(resolve(tmpdir(), 'scratchtree-policy-site-'));
 try {
   const site = resolve(temporary, 'site');
-  execFileSync(
-    process.execPath,
-    ['website/build.mjs', '--output', site, '--include-policy-pages'],
-    {
-      // Netlify calls the staging site's default deployment production, too.
-      env: { ...process.env, SCRATCHTREE_LANDING_HEALTH_DSN: '' },
-    },
-  );
+  execFileSync(process.execPath, ['website/build.mjs', '--output', site], {
+    // Netlify calls the staging site's default deployment production, too.
+    env: { ...process.env, SCRATCHTREE_LANDING_HEALTH_DSN: '' },
+  });
   if (values.output === undefined)
     await rm(output, { recursive: true, force: true });
   await mkdir(output);

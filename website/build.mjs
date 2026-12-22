@@ -8,7 +8,6 @@ const here = new URL('./', import.meta.url);
 const { values } = parseArgs({
   options: {
     output: { type: 'string' },
-    'include-policy-pages': { type: 'boolean', default: false },
   },
 });
 const output =
@@ -78,9 +77,7 @@ if (destination) {
 let html = await readFile(new URL('index.html', here), 'utf8');
 html = html.replace(
   '{{policyLinks}}',
-  values['include-policy-pages']
-    ? await readFile(new URL('footer-links.html', here), 'utf8')
-    : '',
+  await readFile(new URL('footer-links.html', here), 'utf8'),
 );
 html = html
   .replace(
@@ -110,14 +107,13 @@ await mkdir(new URL('assets/', output));
 await mkdir(new URL('releases/', output));
 await writeFile(new URL('releases/mac.json', output), macUpdateSource);
 await writeFile(new URL('index.html', output), html);
-if (values['include-policy-pages'])
-  for (const page of ['pricing', 'privacy', 'terms', 'refunds', 'support']) {
-    await mkdir(new URL(`${page}/`, output));
-    await cp(
-      new URL(`pages/${page}.html`, here),
-      new URL(`${page}/index.html`, output),
-    );
-  }
+for (const page of ['pricing', 'privacy', 'terms', 'refunds', 'support']) {
+  await mkdir(new URL(`${page}/`, output));
+  await cp(
+    new URL(`pages/${page}.html`, here),
+    new URL(`${page}/index.html`, output),
+  );
+}
 if (destination) {
   for (const file of ['consent.css', 'consent.js', 'reports.js'])
     await cp(new URL(file, here), new URL(file, output));

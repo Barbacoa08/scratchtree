@@ -10,7 +10,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { expect, it } from 'vitest';
 
-it('packages policy drafts and payment links in the isolated account staging site', () => {
+it('packages policy pages and payment links in the isolated account staging site', () => {
   const root = mkdtempSync(join(tmpdir(), 'scratchtree-account-site-'));
   const output = join(root, 'dist');
   try {
