@@ -1,10 +1,10 @@
 {
-  "version": "0.5.2",
-  "notes": "Sharing and contact support are available again. Review your choices in Help & support. On narrow windows, switching panels keeps just one open. Favorites and Details now share one divider.",
+  "version": "0.5.3",
+  "notes": "Session results distinguish connection warnings from sync errors and group repeated interruptions. Backgrounding Scratchtree no longer produces false connection alerts. Copying several notes preserves paragraph spacing.",
   "platforms": {
     "darwin-aarch64": {
-      "url": "https://github.com/Barbacoa08/scratchtree/releases/download/v0.5.2/Scratchtree-0.5.2-aarch64.app.tar.gz",
-      "signature": "dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIHRhdXJpIHNlY3JldCBrZXkKUlVUaW83ZFZDaDRveE5nNGQzbmdNcDF0TnA0azF6S2pQUlovVXpIT3o3ajNWclViYUxyS21Fd3hiK0docE01ZFFnNkRGdUdkRnpZMlJXYkpnSERQSlpEclFXWUVEYmJvcXdjPQp0cnVzdGVkIGNvbW1lbnQ6IHRpbWVzdGFtcDoxNzk3OTA1NzU3CWZpbGU6U2NyYXRjaHRyZWUtMC41LjItYWFyY2g2NC5hcHAudGFyLmd6CXZlcnNpb246MC41LjIKaUE2RkpvYnJlQXMrait6Z015Z1EzY3owYkwvYnBUK0xoUWRIQjJYRit3c2h2a25HYkR6RTBGUzRMWURtV01EZDg1NTc5aHp6ZmR3RG5GMVlRa2RmQmc9PQo="
+      "url": "https://github.com/Barbacoa08/scratchtree/releases/download/v0.5.3/Scratchtree-0.5.3-aarch64.app.tar.gz",
+      "signature": "dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIHRhdXJpIHNlY3JldCBrZXkKUlVUaW83ZFZDaDRveEhxU0VtcWZLcDRDdlEzMUF3YXl5SHVodDVWbXFDN0NReDMzMkp5UExtMFZLUTgwS1FWRngvbzhrUmZaUTUzZWM3cXZqZ1BFUkVSV3lQZzRZN1ljTmdnPQp0cnVzdGVkIGNvbW1lbnQ6IHRpbWVzdGFtcDoxNzk3OTUzNjc5CWZpbGU6U2NyYXRjaHRyZWUtMC41LjMtYWFyY2g2NC5hcHAudGFyLmd6CXZlcnNpb246MC41LjMKZlhYQlMvRmpQYXJNaTB6b2ZKZFpKdHJwZ0JIem5LNkhTRFZDekUzTVR2dFlaalVDeVZyazFuUlFrS3I0V3FBK2VKNU1xaHVLWldEdEFZL2dLbVVvQ3c9PQo="
     }
   }
 }
