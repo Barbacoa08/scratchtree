@@ -88,6 +88,7 @@
     type ViewState,
   } from '../workspace/controller';
   import type { Repository } from '../platform/workspace';
+  import { joinNoteSources } from '../domain/note-copy';
   import { copyMarkdown, openExternal } from '../platform/actions';
   import { timestampPresentation } from '../domain/timestamps';
   import { markerColors } from '../workspace/colors';
@@ -1627,13 +1628,13 @@
     );
     if (!entries.length) return;
     // Capture source and displayed order before the platform clipboard await.
-    const source = entries
-      .map((entry) =>
+    const source = joinNoteSources(
+      entries.map((entry) =>
         entry.id === viewState.activeKey
           ? controller.sourceFor(entry.id)
           : entry.markdown,
-      )
-      .join('\n');
+      ),
+    );
     try {
       await copyMarkdown(source);
       controller.feedback('Markdown copied');
