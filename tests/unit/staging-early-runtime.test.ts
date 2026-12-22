@@ -1,5 +1,5 @@
 import { expect, it, vi } from 'vitest';
-import { createStagingRuntime } from '../../deploy/account/runtime';
+import { createAccountRuntime } from '../../deploy/account/runtime';
 import { accountKey, offers } from '../../server/billing/service';
 import { createStagingAccount } from '../../src/lib/sync/staging-account';
 
@@ -75,7 +75,7 @@ it('enables trial sales only with explicit opt-in and eight distinct compatible 
   try {
     const env = settings();
     const check = async (expected: boolean) => {
-      const runtime = createStagingRuntime(env);
+      const runtime = createAccountRuntime(env);
       const client = createStagingAccount(endpoint, async (url, init) => {
         const headers = new Headers(init?.headers);
         headers.set('Origin', origin);
@@ -114,7 +114,7 @@ it('enables trial sales only with explicit opt-in and eight distinct compatible 
         });
         expect(view.transactionId).toBeUndefined();
         const cookie = exchange.headers.get('set-cookie')!.split(';')[0];
-        const disabled = createStagingRuntime({
+        const disabled = createAccountRuntime({
           ...env,
           SCRATCHTREE_EARLY_CHECKOUT_ENABLED: 'false',
         });

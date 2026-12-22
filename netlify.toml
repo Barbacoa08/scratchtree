@@ -20,3 +20,9 @@
   for = "/releases/mac.json"
   [headers.values]
     Cache-Control = "no-cache"
+
+[[redirects]]
+  from = "/payments/*"
+  to = "https://scratchtree-sync-account.netlify.app/payments/:splat"
+  status = 200
+  force = true

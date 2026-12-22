@@ -1,3 +1,4 @@
+import { liveAccount, liveCheckout } from './production';
 const states = [
   'setup',
   'trial',
@@ -171,6 +172,7 @@ function validGrant(value: unknown, subject: string): value is StagingGrant {
 }
 
 export function createStagingAccount(endpoint: string, request = fetch) {
+  const live = endpoint === liveAccount;
   async function post(
     action:
       'status' | 'ready' | 'setup' | 'checkout' | 'manage' | 'cancel-early',
@@ -252,11 +254,14 @@ export function createStagingAccount(endpoint: string, request = fetch) {
       target.username ||
       target.password ||
       (action === 'checkout'
-        ? target.origin !== endpoint ||
+        ? target.origin !== (live ? new URL(liveCheckout).origin : endpoint) ||
           target.pathname !== '/payments/' ||
           !!target.search ||
           !target.hash
-        : target.origin !== 'https://sandbox-customer-portal.paddle.com')
+        : target.origin !==
+          (live
+            ? 'https://customer-portal.paddle.com'
+            : 'https://sandbox-customer-portal.paddle.com'))
     )
       throw new Error('The payment link could not be verified.');
     return target.href;

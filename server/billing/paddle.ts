@@ -1,3 +1,8 @@
+import {
+  paymentPage as resolvePaymentPage,
+  paddleEnvironment,
+  type BillingEnvironment,
+} from './environment';
 import { earlyPaddle, type EarlyBilling } from './early';
 import {
   isAccountKey,
@@ -16,8 +21,6 @@ import {
   type TerminalTransaction,
 } from './service';
 
-const api = 'https://sandbox-api.paddle.com';
-const sandboxPortal = 'https://sandbox-customer-portal.paddle.com';
 const completedEvents = new Set([
   'transaction.completed',
   'transaction.canceled',
@@ -81,7 +84,7 @@ type Reason =
   | 'provider-transport'
   | 'invalid-response'
   | 'api-url'
-  | 'sandbox-config'
+  | 'environment-config'
   | 'quote-mismatch'
   | 'checkout-mismatch'
   | 'checkout-link-mismatch'
@@ -139,24 +142,13 @@ async function verifiedErrorCode(response: Response) {
 }
 
 interface PaddleOptions {
+  environment?: BillingEnvironment;
   early?: Pick<EarlyBilling, 'enabled' | 'catalog'>;
   key: string;
   checkoutUrl?: string;
   catalog: Catalog;
   diagnostic?: (event: Diagnostic) => void;
   fetch?: typeof fetch;
-}
-
-function metadata(value: unknown) {
-  const data = record(value);
-  if (
-    data?.product !== 'scratchtree' ||
-    data.environment !== 'sandbox' ||
-    !isAccountKey(data.account_key) ||
-    !isReservationId(data.reservation_id)
-  )
-    return;
-  return { accountKey: data.account_key, reservationId: data.reservation_id };
 }
 
 function matchesItem(value: unknown, offer: Offer) {
@@ -368,32 +360,40 @@ function terminalFirstFailure(
   );
 }
 
-export function sandboxPaymentPage(value: string | undefined) {
-  if (!value) return;
-  try {
-    const url = new URL(value);
-    if (
-      url.protocol === 'https:' &&
-      url.pathname === '/payments/' &&
-      !url.username &&
-      !url.password &&
-      !url.search &&
-      !url.hash
-    )
-      return url;
-  } catch {
-    // An invalid checkout page disables checkout independently of billing servicing.
-  }
-}
-
 export function createPaddleBilling(options: PaddleOptions) {
   function reject(stage: Stage, reason: Reason): never {
     options.diagnostic?.({ stage, reason });
-    throw Error('Paddle Sandbox checkout validation failed.');
+    throw Error('Paddle checkout validation failed.');
   }
-  if (!options.key.startsWith('pdl_sdbx_apikey_'))
-    reject('configuration', 'sandbox-config');
-  const paymentPage = sandboxPaymentPage(options.checkoutUrl);
+  const environment = options.environment ?? 'sandbox';
+  const {
+    api,
+    portal: portalOrigin,
+    keyPrefix,
+  } = paddleEnvironment[environment];
+  if (!options.key.startsWith(keyPrefix))
+    reject('configuration', 'environment-config');
+  const appCheckout = resolvePaymentPage(options.checkoutUrl, environment);
+  // Paddle-generated transaction links carry _ptxn, whereas the app's
+  // checkout accepts only the short-lived Scratchtree handoff.
+  const paymentPage =
+    environment === 'live' && appCheckout
+      ? new URL('https://pay.barbajoe.tech/pay/')
+      : appCheckout;
+  if (options.checkoutUrl && !paymentPage)
+    reject('configuration', 'environment-config');
+  function metadata(value: unknown) {
+    const data = record(value);
+    if (
+      data?.product !== 'scratchtree' ||
+      data.environment !== environment ||
+      !isAccountKey(data.account_key) ||
+      !isReservationId(data.reservation_id)
+    )
+      return;
+    return { accountKey: data.account_key, reservationId: data.reservation_id };
+  }
+
   const send = options.fetch ?? fetch;
   async function request(path: string, body?: unknown, patch?: 'PATCH') {
     const url = new URL(path, api);
@@ -431,7 +431,7 @@ export function createPaddleBilling(options: PaddleOptions) {
         (paddleCode === 'invalid_field' || paddleCode === 'bad_request')
       )
         throw new InvalidBillingLocation();
-      throw Error('Paddle Sandbox request failed.');
+      throw Error('Paddle request failed.');
     }
     try {
       return record(await response.json());
@@ -503,7 +503,7 @@ export function createPaddleBilling(options: PaddleOptions) {
     reservation: Reservation,
     stage: Stage,
   ) {
-    if (!paymentPage) return reject(stage, 'sandbox-config');
+    if (!paymentPage) return reject(stage, 'environment-config');
     const transactionId = boundCheckout(row, key, reservation);
     const rawUrl = record(row.checkout)?.url;
     if (!transactionId || typeof rawUrl !== 'string')
@@ -917,6 +917,7 @@ export function createPaddleBilling(options: PaddleOptions) {
     early:
       options.early &&
       earlyPaddle(
+        environment,
         options.early,
         one,
         (path) => list(path, true),
@@ -978,7 +979,8 @@ export function createPaddleBilling(options: PaddleOptions) {
         return reject('price-check', 'quote-mismatch');
     },
     async create(key: string, reservation: Reservation) {
-      if (!paymentPage) return reject('transaction-create', 'sandbox-config');
+      if (!paymentPage)
+        return reject('transaction-create', 'environment-config');
       if (!providerId(reservation.customerId, 'ctm'))
         return reject('transaction-create', 'customer-missing');
       return checkout(
@@ -990,7 +992,7 @@ export function createPaddleBilling(options: PaddleOptions) {
           items: [{ price_id: reservation.offer.priceId, quantity: 1 }],
           custom_data: {
             product: 'scratchtree',
-            environment: 'sandbox',
+            environment,
             account_key: key,
             reservation_id: reservation.id,
           },
@@ -1127,8 +1129,8 @@ export function createPaddleBilling(options: PaddleOptions) {
       if (portal.customer_id !== customerId || typeof overview !== 'string')
         throw Error('Paddle did not return a portal link.');
       const url = new URL(overview);
-      if (url.origin !== sandboxPortal || url.username || url.password)
-        throw Error('Invalid sandbox portal link.');
+      if (url.origin !== portalOrigin || url.username || url.password)
+        throw Error('Invalid Paddle portal link.');
       return url.href;
     },
   };

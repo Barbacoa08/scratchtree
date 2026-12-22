@@ -1,5 +1,8 @@
 import { expect, test } from '@playwright/test';
-import { readFileSync } from 'node:fs';
+import { execFileSync } from 'node:child_process';
+import { readFileSync, mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 const payment = 'https://payment.example.invalid/payments/';
 const session = {
   email: 'writer@example.invalid',
@@ -337,3 +340,77 @@ for (const [width, height] of [
     expect(await reachable()).toBe(true);
   });
 }
+test.describe('production checkout', () => {
+  let root: string;
+  test.beforeAll(() => {
+    root = mkdtempSync(join(tmpdir(), 'scratchtree-checkout-'));
+    execFileSync(process.execPath, [
+      'scripts/build-account-site.mjs',
+      '--live',
+      '--output',
+      join(root, 'site'),
+    ]);
+  });
+  test.afterAll(() => {
+    if (root) rmSync(root, { recursive: true, force: true });
+  });
+  for (const scenario of [
+    'live',
+    'wrong-host',
+    'wrong-token',
+    'sandbox-on-live',
+  ] as const)
+    test('isolation — ' + scenario, async ({ page }) => {
+      const url =
+        scenario === 'wrong-host'
+          ? payment
+          : 'https://scratchtree.barbajoe.tech/payments/';
+      const clientToken =
+        scenario === 'wrong-token' ? 'test_fixture' : 'live_' + 'a'.repeat(27);
+      const calls: string[] = [];
+      await page.route('**/*', async (r) => {
+        const dest = r.request().url();
+        if (dest === url) {
+          const base =
+            scenario === 'sandbox-on-live'
+              ? 'deploy/account/public'
+              : join(root, 'site');
+          const csp = readFileSync(join(base, '_headers'), 'utf8').match(
+            /Content-Security-Policy: (.+)/,
+          )?.[1];
+          if (!csp) throw Error('Missing checkout CSP');
+          return r.fulfill({
+            path: join(base, 'payments/index.html'),
+            contentType: 'text/html',
+            headers: { 'Content-Security-Policy': csp },
+          });
+        }
+        if (dest === url + 'payment.js')
+          return r.fulfill({ path: join(root, 'site/payments/payment.js') });
+        if (dest === url + 'session') {
+          calls.push('session');
+          return r.fulfill({ json: { ...session, clientToken } });
+        }
+        if (dest === 'https://cdn.paddle.com/paddle/v2/paddle.js') {
+          calls.push('Paddle');
+          return r.fulfill({
+            contentType: 'application/javascript',
+            body: 'window.Paddle={Initialize(o){if(!o.token.startsWith("live_"))throw Error()},Checkout:{open(){document.title="opened"},close(){}}}',
+          });
+        }
+        return r.abort();
+      });
+      await page.goto(url);
+      if (scenario === 'live') {
+        await page
+          .getByRole('button', { name: 'Continue to Paddle' })
+          .click({ timeout: 3000 });
+        await expect(page).toHaveTitle('opened');
+        expect(calls).toEqual(['session', 'Paddle', 'session']);
+      } else {
+        await expect(page.getByRole('status')).toContainText('unavailable');
+        expect(calls).toEqual(scenario === 'wrong-token' ? ['session'] : []);
+        await expect(page.locator('#purchase')).toBeHidden();
+      }
+    });
+});

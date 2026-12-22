@@ -1,4 +1,20 @@
-# Scratchtree staging accounts
+# Scratchtree account service
+
+## Isolated production deployment
+
+The default build and environment remain Sandbox. Run `node scripts/build-account-site.mjs --live --output <new-directory>` from a clean reviewed checkout for live assets. Publish only prebuilt files and the matching functions to the standalone `scratchtree-sync-account` site. Keep Git builds, deploy previews, and other applications away from this site's credentials. The landing site's fixed `/payments/*` proxy serves the checkout at `https://scratchtree.barbajoe.tech/payments/`. Test the response headers and secure, same-origin session through this address. Neither the shared payment-link site nor the editor handles account secrets.
+
+Set `SCRATCHTREE_BILLING_ENVIRONMENT=live` only on the dedicated published account site. It checks the Netlify site URL, the production Dexie URL in the app configuration, the private lifetime subject, and allowed origins (`https://app.scratchtree.barbajoe.tech` and `tauri://localhost`). Use only user-scoped Dexie authentication here. The production store and account identifiers are separate from Sandbox. Use the live equivalents of the four `SCRATCHTREE_PADDLE_SANDBOX_*` settings below with the prefix `SCRATCHTREE_PADDLE_LIVE_`, the exact public checkout URL above, eight distinct live prices for one product (prefix every price setting below with `SCRATCHTREE_PADDLE_LIVE_` in place of `SCRATCHTREE_PADDLE_`), and a fresh worker secret. Never copy staging identities, reminder settings, or credentials. Limit credentials to the required operations and configure rotation before expiry.
+
+Keep account service, public signup, ordinary checkout, and early checkout off until their respective checks pass. With the service on and public signup off, `SCRATCHTREE_PILOT_SUBJECTS` allows only explicitly listed verified subjects to enroll in addition to the original complimentary user. Removing a pilot entry prevents new enrollment only. To pause sales, disable checkout and early checkout while keeping account access, webhook processing, and reconciliation running. Verify signed provider events, hourly reconciliation, trial timing, payment recovery, account isolation, retention, and device acceptance before opening enrollment. The staging reminder adapter never runs in production.
+
+### Prebuilt live artifact
+
+Use Node 24, the locked dependencies, and esbuild 0.28.1 on PATH. Run `node scripts/package-live-account.mjs --output <new-absolute-directory>`. Inspect the generated static files, bundled runtime, and three functions. From the artifact directory, use the authenticated Netlify CLI with `netlify deploy --no-build --dir public --functions deploy/account/functions --site scratchtree-sync-account` for a draft. Check the project identity first. A preview must return 503 for account requests. After acceptance and authorization, add `--prod` to publish the same artifact. Verify service availability on the published host with the account switch enabled and signup and sales off.
+
+Only the app handoff goes to `/payments/`. Provider transaction links use `https://pay.barbajoe.tech/pay/`. Before enabling sales, confirm domain approval, the shared account default, and recovery for both products. Check the deployed checkout CSP, secure session cookie, POST origin, and token environment from the public hostname. Record the previous deployment and default for rollback.
+
+## Sandbox configuration
 
 Use a dedicated Netlify site with the repository root as the base and `deploy/account` as the package directory. This service runs only on the published deployment of the staging site and rejects Scratchtree’s existing private Dexie database. It uses user-scoped Dexie tokens, a site-local strongly consistent Netlify Blobs store, and Paddle Sandbox. Keep provider values in the staging site’s protected function environment.
 

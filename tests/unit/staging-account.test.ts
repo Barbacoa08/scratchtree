@@ -215,3 +215,22 @@ it.each([
     /could not be verified/,
   );
 });
+
+it('uses the product checkout and live portal only for the production account endpoint', async () => {
+  const api = 'https://scratchtree-sync-account.netlify.app';
+  const checkout = 'https://scratchtree.barbajoe.tech/payments/#one-time';
+  const portal = 'https://customer-portal.paddle.com/session/production';
+  const replies = [
+    checkout,
+    portal,
+    api + '/payments/#wrong',
+    'https://sandbox-customer-portal.paddle.com/session/test',
+  ];
+  const client = createStagingAccount(api, async () =>
+    Response.json({ url: replies.shift() }),
+  );
+  expect(await client.checkout(identity, 'standard-annual')).toBe(checkout);
+  expect(await client.manage(identity)).toBe(portal);
+  await expect(client.checkout(identity, 'standard-annual')).rejects.toThrow();
+  await expect(client.manage(identity)).rejects.toThrow();
+});

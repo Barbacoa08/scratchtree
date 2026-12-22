@@ -70,7 +70,7 @@ export function createDexieVerification(options: DexieOptions) {
         scopes[0] !== 'ACCESS_DB'
       )
         return null;
-      // Only the staging database's verified auth issuer can assert this email.
+      // Only the configured database's verified auth issuer can assert this email.
       // The stable subject stays independent of the buyer's current address.
       if (
         typeof sub !== 'string' ||

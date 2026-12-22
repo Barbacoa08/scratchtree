@@ -102,6 +102,9 @@ clear.addEventListener('click', async () => {
 });
 
 async function begin() {
+  const live = document.documentElement.dataset.billing === 'live';
+  if (live !== (location.origin === 'https://scratchtree.barbajoe.tech'))
+    throw Error();
   if (paddleLink) {
     status.textContent =
       'This payment link cannot open here. Return to Sync account in Scratchtree to review your subscription.';
@@ -123,6 +126,12 @@ async function begin() {
     clear.hidden = response.status !== 409 || !checkoutId;
     return;
   }
+  if (
+    !(live ? /^live_[A-Za-z0-9]{27}$/ : /^test_[A-Za-z0-9_]+$/).test(
+      session.clientToken,
+    )
+  )
+    throw Error();
   document.getElementById('email').textContent = session.email;
   const dollars = new Intl.NumberFormat('en-US', {
     style: 'currency',
@@ -217,7 +226,7 @@ async function begin() {
         script.src = 'https://cdn.paddle.com/paddle/v2/paddle.js';
         script.onload = () => {
           try {
-            window.Paddle.Environment.set('sandbox');
+            if (!live) window.Paddle.Environment.set('sandbox');
             window.Paddle.Initialize({
               token: session.clientToken,
               eventCallback(event) {

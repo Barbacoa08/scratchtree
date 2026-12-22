@@ -59,3 +59,30 @@ it('packages policy pages and payment links in the isolated account staging site
     rmSync(root, { recursive: true, force: true });
   }
 });
+it('builds the production checkout separately with live-only headers, a neutral notice, and a fixed proxy', () => {
+  const tmp = mkdtempSync(join(tmpdir(), 'scratchtree-live-account-'));
+  const dist = join(tmp, 'dist');
+  try {
+    execFileSync(
+      process.execPath,
+      ['scripts/build-account-site.mjs', '--live', '--output', dist],
+      { stdio: 'pipe' },
+    );
+    const html = readFileSync(join(dist, 'payments/index.html'), 'utf8');
+    expect(html).not.toMatch(/sandbox|test payment/i);
+    expect(html).toContain('data-billing="live"');
+    const headers = readFileSync(join(dist, '_headers'), 'utf8');
+    expect(headers).not.toContain('sandbox');
+    expect(headers).toContain('frame-src https://buy.paddle.com;');
+    expect(headers).toContain('https://api.paddle.com');
+    expect(headers).toContain('https://create-checkout.paddle.com');
+    expect(headers).toContain('no-store');
+    const config = readFileSync('netlify.toml', 'utf8');
+    expect(config).toContain('from = "/payments/*"');
+    expect(config).toContain(
+      'to = "https://scratchtree-sync-account.netlify.app/payments/:splat"',
+    );
+  } finally {
+    rmSync(tmp, { recursive: true, force: true });
+  }
+});

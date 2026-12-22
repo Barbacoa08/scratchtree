@@ -13,11 +13,12 @@ export default async function billingHourly(
   const url = new URL('/.netlify/functions/billing-reconcile', site);
   if (
     url.protocol !== 'https:' ||
-    (process.env.SCRATCHTREE_PADDLE_CHECKOUT_URL &&
+    (process.env.SCRATCHTREE_BILLING_ENVIRONMENT !== 'live' &&
+      process.env.SCRATCHTREE_PADDLE_CHECKOUT_URL &&
       url.origin !==
         new URL(process.env.SCRATCHTREE_PADDLE_CHECKOUT_URL).origin)
   )
-    throw Error('Invalid staging billing worker origin.');
+    throw Error('Invalid billing worker origin.');
   const response = await fetch(url, {
     method: 'POST',
     headers: { Authorization: `Bearer ${secret}` },
@@ -25,6 +26,6 @@ export default async function billingHourly(
     signal: AbortSignal.timeout(7000),
   });
   if (response.status !== 202)
-    throw Error('The staging billing worker was not dispatched.');
+    throw Error('The billing worker was not dispatched.');
   return new Response(null, { status: 204 });
 }
