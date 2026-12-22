@@ -179,3 +179,35 @@ test('blocked Paddle script leaves accessible recovery guidance', async ({
     page.getByRole('link', { name: 'support@barbajoe.tech' }),
   ).toBeVisible();
 });
+
+for (const [width, height] of [
+  [1280, 720],
+  [360, 640],
+]) {
+  test(`Paddle overlay fills the viewport for card verification at ${width}px`, async ({
+    page,
+  }) => {
+    await page.setViewportSize({ width, height });
+    await intercept(page);
+    await page.goto(base + '?_ptxn=' + txn);
+    await expect(page.getByRole('status')).toContainText('opened');
+    await page.evaluate(() => {
+      // Paddle's injected stylesheet can be blocked by the site's style policy.
+      const overlay = document.createElement('iframe');
+      overlay.className = 'paddle-frame paddle-frame-overlay';
+      overlay.name = 'paddle_frame';
+      document.body.append(overlay);
+    });
+    const overlay = page.locator('iframe[name=paddle_frame]');
+    await expect(overlay).toHaveCSS('position', 'fixed');
+    expect(await overlay.boundingBox()).toEqual({ x: 0, y: 0, width, height });
+    const canReachStatus = () =>
+      page.getByRole('status').evaluate((el) => {
+        const { x, y, width, height } = el.getBoundingClientRect();
+        return document.elementFromPoint(x + width / 2, y + height / 2) === el;
+      });
+    expect(await canReachStatus()).toBe(false);
+    await overlay.evaluate((el) => el.remove());
+    expect(await canReachStatus()).toBe(true);
+  });
+}
