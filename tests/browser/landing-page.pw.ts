@@ -32,8 +32,8 @@ for (const origin of [
     context,
     page,
   }) => {
-    const config = readFileSync('netlify.toml', 'utf8');
-    const csp = /Content-Security-Policy = "([^"]+)"/.exec(config)?.[1];
+    const config = readFileSync(join(outputRoot, 'dist', '_headers'), 'utf8');
+    const csp = /^\/\n  Content-Security-Policy: (.+)$/m.exec(config)?.[1];
     if (!csp) throw new Error('Landing page is missing its content policy.');
     const unexpected: string[] = [];
     const navigations: string[] = [];
