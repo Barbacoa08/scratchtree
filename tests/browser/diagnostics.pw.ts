@@ -529,6 +529,10 @@ test('History jumps between retained problems without scrolling the results cont
   await b(/1 error/).press('Enter');
   await expect(current).toContainText('Error');
   await expect(current).toBeInViewport();
+  for (const edge of ['left', 'right', 'bottom']) {
+    await expect(current).toHaveCSS(`border-${edge}-width`, '0px');
+  }
+  await expect(current).toHaveCSS('box-shadow', 'none');
   await expect(dialog.getByText('Local writes recovered')).toBeInViewport();
   await b(/1 slow save/).click();
   await expect(current).toContainText('Slow save');
