@@ -7,13 +7,13 @@ const token = document.currentScript.dataset.token;
 
 function openLink() {
   const products = document.getElementById('products');
-  if (products && !location.search && !location.hash) {
+  const params = new URLSearchParams(location.search);
+  if (products && !params.has('_ptxn') && !params.has('_paction')) {
     document.getElementById('payment-link').remove();
-    document.title = 'Software subscriptions · barbajoe.tech';
+    document.title = 'Software subscriptions & payments · barbajoe.tech';
     return;
   }
   products?.remove();
-  const params = new URLSearchParams(location.search);
   const ids = params.getAll('_ptxn');
   const actions = params.getAll('_paction');
   const valid =

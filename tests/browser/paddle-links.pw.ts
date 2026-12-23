@@ -114,43 +114,45 @@ async function intercept(
   return requests;
 }
 
-test('the live home page explains both products without opening checkout', async ({
-  page,
-}) => {
-  const requests = await intercept(page, { live: true, site: liveBase });
-  await page.setViewportSize({ width: 320, height: 640 });
-  await page.goto(new URL('/?_ptxn=' + txn, liveBase).href);
+async function expectProducts(page: Page) {
   await expect(page.getByRole('heading', { level: 1 })).toHaveText(
-    'Software subscriptions',
+    'Software subscriptions & payments',
   );
-  for (const [product, host, coverage, plans] of [
+  const bounds = await page.locator('main').evaluate((main) => {
+    const { left, right, width } = main.getBoundingClientRect();
+    return { left, right: document.documentElement.clientWidth - right, width };
+  });
+  expect(Math.min(bounds.left, bounds.right)).toBeGreaterThanOrEqual(12);
+  expect(bounds.width).toBeLessThanOrEqual(960);
+  await expect(page.locator('header')).toContainText(
+    'shared billing page for Our List Household and Scratchtree Sync',
+  );
+  for (const [name, host, description, app, support] of [
     [
-      'Scratchtree',
-      'scratchtree',
-      'one person',
-      [
-        ['Standard', '2', '18'],
-        ['Generous', '3', '20'],
-      ],
-    ],
-    [
-      'Our List',
+      'Our List Household',
       'our-list',
       'up to four people',
-      [
-        ['Standard', '2', '18'],
-        ['Generous', '3', '20'],
-      ],
+      'https://our-list.barbajoe.tech/',
+      'settings',
     ],
-  ] as const) {
-    const section = page.getByRole('region', { name: product, exact: true });
-    await expect(section).toContainText(coverage);
-    for (const [plan, monthly, yearly] of plans) {
-      await expect(section).toContainText(
-        plan + ' US$' + monthly + ' per month or US$' + yearly + ' per year',
-      );
-    }
-    for (const route of ['pricing', 'privacy', 'terms', 'refunds']) {
+    [
+      'Scratchtree Sync',
+      'scratchtree',
+      'Scratchtree is a note-taking application. A subscription provides cloud storage and automatic synchronization of notes.',
+      'https://app.scratchtree.barbajoe.tech/',
+      'support',
+    ],
+  ]) {
+    const section = page.getByRole('article', { name });
+    await expect(section).toContainText(description);
+    const icon = section.locator('img');
+    await expect(icon).toHaveAttribute('src', /^data:image\//);
+    await icon.evaluate((image: HTMLImageElement) => image.decode());
+    await expect(section.getByRole('link', { name: /^Open / })).toHaveAttribute(
+      'href',
+      app,
+    );
+    for (const route of ['pricing', 'terms', 'privacy', 'refunds']) {
       await expect(
         section.getByRole('link', { name: new RegExp(route, 'i') }),
       ).toHaveAttribute(
@@ -158,20 +160,44 @@ test('the live home page explains both products without opening checkout', async
         'https://' + host + '.barbajoe.tech/' + route + '/',
       );
     }
+    await expect(
+      page.locator(
+        'footer a[href="https://' + host + '.barbajoe.tech/' + support + '/"]',
+      ),
+    ).toBeVisible();
   }
-  await expect(page.getByRole('region', { name: 'Scratchtree' })).toContainText(
-    'not yet available',
+  await expect(page.getByRole('link', { name: 'Download' })).toHaveAttribute(
+    'href',
+    'https://scratchtree.barbajoe.tech/',
   );
-  await expect(page.getByRole('region', { name: 'Our List' })).toContainText(
-    'shopping list',
-  );
+  const table = page.getByRole('table', { name: 'Subscription pricing' });
   await expect(
-    page.getByRole('link', { name: 'support@barbajoe.tech' }),
-  ).toHaveAttribute('href', 'mailto:support@barbajoe.tech');
-  await expect(page.locator('script, iframe, form')).toHaveCount(0);
+    table.getByRole('row', { name: /Standard/ }).getByRole('cell'),
+  ).toHaveText(['US$2', 'US$18']);
+  await expect(
+    table.getByRole('row', { name: /Generous/ }).getByRole('cell'),
+  ).toHaveText(['US$3', 'US$20']);
+  await expect(
+    page.locator('a[href^="mailto:"], form, iframe, button, [contenteditable]'),
+  ).toHaveCount(0);
+  await expect(page.locator('body')).not.toContainText(
+    /coming soon|not yet available|support@|invalid|enable JavaScript/i,
+  );
   expect(
-    await page.evaluate(() => document.documentElement.scrollWidth),
-  ).toBeLessThanOrEqual(320);
+    await page.evaluate(
+      () => document.documentElement.scrollWidth <= window.innerWidth,
+    ),
+  ).toBe(true);
+}
+
+test('the live home page explains both products without opening checkout', async ({
+  page,
+}) => {
+  const requests = await intercept(page, { live: true, site: liveBase });
+  await page.setViewportSize({ width: 320, height: 640 });
+  await page.goto(new URL('/?_ptxn=' + txn, liveBase).href);
+  await expectProducts(page);
+  await expect(page.locator('script')).toHaveCount(0);
   expect(requests).toEqual([]);
 });
 
@@ -247,9 +273,7 @@ test('blocked Paddle script leaves accessible recovery guidance', async ({
   await intercept(page, { blocked: true });
   await page.goto(base + '?_ptxn=' + txn);
   await expect(page.getByRole('status')).toContainText('could not load');
-  await expect(
-    page.getByRole('link', { name: 'support@barbajoe.tech' }),
-  ).toBeVisible();
+  await expect(page.getByRole('link', { name: 'Get help' })).toBeVisible();
 });
 
 for (const [width, height] of [
@@ -351,49 +375,45 @@ for (const live of [true, false]) {
   });
 }
 
-test('bare live payment path identifies both digital subscriptions and their prices without starting payment', async ({
+for (const suffix of [
+  '',
+  '?source=review',
+  '#help',
+  '?utm_source=example#help',
+]) {
+  test(
+    'informational live visit keeps the plans and avoids Paddle ' + suffix,
+    async ({ page }) => {
+      const requests = await intercept(page, { live: true, site: liveBase });
+      await page.setViewportSize({ width: 320, height: 640 });
+      await page.goto(liveBase + suffix);
+      await expectProducts(page);
+      await expect(page.locator('#payment-link')).toHaveCount(0);
+      expect(requests).toEqual([]);
+    },
+  );
+}
+
+test('invalid live transactions and incomplete recovery requests cannot open checkout', async ({
   page,
 }) => {
   const requests = await intercept(page, { live: true, site: liveBase });
-  const productMarkup = readFileSync(join(directory, 'pay/index.html'), 'utf8');
-  expect(productMarkup).toContain('<div id="products">');
-  expect(productMarkup).toContain('Our List Household');
-  expect(productMarkup).toContain('Scratchtree Sync');
-  await page.setViewportSize({ width: 320, height: 640 });
-  for (const path of [liveBase, new URL('/', liveBase).href]) {
-    await page.goto(path);
-    await expect(page.getByRole('heading', { level: 1 })).toHaveText(
-      'Software subscriptions',
+  for (const suffix of [
+    '?_ptxn=invalid',
+    '?_ptxn=',
+    '?_paction=recovery',
+    '?_ptxn=' + txn + '&_ptxn=' + txn,
+    '?_ptxn=' + txn + '&_paction=unknown',
+  ]) {
+    await page.goto(liveBase + suffix);
+    await expect(page.getByRole('status')).toContainText('invalid');
+    await expect(page.getByRole('link', { name: 'Get help' })).toHaveAttribute(
+      'href',
+      'https://pay.barbajoe.tech/#help',
     );
-    await expect(page.locator('main')).toContainText('cloud sync software');
-    for (const product of ['Our List', 'Scratchtree']) {
-      const area = page.getByRole('region', { name: product, exact: true });
-      await expect(area).toContainText(
-        'Standard US$2 per month or US$18 per year',
-      );
-      await expect(area).toContainText(
-        'Generous US$3 per month or US$20 per year',
-      );
-      await expect(
-        area.getByRole('link', { name: 'View ' + product }),
-      ).toHaveAttribute(
-        'href',
-        product === 'Our List'
-          ? 'https://our-list.barbajoe.tech/'
-          : 'https://scratchtree.barbajoe.tech/',
-      );
-    }
-    await expect(page.locator('main')).not.toContainText(
-      /invalid|Enable JavaScript/,
-    );
-    await expect(page.locator('form,iframe')).toHaveCount(0);
-    expect(
-      await page.evaluate(() => document.documentElement.scrollWidth),
-    ).toBeLessThanOrEqual(320);
+    await expect(page.locator('#products')).toHaveCount(0);
+    expect(page.url()).toBe(liveBase);
   }
-  await page.goto(liveBase + '?_ptxn=invalid');
-  await expect(page.getByRole('status')).toContainText('invalid');
-  await expect(page.locator('body')).not.toContainText(/Our List|Scratchtree/);
   expect(requests).toEqual([]);
 });
 
@@ -404,13 +424,11 @@ test.describe('static subscription information', () => {
   }) => {
     const requests = await intercept(page, { live: true, site: liveBase });
     await page.goto(liveBase);
-    await expect(page.getByRole('region', { name: 'Our List' })).toBeVisible();
+    await expect(page.getByRole('article')).toHaveCount(2);
     await expect(
-      page.getByRole('region', { name: 'Scratchtree' }),
+      page.getByRole('table', { name: 'Subscription pricing' }),
     ).toBeVisible();
-    await expect(
-      page.getByText('US$2 per month or US$18 per year', { exact: false }),
-    ).toHaveCount(2);
+    await expect(page.getByText(/enable JavaScript/)).toBeVisible();
     expect(requests).toEqual([]);
   });
 });
