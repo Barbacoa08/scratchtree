@@ -9,7 +9,7 @@ import { prepareSyncNetwork, verifyWebPageRelease } from './browser-offline';
 import type { Repository } from './workspace';
 import type { AuthPort, SyncPort } from '../sync/service-types';
 import type { StagingBillingPort } from '../sync/staging-account';
-import { stagingSyncConfiguration } from '../sync/staging-configuration';
+import { syncProfile } from '../sync/sync-profile';
 import type { WorkspaceController } from '../workspace/controller';
 
 export interface WebWorkspace {
@@ -49,16 +49,16 @@ export async function openWebWorkspace(
     await verifyWebPageRelease();
     signal.throwIfAborted();
     await db.open();
-    const staging = stagingSyncConfiguration;
-    if (staging) {
+    const profile = syncProfile;
+    if (profile) {
       const backup = createBrowserBackupFiles(db);
       try {
         const { PersistentSession } = await import('../sync/session');
         const session = await PersistentSession.open({
-          ...staging,
+          ...profile,
           files: backup,
           signal,
-          prepareTransport: () => prepareSyncNetwork(staging.policy.id),
+          prepareTransport: () => prepareSyncNetwork(profile.policy.id),
         });
         return {
           repository: session.repository,

@@ -1,9 +1,12 @@
 import { expect, test, type BrowserContext, type Page } from '@playwright/test';
 
-const database = process.env.SCRATCHTREE_STAGING_DATABASE_URL;
+const liveBuild = process.env.SCRATCHTREE_TEST_SYNC_PROFILE;
+const database = liveBuild
+  ? 'https://z9hvfxrwq.dexie.cloud'
+  : process.env.SCRATCHTREE_STAGING_DATABASE_URL;
 test.skip(
-  !process.env.SCRATCHTREE_TEST_STAGING_SYNC,
-  'Requires the isolated staging browser artifact.',
+  !liveBuild && !process.env.SCRATCHTREE_TEST_STAGING_SYNC,
+  'Requires an isolated sync-enabled browser artifact.',
 );
 
 test('a worker-controlled local editor contacts Dexie only after opt-in', async ({
@@ -18,7 +21,9 @@ test('a worker-controlled local editor contacts Dexie only after opt-in', async 
   if (process.env.SCRATCHTREE_WEB_TEST_UPGRADE_BUILD)
     await context.request.post('/__test_release/b');
   const { endpoint, requests } = await observeOtp(context);
-  await page.goto('/');
+  const response = await page.goto('/');
+  const policy = await response?.headerValue('content-security-policy');
+  expect(policy).toContain("connect-src 'self'");
   await expect(page.getByText('Ready to reopen offline')).toBeVisible();
   expect(await page.evaluate(() => !!navigator.serviceWorker.controller)).toBe(
     true,
@@ -55,7 +60,9 @@ test('a previously installed local shell upgrades in place before requesting OTP
   );
   const { endpoint, requests } = await observeOtp(context);
   await context.request.post('/__test_release/a');
-  await page.goto('/');
+  const response = await page.goto('/');
+  const policy = await response?.headerValue('content-security-policy');
+  expect(policy).toContain("connect-src 'self'");
   await expect(page.getByText('Ready to reopen offline')).toBeVisible();
   await expect(
     page.getByRole('button', { name: 'Sign in / sign up' }),
@@ -93,7 +100,9 @@ test('an online editor retains its old network policy until it adopts the staged
   );
   const { codesSent } = await observeOtp(context);
   await context.request.post('/__test_release/a');
-  await page.goto('/');
+  const response = await page.goto('/');
+  const policy = await response?.headerValue('content-security-policy');
+  expect(policy).toContain("connect-src 'self'");
   await expect(page.getByText('Ready to reopen offline')).toBeVisible();
   const composer = page.getByRole('textbox', { name: 'New note Markdown' });
   const release = page.locator('meta[name="scratchtree-release"]');
@@ -131,6 +140,16 @@ test('an online editor retains its old network policy until it adopts the staged
 
 async function observeOtp(context: BrowserContext) {
   if (!database) throw Error('Set the disposable Dexie URL.');
+  // Fail closed before navigation. Only loopback and the two intercepted,
+  // synthetic SDK responses below are allowed in production-profile tests.
+  if (liveBuild) {
+    await context.route('**/*', (route) =>
+      new URL(route.request().url()).hostname === '127.0.0.1'
+        ? route.continue()
+        : route.abort(),
+    );
+    await context.routeWebSocket('**/*', (socket) => socket.close());
+  }
   const endpoint = new URL('/token', database).href;
   const requests: string[] = [];
   let successfulChallenges = 0;
@@ -153,7 +172,7 @@ async function observeOtp(context: BrowserContext) {
     successfulChallenges++;
     expect(request.postDataJSON()).toMatchObject({
       grant_type: 'otp',
-      intent: 'register',
+      intent: liveBuild === 'login' ? 'login' : 'register',
       email: 'synthetic@example.test',
     });
     await route.fulfill({
@@ -194,7 +213,12 @@ async function observeOtp(context: BrowserContext) {
 }
 
 async function requestAndCancelOtp(page: Page) {
-  await page.getByRole('button', { name: 'Sign in / sign up' }).click();
+  const action = page.getByRole('button', {
+    name: liveBuild === 'login' ? 'Sign in' : 'Sign in / sign up',
+    exact: true,
+  });
+  await expect(action).toBeVisible();
+  await action.click();
   const dialog = page.getByRole('dialog');
   await dialog
     .getByRole('textbox', { name: 'Email address' })
@@ -205,4 +229,5 @@ async function requestAndCancelOtp(page: Page) {
   ).toBeEnabled();
   await dialog.getByRole('button', { name: 'Cancel' }).click();
   await expect(dialog).toHaveCount(0);
+  await expect(action).toBeFocused();
 }

@@ -6,7 +6,7 @@ import { defineConfig } from 'vite';
 import { sveltekit } from '@sveltejs/kit/vite';
 import adapter from '@sveltejs/adapter-static';
 import { diagnosticsConfig } from './scripts/diagnostics.mjs';
-import { stagingSyncConfig } from './scripts/staging-sync.mjs';
+import { liveSyncConfig, stagingSyncConfig } from './scripts/staging-sync.mjs';
 
 function timingSource() {
   const git = (...args: string[]) =>
@@ -48,12 +48,17 @@ function timingSource() {
 
 export default defineConfig(({ mode }) => {
   const stagingWeb = mode === 'public-web-staging';
-  const publicWeb = mode === 'public-web' || stagingWeb;
+  const syncWeb = mode === 'public-web-sync';
+  const publicWeb = mode === 'public-web' || stagingWeb || syncWeb;
+  if (mode === 'mac-sync' && process.platform !== 'darwin')
+    throw Error('The direct-download sync profile requires macOS.');
   const nativeProbe = mode === 'native-sync-probe';
   const staging =
     stagingWeb || nativeProbe ? stagingSyncConfig(process.env) : null;
   if ((stagingWeb || nativeProbe) && !staging)
     throw new Error('The staging build requires staging service URLs.');
+  const account =
+    syncWeb || mode === 'mac-sync' ? liveSyncConfig(process.env) : staging;
   const moveTiming = mode === 'move-timing';
   const sidebarTiming = mode === 'sidebar-timing';
   const timing = moveTiming || sidebarTiming;
@@ -63,7 +68,7 @@ export default defineConfig(({ mode }) => {
   const reporting = !timing && !staging ? diagnosticsConfig(process.env) : null;
   return {
     define: {
-      SCRATCHTREE_STAGING_SYNC: JSON.stringify(staging),
+      SCRATCHTREE_SYNC_PROFILE: JSON.stringify(account),
       SCRATCHTREE_LOCATION_ENABLED: JSON.stringify(
         process.env.SCRATCHTREE_SENTRY_LOCATION === 'confirmed',
       ),
@@ -91,7 +96,7 @@ export default defineConfig(({ mode }) => {
             ),
           ),
           ...(publicWeb &&
-            !staging && {
+            !account && {
               'dexie-cloud-addon': fileURLToPath(
                 new URL(
                   './src/lib/platform/browser-cloud-disabled.ts',
@@ -108,7 +113,7 @@ export default defineConfig(({ mode }) => {
         adapter: adapter({
           fallback: 'index.html',
           pages:
-            timing || stagingWeb
+            timing || stagingWeb || syncWeb
               ? `.projects/${mode}-dist`
               : publicWeb
                 ? 'public-web-dist'

@@ -3247,7 +3247,9 @@
                 ? 'Finish sync setup'
                 : authState.authenticated
                   ? 'Sign out'
-                  : 'Sign in / sign up'}</button
+                  : billing && !authState.registrationAvailable
+                    ? 'Sign in'
+                    : 'Sign in / sign up'}</button
             >
             {#if authState.phase === 'signing-out'}
               <p role="status">Signing out…</p>

@@ -1,7 +1,14 @@
 import { createHash } from 'node:crypto';
 
-const privateDatabase = 'https://z9hvfxrwq.dexie.cloud';
-const privateAccount = 'https://scratchtree.netlify.app';
+import { cloudConfiguration } from '../src/lib/sync/configuration.ts';
+import {
+  liveAccount,
+  liveCheckout,
+  liveEditor,
+} from '../src/lib/sync/production.ts';
+
+const privateDatabase = cloudConfiguration.databaseUrl;
+const privateAccount = new URL(cloudConfiguration.accountCheckUrl).origin;
 
 /** @param {string | undefined} input */
 function httpsOrigin(input) {
@@ -25,12 +32,17 @@ export function stagingSyncConfig(env) {
   if (
     !/^[a-z0-9-]+\.dexie\.cloud$/.test(database.hostname) ||
     database.port ||
-    [privateDatabase, privateAccount].some((origin) =>
-      [database.origin, account.origin].includes(origin),
+    account.hostname.endsWith('.') ||
+    [
+      privateDatabase,
+      privateAccount,
+      liveAccount,
+      liveCheckout,
+      liveEditor,
+    ].some((origin) =>
+      [database.hostname, account.hostname].includes(new URL(origin).hostname),
     ) ||
-    account.origin === database.origin ||
-    account.hostname === 'app.scratchtree.barbajoe.tech' ||
-    account.hostname === 'scratchtree.barbajoe.tech'
+    account.hostname === database.hostname
   )
     throw new Error(
       'Use a disposable Dexie database and a separate staging account origin.',
@@ -39,16 +51,38 @@ export function stagingSyncConfig(env) {
     throw new Error(
       'Set SCRATCHTREE_STAGING_REGISTRATION to off to disable new registration.',
     );
+  return syncConfig(database.origin, account.origin, registration !== 'off');
+}
+
+/** @param {NodeJS.ProcessEnv} env */
+export function liveSyncConfig(env) {
+  if (
+    env.SCRATCHTREE_STAGING_DATABASE_URL ||
+    env.SCRATCHTREE_STAGING_ACCOUNT_URL ||
+    env.SCRATCHTREE_STAGING_REGISTRATION ||
+    env.SCRATCHTREE_STAGING_BUNDLE_ID
+  )
+    throw Error(
+      'Remove staging settings before preparing the production sync profile.',
+    );
+  const registration = env.SCRATCHTREE_LIVE_REGISTRATION;
+  if (registration && registration !== 'on' && registration !== 'off')
+    throw Error('Set SCRATCHTREE_LIVE_REGISTRATION to on or off.');
+  return syncConfig(privateDatabase, liveAccount, registration === 'on');
+}
+
+/** @param {string} databaseOrigin @param {string} accountOrigin @param {boolean} register */
+function syncConfig(databaseOrigin, accountOrigin, register) {
   const policy = {
-    databaseOrigin: database.origin,
-    accountOrigin: account.origin,
+    databaseOrigin,
+    accountOrigin,
     // Increment when the app requires a new route or a changed request contract.
-    protocol: 1,
+    protocol: 2,
   };
   return {
-    databaseUrl: database.origin,
-    accountUrl: account.origin,
-    register: registration !== 'off',
+    databaseUrl: databaseOrigin,
+    accountUrl: accountOrigin,
+    register,
     policy: {
       ...policy,
       id: createHash('sha256').update(JSON.stringify(policy)).digest('hex'),

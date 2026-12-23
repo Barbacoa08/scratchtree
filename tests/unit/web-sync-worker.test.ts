@@ -45,6 +45,7 @@ it('passes only configured account, SDK, and verification requests to the networ
     [accountOrigin + '/api/account/setup', 'POST'],
     [accountOrigin + '/api/account/checkout', 'POST'],
     [accountOrigin + '/api/account/manage', 'POST'],
+    [accountOrigin + '/api/account/cancel-early', 'POST'],
     [databaseOrigin + '/token', 'POST'],
     [databaseOrigin + '/sync', 'POST'],
     [databaseOrigin + '/my/notes?epoch=one', 'GET'],
@@ -58,6 +59,9 @@ it('passes only configured account, SDK, and verification requests to the networ
     ['https://other.example.test/token', 'POST'],
     [accountOrigin + '/api/account/status?other=1', 'POST'],
     [accountOrigin + '/api/account/status', 'GET'],
+    [accountOrigin + '/api/account/cancel-early', 'GET'],
+    [accountOrigin + '/api/account/cancel-early?other=1', 'POST'],
+    [accountOrigin + '/api/account/webhook', 'POST'],
     [accountOrigin + '/unrelated', 'POST'],
     [databaseOrigin + '/token/extra', 'POST'],
     [databaseOrigin + '/my/users', 'GET'],
@@ -65,5 +69,5 @@ it('passes only configured account, SDK, and verification requests to the networ
     [databaseOrigin + '/all/notes', 'GET'],
   ])
     expect((await installed.fetch(url, method)).status).toBe(503);
-  expect(installed.network).toHaveBeenCalledTimes(9);
+  expect(installed.network).toHaveBeenCalledTimes(10);
 });

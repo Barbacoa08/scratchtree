@@ -120,9 +120,7 @@ createServer(async (request, response) => {
       }
       bytes = name === '/index.html' ? html : JSON.stringify(manifest);
     }
-    const headers = process.env.SCRATCHTREE_WEB_TEST_BUILD
-      ? ''
-      : await readFile(resolve(installed, '_headers'), 'utf8');
+    const headers = await readFile(resolve(installed, '_headers'), 'utf8');
     const contentSecurityPolicy = /^\s*Content-Security-Policy:\s*(.+)$/m.exec(
       headers,
     )?.[1];
