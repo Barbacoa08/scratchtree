@@ -38,9 +38,22 @@ if ((await readdir(root)).length)
   throw Error('Choose an empty directory for the standalone payment site.');
 await mkdir(target);
 const source = 'deploy/payment-links';
-const products = live
-  ? await readFile(join(source, 'products.html'), 'utf8')
-  : '';
+async function liveProducts() {
+  const markup = await readFile(join(source, 'products.html'), 'utf8');
+  // Embed local artwork so the standalone page never requests app assets.
+  const list = await readFile(join(source, 'our-list-icon.svg'));
+  const tree = await readFile('src-tauri/icons/linux-128.png');
+  return markup
+    .replace(
+      'OUR_LIST_ICON',
+      'data:image/svg+xml;base64,' + list.toString('base64'),
+    )
+    .replace(
+      'SCRATCHTREE_ICON',
+      'data:image/png;base64,' + tree.toString('base64'),
+    );
+}
+const products = live ? await liveProducts() : '';
 function withProducts(page) {
   const slot = '<!-- LIVE_PRODUCTS -->';
   if (page.split(slot).length !== 2)
