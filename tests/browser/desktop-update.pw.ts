@@ -16,6 +16,7 @@ test('local-only users get a manual check without a startup or hourly request', 
   await expect(dialog.getByRole('status')).toHaveText(
     'Scratchtree is up to date.',
   );
+  expect((await dialog.boundingBox())!.y).toBe(32);
   await page.keyboard.press('Escape');
   await expect(editor).toBeFocused();
 });

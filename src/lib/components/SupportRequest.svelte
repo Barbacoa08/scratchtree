@@ -115,7 +115,6 @@
 </script>
 
 <form autocomplete="off" onsubmit={submit} oninput={edit}>
-  <h3 tabindex="-1">Contact support</h3>
   {#if !configured}<p>
       In-app support is unavailable in this build. You can write to
       support@barbajoe.tech.
@@ -179,31 +178,34 @@
         address. Backups and correspondence may last longer.
       </p>
     </details>
-    <div class="send">
-      <button
-        class="primary"
-        aria-describedby="support-retention"
-        disabled={!configured ||
-          busy ||
-          !message.trim() ||
-          (reply && !email.trim())}
-        >{busy
-          ? 'Sending…'
-          : retry
-            ? 'Retry'
-            : selected.length === 0
-              ? 'Send message'
-              : selected.length === 1
-                ? 'Send with session'
-                : 'Send with sessions'}</button
-      >
-    </div>
   </fieldset>
+  <div class="send">
+    <button
+      class="primary"
+      aria-describedby="support-retention"
+      disabled={!configured ||
+        busy ||
+        !message.trim() ||
+        (reply && !email.trim())}
+      >{busy
+        ? 'Sending…'
+        : retry
+          ? 'Retry'
+          : selected.length === 0
+            ? 'Send message'
+            : selected.length === 1
+              ? 'Send with session'
+              : 'Send with sessions'}</button
+    >
+  </div>
   <p role="status">{status}</p>
 </form>
 
 <style>
   form {
+    display: flex;
+    flex-direction: column;
+    min-height: 0;
     overflow-wrap: anywhere;
   }
   form fieldset {
@@ -211,6 +213,15 @@
     margin: 0;
     border: none;
     padding: 0;
+  }
+  form > fieldset {
+    min-height: 4rem;
+    overflow: auto;
+    padding: 0.25rem;
+  }
+  /* Keep the live region exposed before its first announcement. */
+  form > p[role='status']:empty {
+    margin: 0;
   }
   form label {
     display: block;

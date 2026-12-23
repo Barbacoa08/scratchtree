@@ -18,17 +18,16 @@ test('offline editor offers local totals without analytics and keeps diagnostics
   await button('Save note').click();
   await expect(page.getByText('Synthetic🌳', { exact: true })).toBeVisible();
   await button('Show Help & support').click();
-  await button('Privacy & diagnostics').click();
   await button('Sharing preferences').click();
   await expect(page.getByRole('switch').first()).not.toBeChecked();
-  await button('Overview').click();
+  await button('Done').click();
   await button('Storage').click();
   const dialog = page.getByRole('dialog');
   await expect(dialog.getByText('13 B', { exact: true })).toBeVisible();
   await expect(dialog.getByText('Estimated backup size')).toBeVisible();
   await button('Done').click();
   await page.reload();
-  await expect(button('Privacy & diagnostics')).toBeVisible();
+  await expect(button('Contact support')).toBeVisible();
   expect(outside).toEqual([]);
   expect(
     await page.evaluate(() =>
@@ -100,7 +99,8 @@ test('installed editor sends classified failures and explicit feedback through s
   await expect.poll(() => posts.length).toBe(1);
   await fault();
   await page.getByRole('switch', { name: 'Share app health' }).click();
-  await button('Overview').click();
+  await button('Done').click();
+  await button('Show Help & support').click();
   await button('Contact support').click();
   await page.getByLabel('What happened?').fill('Synthetic support message');
   await button('Send message').click();
@@ -173,7 +173,6 @@ test('location alone uses the health project without linking device or report de
   await location.click();
   await page.reload();
   await page.getByRole('button', { name: 'Show Help & support' }).click();
-  await page.getByRole('button', { name: 'Privacy & diagnostics' }).click();
   await page.getByRole('button', { name: 'Sharing preferences' }).click();
   await expect(location).not.toBeChecked();
   expect(posts).toHaveLength(1);

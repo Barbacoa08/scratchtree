@@ -188,7 +188,7 @@ Open **?** in the title bar for **Help & support**. Choose **Start troubleshooti
 
 The session records timings, errors, and changes such as selecting notes, entering trees, moving focus, and assigning colors. It distinguishes keyboard and pointer actions without recording keys, note text, identifiers, or screenshots. Select a warning or error count to jump to the next matching step. A slow sync or a lost foreground connection is a warning. Repeated automatic failures show an attempt count. A manual retry gets its own entry, and a later confirmation records recovery. Sessions stay on this device unless you explicitly attach one to a support request.
 
-Open **Privacy & diagnostics** in Help for four options.
+In **Help & support**, choose any of the four buttons under **Privacy & diagnostics** to open its dialog directly.
 
 - **Sharing preferences** controls automatic reports. App health, approximate location, and storage trends start off and can be changed independently.
 - **History** shows troubleshooting sessions and recent problems. It keeps up to 20 sessions for seven days, with the latest 500 events from each. Clearing history also stops any active session.

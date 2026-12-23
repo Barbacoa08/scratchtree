@@ -7,6 +7,7 @@
     eventCount,
     type Troubleshooting,
   } from '../diagnostics/model';
+  import { diagnosticPages, type DiagnosticTarget } from './diagnostic-pages';
   import Icon from './Icon.svelte';
   import TroubleshootingNotice from './TroubleshootingNotice.svelte';
   let {
@@ -18,7 +19,7 @@
     visible: boolean;
     blocked: boolean;
     onactive: (active: boolean) => void;
-    onopen: (source: HTMLElement, session?: Troubleshooting) => void;
+    onopen: (source: HTMLElement, target: DiagnosticTarget) => void;
   } = $props();
   const d = diagnostics();
   let rail: HTMLElement, control: HTMLButtonElement;
@@ -120,13 +121,16 @@
     </button>
   </section>
   <div class="privacy">
-    <button
-      class="row"
-      disabled={blocked}
-      onclick={(e) => onopen(e.currentTarget)}
-      >Privacy &amp; diagnostics <Icon name="chevron" /></button
-    >
-    <small>Sharing, history, storage, and support requests</small>
+    <h3>Privacy &amp; diagnostics</h3>
+    {#each diagnosticPages as [label, icon]}
+      <button
+        aria-haspopup="dialog"
+        disabled={blocked}
+        onclick={(e) => onopen(e.currentTarget, label)}
+      >
+        <Icon name={icon} /><span>{label}</span><Icon name="chevron" />
+      </button>
+    {/each}
   </div>
   {#if problem}<p role="alert">
       This device couldn’t save diagnostic history or preferences.
@@ -138,7 +142,7 @@
     {blocked}
     onexpire={() => (notice = undefined)}
     onreview={() => {
-      onopen(control, notice);
+      if (notice) onopen(control, notice);
       notice = undefined;
     }}
   />
@@ -242,26 +246,38 @@
     gap: 0.2rem;
   }
   .privacy {
+    display: grid;
+    gap: 0.375rem;
     margin: var(--gap) 0 1rem;
     padding-top: var(--gap);
     border-top: 1px solid var(--divider);
   }
+  h3 {
+    color: var(--heading);
+    font-size: 0.875rem;
+    margin: 0 0 0.2rem;
+  }
   .privacy button {
-    padding: 0;
+    display: flex;
+    align-items: center;
+    gap: 0.55rem;
+    padding: 0.45rem 0.55rem;
     text-align: left;
-    background: transparent;
-    border: 0;
-    min-height: 1.4rem;
+    min-height: max(44px, 2.75rem);
+    border-radius: 5px;
     font-weight: 500;
   }
-  .privacy button:hover:enabled {
-    color: var(--focus);
-    background: transparent;
+  .privacy span {
+    flex: 1;
   }
   .privacy :global(svg) {
-    width: 1rem;
-    height: 1rem;
+    width: 1.06rem;
+    height: 1.06rem;
     flex: none;
+  }
+  .privacy :global(svg:last-child) {
+    width: 0.8rem;
+    color: var(--secondary);
   }
   .version {
     margin-top: auto;

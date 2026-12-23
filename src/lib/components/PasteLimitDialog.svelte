@@ -28,7 +28,7 @@
 
 <dialog
   bind:this={dialog}
-  class="auth-dialog paste-limit"
+  class="auth-dialog paste-limit framed"
   aria-labelledby="paste-limit-title"
   aria-describedby="paste-limit-description"
   oncancel={(event) => {
@@ -37,13 +37,15 @@
   }}
 >
   <h2 id="paste-limit-title">Paste exceeds the note limit</h2>
-  <p id="paste-limit-description">
-    This paste would put the note over 1 MiB. Your note is unchanged. You can
-    save the pasted text separately as a Markdown file.
-  </p>
-  {#if failed}
-    <p role="alert">Couldn’t save the file. Try again or cancel.</p>
-  {/if}
+  <div class="dialog-body">
+    <p id="paste-limit-description">
+      This paste would put the note over 1 MiB. Your note is unchanged. You can
+      save the pasted text separately as a Markdown file.
+    </p>
+    {#if failed}
+      <p role="alert">Couldn’t save the file. Try again or cancel.</p>
+    {/if}
+  </div>
   <div class="auth-actions">
     <button disabled={saving} onclick={onclose}>Cancel</button>
     <button disabled={saving} onclick={save}>Save as Markdown…</button>
@@ -52,7 +54,6 @@
 
 <style>
   .paste-limit {
-    max-height: calc(100vh - 2rem);
     overflow: auto;
   }
   h2 {

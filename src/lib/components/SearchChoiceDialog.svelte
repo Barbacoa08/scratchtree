@@ -423,7 +423,6 @@
   dialog {
     width: min(32rem, calc(100vw - 2rem));
     height: 80dvh;
-    max-height: 100dvh;
     box-sizing: border-box;
     overflow: auto;
     border: 1px solid var(--popup-border);

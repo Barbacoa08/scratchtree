@@ -3789,7 +3789,7 @@
         visible={helpOpen}
         blocked={operationBlocked}
         onactive={(running) => (troubleshooting = running)}
-        onopen={(source, session) => diagnosticsPanel?.open(source, session)}
+        onopen={(source, target) => diagnosticsPanel?.open(source, target)}
       />
     </div>
     {#if viewState.preview}<section
