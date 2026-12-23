@@ -1,10 +1,10 @@
 {
-  "version": "0.5.3",
-  "notes": "Session results distinguish connection warnings from sync errors and group repeated interruptions. Backgrounding Scratchtree no longer produces false connection alerts. Copying several notes preserves paragraph spacing.",
+  "version": "0.5.4",
+  "notes": "Open Sharing preferences, History, Storage, and Contact support directly from Help & support. Larger buttons are easier to click. Dialogs now open 32 pixels from the top of the window and grow downward.",
   "platforms": {
     "darwin-aarch64": {
-      "url": "https://github.com/Barbacoa08/scratchtree/releases/download/v0.5.3/Scratchtree-0.5.3-aarch64.app.tar.gz",
-      "signature": "dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIHRhdXJpIHNlY3JldCBrZXkKUlVUaW83ZFZDaDRveEhxU0VtcWZLcDRDdlEzMUF3YXl5SHVodDVWbXFDN0NReDMzMkp5UExtMFZLUTgwS1FWRngvbzhrUmZaUTUzZWM3cXZqZ1BFUkVSV3lQZzRZN1ljTmdnPQp0cnVzdGVkIGNvbW1lbnQ6IHRpbWVzdGFtcDoxNzk3OTUzNjc5CWZpbGU6U2NyYXRjaHRyZWUtMC41LjMtYWFyY2g2NC5hcHAudGFyLmd6CXZlcnNpb246MC41LjMKZlhYQlMvRmpQYXJNaTB6b2ZKZFpKdHJwZ0JIem5LNkhTRFZDekUzTVR2dFlaalVDeVZyazFuUlFrS3I0V3FBK2VKNU1xaHVLWldEdEFZL2dLbVVvQ3c9PQo="
+      "url": "https://github.com/Barbacoa08/scratchtree/releases/download/v0.5.4/Scratchtree-0.5.4-aarch64.app.tar.gz",
+      "signature": "dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIHRhdXJpIHNlY3JldCBrZXkKUlVUaW83ZFZDaDRveE91MjVmUFphdHpwRlY1eEVKZDF0WlptK3hUa0RJdWpydzl3SWNSMCtVUlVYU21PUzlFOWVkR0EycTc4Ylo5aGZ0UGhPenFYOHQwMytjc1lMdDkvVGc0PQp0cnVzdGVkIGNvbW1lbnQ6IHRpbWVzdGFtcDoxNzk3OTkwMTMzCWZpbGU6U2NyYXRjaHRyZWUtMC41LjQtYWFyY2g2NC5hcHAudGFyLmd6CXZlcnNpb246MC41LjQKVFBvYnN4V1JuNks3OUtGenZnVjg5T2ttNVE2cThrdjNDV3BTSnByWlE2WStrYlJQa09oNkNZTzFhaGRRY1pXaTlqcDYwYjJtaFgvb3JBcVdGeW9GQnc9PQo="
     }
   }
 }
