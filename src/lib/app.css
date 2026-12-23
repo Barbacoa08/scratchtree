@@ -1929,6 +1929,25 @@ html[data-theme='light'] .note-card.done .markdown-view {
   width: 1.125rem;
   height: 1.125rem;
 }
+/* App dialogs share a stable top edge while their content changes. */
+dialog:modal {
+  --dialog-top: 32px;
+  --dialog-limit: min(80dvh, 100dvh - var(--dialog-top) - 8px);
+  margin: var(--dialog-top) auto 0;
+  max-height: var(--dialog-limit);
+}
+
+dialog.framed[open] {
+  display: grid;
+  grid-template-rows: auto minmax(3rem, auto) auto;
+  overflow: auto;
+}
+dialog.framed > .dialog-body {
+  overflow: auto;
+  overscroll-behavior: contain;
+  min-width: 0;
+}
+
 .auth-dialog {
   max-width: min(28rem, calc(100vw - 2rem));
   width: 100%;
@@ -2100,7 +2119,6 @@ html[data-theme='light'] .note-card.done .markdown-view {
   --edge: clamp(0.8rem, 5vw, 1.45rem);
   padding: 0;
   max-width: min(31rem, calc(100vw - 1.4rem));
-  max-height: calc(100dvh - 1.4rem);
   border: 1px solid var(--line);
   border-radius: 0.8rem;
   background: var(--paper);
@@ -2117,7 +2135,9 @@ html[data-theme='light'] .note-card.done .markdown-view {
   display: grid;
   grid-template-rows: auto minmax(5rem, 1fr) auto;
   gap: 0;
-  max-height: calc(100dvh - 1.6rem);
+}
+.account-dialog form {
+  max-height: calc(var(--dialog-limit) - 2px);
 }
 .account-dialog header,
 .account-dialog .auth-actions {

@@ -884,6 +884,7 @@ for (const viewport of [
         }),
       );
     const initial = await geometry();
+    expect(initial[0][1]).toBe(32);
     expect(Math.abs(initial[0][3] - viewport.height * 0.8)).toBeLessThanOrEqual(
       1,
     );

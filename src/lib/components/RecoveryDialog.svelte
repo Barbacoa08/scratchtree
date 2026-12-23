@@ -81,7 +81,7 @@
 </script>
 
 <dialog
-  class="auth-dialog recovery-dialog"
+  class="auth-dialog recovery-dialog framed"
   use:mount
   aria-labelledby="raw-recovery-title"
   onkeydown={keydown}
@@ -91,68 +91,70 @@
   }}
 >
   <h2 id="raw-recovery-title">Recover merged notes</h2>
-  <p>
-    Export the full raw library before removing notes. Removal here is permanent
-    and syncs to your other Macs.
-  </p>
-  {#if !inspection.overflow}<p>
-      The shared library is within its limits. Close this dialog. If your notes
-      are still loading, choose Retry loading library. Your drafts and recovery
-      may still exceed this Mac’s capacity.
-    </p>{/if}
-  {#if !inspection.rows.length}<p>No raw notes remain.</p>{:else}
-    <fieldset disabled={pending || !inspection.overflow}>
-      <legend>Select raw notes to remove</legend>
-      <div class="raw-notes">
-        {#each visible as row, index (row.id)}
-          <div class="raw-row">
-            <label
-              ><input
-                type="checkbox"
-                checked={chosen.includes(row.id)}
-                onchange={(event) => {
-                  selected = event.currentTarget.checked
-                    ? [...chosen, row.id]
-                    : chosen.filter((id) => id !== row.id);
-                }}
-              /><span
-                >{row.markdown.trim().split(/\r?\n/)[0]?.slice(0, 160) ||
-                  'Empty note'}</span
-              ></label
-            >
-            <button
-              type="button"
-              onclick={() => (inspected = row.id)}
-              aria-label={`Inspect raw Markdown for note ${Math.min(page, pages - 1) * pageSize + index + 1}`}
-              aria-pressed={inspected === row.id}>Inspect raw Markdown</button
-            >
-          </div>
-        {/each}
-      </div>
-    </fieldset>
-    {#if inspected && inspection.rows.find((row) => row.id === inspected)}
-      <label for="raw-markdown">Raw Markdown</label>
-      <textarea
-        id="raw-markdown"
-        readonly
-        value={inspection.rows.find((row) => row.id === inspected)?.markdown ??
-          ''}></textarea>
+  <div class="dialog-body">
+    <p>
+      Export the full raw library before removing notes. Removal here is
+      permanent and syncs to your other Macs.
+    </p>
+    {#if !inspection.overflow}<p>
+        The shared library is within its limits. Close this dialog. If your
+        notes are still loading, choose Retry loading library. Your drafts and
+        recovery may still exceed this Mac’s capacity.
+      </p>{/if}
+    {#if !inspection.rows.length}<p>No raw notes remain.</p>{:else}
+      <fieldset disabled={pending || !inspection.overflow}>
+        <legend>Select raw notes to remove</legend>
+        <div class="raw-notes">
+          {#each visible as row, index (row.id)}
+            <div class="raw-row">
+              <label
+                ><input
+                  type="checkbox"
+                  checked={chosen.includes(row.id)}
+                  onchange={(event) => {
+                    selected = event.currentTarget.checked
+                      ? [...chosen, row.id]
+                      : chosen.filter((id) => id !== row.id);
+                  }}
+                /><span
+                  >{row.markdown.trim().split(/\r?\n/)[0]?.slice(0, 160) ||
+                    'Empty note'}</span
+                ></label
+              >
+              <button
+                type="button"
+                onclick={() => (inspected = row.id)}
+                aria-label={`Inspect raw Markdown for note ${Math.min(page, pages - 1) * pageSize + index + 1}`}
+                aria-pressed={inspected === row.id}>Inspect raw Markdown</button
+              >
+            </div>
+          {/each}
+        </div>
+      </fieldset>
+      {#if inspected && inspection.rows.find((row) => row.id === inspected)}
+        <label for="raw-markdown">Raw Markdown</label>
+        <textarea
+          id="raw-markdown"
+          readonly
+          value={inspection.rows.find((row) => row.id === inspected)
+            ?.markdown ?? ''}></textarea>
+      {/if}
+      {#if pages > 1}<nav aria-label="Recovery pages">
+          <button disabled={pending || page === 0} onclick={() => page--}
+            >Previous</button
+          ><span>Page {Math.min(page, pages - 1) + 1} of {pages}</span><button
+            disabled={pending || page >= pages - 1}
+            onclick={() => page++}>Next</button
+          >
+        </nav>{/if}
     {/if}
-    {#if pages > 1}<nav aria-label="Recovery pages">
-        <button disabled={pending || page === 0} onclick={() => page--}
-          >Previous</button
-        ><span>Page {Math.min(page, pages - 1) + 1} of {pages}</span><button
-          disabled={pending || page >= pages - 1}
-          onclick={() => page++}>Next</button
-        >
-      </nav>{/if}
-  {/if}
-  <p role="status" tabindex="-1" bind:this={status}>
-    {pending
-      ? 'Removing selected notes. Please wait.'
-      : `${chosen.length} selected`}
-  </p>
-  {#if error}<p role="alert">{error}</p>{/if}
+    <p role="status" tabindex="-1" bind:this={status}>
+      {pending
+        ? 'Removing selected notes. Please wait.'
+        : `${chosen.length} selected`}
+    </p>
+    {#if error}<p role="alert">{error}</p>{/if}
+  </div>
   <div class="auth-actions">
     <button disabled={pending} onclick={onclose}>Close</button><button
       disabled={pending || !inspection.overflow || !chosen.length}
@@ -165,7 +167,6 @@
 <style>
   .recovery-dialog {
     max-width: min(38rem, calc(100vw - 2rem));
-    max-height: calc(100dvh - 2rem);
     overflow-y: auto;
   }
   fieldset {

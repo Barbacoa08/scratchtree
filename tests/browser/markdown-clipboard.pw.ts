@@ -487,6 +487,7 @@ test('an oversized paste leaves the selection and undo history intact on cancel 
   await paste(editor, '', incoming);
   const dialog = pasteDialog(page);
   await expect(dialog).toBeVisible();
+  expect((await dialog.boundingBox())!.y).toBe(32);
   await expect(dialog.getByRole('button')).toHaveCount(2);
   await dialog.getByRole('button', { name: 'Cancel' }).click();
   await expect(editor).toBeFocused();

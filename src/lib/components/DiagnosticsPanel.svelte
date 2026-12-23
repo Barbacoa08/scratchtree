@@ -1,6 +1,6 @@
 <script lang="ts">
   import { reportRetention } from '../diagnostics/retention';
-  import { onMount, tick, untrack } from 'svelte';
+  import { flushSync, onMount, tick, untrack } from 'svelte';
   import type { WorkspaceSnapshot } from '../domain/notes';
   import {
     diagnostics,
@@ -20,6 +20,7 @@
   import SessionResults from './SessionResults.svelte';
   import DiagnosticStorage from './DiagnosticStorage.svelte';
   import SupportRequest from './SupportRequest.svelte';
+  import type { DiagnosticPage, DiagnosticTarget } from './diagnostic-pages';
   import Icon from './Icon.svelte';
 
   let {
@@ -40,14 +41,7 @@
     focusHelp: () => void;
   } = $props();
   const d = diagnostics();
-  const pages = [
-    ['Sharing', 'Sharing preferences', 'shield'],
-    ['History', 'History', 'history'],
-    ['Storage', 'Storage', 'storage'],
-    ['Support', 'Contact support', 'message'],
-  ] as const;
-  type Page = 'Overview' | 'Results' | (typeof pages)[number][0];
-  let page = $state<Page>('Overview'),
+  let page = $state<DiagnosticPage | 'Session results'>('Sharing preferences'),
     opened = $state(false),
     busy = $state(false),
     confirming = $state(false);
@@ -80,32 +74,6 @@
   });
   const finished = $derived(view.sessions.slice(view.running ? 1 : 0));
   const enabled = $derived(+view.health + +view.storage + +view.location);
-  const latest = $derived(view.readings.at(-1));
-  const summaries = $derived({
-    Sharing: enabled
-      ? enabled + ' of 3 categories on'
-      : 'Automatic sharing is off',
-    History:
-      view.sessions.length +
-      ' session' +
-      (view.sessions.length === 1 ? '' : 's') +
-      ' · ' +
-      view.incidents.length +
-      ' recent problem' +
-      (view.incidents.length === 1 ? '' : 's'),
-    Storage: latest
-      ? latest.notes +
-        ' saved ' +
-        (latest.notes === 1 ? 'note' : 'notes') +
-        ' · ' +
-        (latest.bytes == null
-          ? 'Backup estimate unavailable'
-          : (latest.bytes / 1024).toLocaleString(undefined, {
-              maximumFractionDigits: 1,
-            }) + ' KiB estimated backup')
-      : 'No totals yet',
-    Support: 'Describe a problem or share a session',
-  });
   function incidentKey(e: Incident) {
     return [e.at, e.code, e.duration, e.queue, e.totalBand].join('/');
   }
@@ -241,36 +209,28 @@
     await tick();
     if (opened) dialog.querySelector<HTMLElement>(selector)?.focus();
   }
-  function go(next: Page, entry?: Troubleshooting) {
+  function go(target: DiagnosticTarget) {
     if (busy) return;
-    fromHistory = page === 'History' && next === 'Results';
-    session = entry;
-    const old = page;
-    page = next;
+    fromHistory = opened && page === 'History' && typeof target !== 'string';
+    session = typeof target === 'string' ? undefined : target;
+    page = typeof target === 'string' ? target : 'Session results';
     confirming = false;
-    if (next === 'Overview' || next === 'Storage') sample();
+    if (page === 'Storage') sample();
     if (content) content.scrollTop = 0;
     if (opened)
-      void focus(
-        next === 'Results'
-          ? 'header button'
-          : next === 'Overview'
-            ? '[data-page="' + old + '"]'
-            : 'h3',
-      );
+      void focus(page === 'History' ? '#session-history' : 'header button');
   }
-  export function open(
-    source: HTMLElement,
-    entry?: Troubleshooting,
-    invitation = false,
-  ) {
+  export function open(source: HTMLElement, target: DiagnosticTarget) {
     if (blocked || opened) return;
     d.prune();
     returnTo = source;
     refreshConsent();
-    go(entry ? 'Results' : invitation ? 'Sharing' : 'Overview', entry);
-    opened = true;
-    onmodalchange(true);
+    // Render the matching accessible name before the browser announces the dialog.
+    flushSync(() => {
+      go(target);
+      opened = true;
+      onmodalchange(true);
+    });
     dialog.showModal();
     done.focus();
   }
@@ -280,7 +240,6 @@
     opened = false;
     onmodalchange(false);
     session = undefined;
-    page = 'Overview';
     void tick().then(() => {
       if (
         returnTo?.isConnected &&
@@ -317,7 +276,8 @@
         <button
           class="primary"
           disabled={blocked}
-          onclick={(e) => open(e.currentTarget, undefined, true)}>Review</button
+          onclick={(e) => open(e.currentTarget, 'Sharing preferences')}
+          >Review</button
         >
       </div>
     </div>
@@ -325,7 +285,7 @@
 {/if}
 <dialog
   class="diagnostics"
-  class:results={page === 'Results'}
+  class:results={page === 'Session results'}
   bind:this={dialog}
   aria-labelledby="diagnostics-title"
   oncancel={(e) => {
@@ -335,12 +295,12 @@
 >
   <header>
     <h2 id="diagnostics-title">
-      {page === 'Results' ? 'Session results' : 'Privacy & diagnostics'}
+      {page}
     </h2>
     <button disabled={busy} bind:this={done} onclick={close}>Done</button>
   </header>
   {#if opened}
-    {#if page === 'Results' && session}
+    {#if page === 'Session results' && session}
       <SessionResults
         {session}
         running={view.running}
@@ -351,12 +311,11 @@
         }}
       />
     {:else}
-      <div class="body" bind:this={content}>
-        {#if page !== 'Overview'}<button
-            class="back"
-            disabled={busy}
-            onclick={() => go('Overview')}><Icon name="back" />Overview</button
-          >{/if}
+      <div
+        class="body"
+        class:support={page === 'Contact support'}
+        bind:this={content}
+      >
         {#if view.withdrawalPending}
           <div class="notice" role="alert" tabindex="-1">
             Sharing stopped here, but this device couldn't save your change.
@@ -368,29 +327,10 @@
             Diagnostic storage is unavailable. Changes may not persist. Check
             your sharing choices again before reconnecting after a restart.
           </p>{/if}
-        {#if page === 'Overview'}
-          {#each pages as [key, name, icon]}
-            <button
-              class="entry"
-              data-page={key}
-              aria-label={name}
-              aria-describedby={'summary-' + key}
-              onclick={() => go(key)}
-            >
-              <Icon name={icon} /><span
-                ><strong>{name}</strong><small id={'summary-' + key}
-                  >{summaries[key]}</small
-                ></span
-              ><Icon name="chevron" />
-            </button>
-          {/each}
-        {:else if page === 'Sharing'}
-          <div class="row">
-            <h3 tabindex="-1">Sharing preferences</h3>
-            <small role="status"
-              >{enabled ? enabled + ' of 3 on' : 'All off'}</small
-            >
-          </div>
+        {#if page === 'Sharing preferences'}
+          <small role="status"
+            >{enabled ? enabled + ' of 3 on' : 'All off'}</small
+          >
           <p id="choices">
             Choose what this device sends automatically to Scratchtree in the
             US. Changes take effect immediately.
@@ -473,7 +413,7 @@
             <button
               class="entry"
               disabled={view.running && i === 0}
-              onclick={() => go('Results', entry)}
+              onclick={() => go(entry)}
               >{sessionLabel(entry)}{view.running && i === 0
                 ? ' · In progress'
                 : ''}<Icon name="chevron" /></button
@@ -491,7 +431,7 @@
                   item,
                 )}</summary
               >
-              {#if linked}<button onclick={() => go('Results', linked)}
+              {#if linked}<button onclick={() => go(linked)}
                   >View related session</button
                 >{:else}<p>No related session available.</p>{/if}
             </details>
@@ -539,7 +479,7 @@
             {/key}{/key}
         {/if}
       </div>
-      {#if page === 'Sharing'}
+      {#if page === 'Sharing preferences'}
         <footer>
           <small id="retention"
             >Scratchtree keeps daily summaries and location samples for 30 days
@@ -616,7 +556,6 @@
     box-sizing: border-box;
     width: min(33rem, 94vw);
     max-width: 94vw;
-    max-height: 88dvh;
     padding: 0;
     overflow: auto;
     background: var(--panel);
@@ -633,7 +572,6 @@
     flex-direction: column;
   }
   dialog.results {
-    max-height: 80dvh;
     width: min(35rem, 94vw);
   }
   dialog::backdrop {
@@ -666,18 +604,10 @@
     color: var(--foreground);
     background: var(--control-hover);
   }
-  .diagnostics header button,
-  .diagnostics .back {
+  .diagnostics header button {
     background: transparent;
     border-color: transparent;
     color: var(--focus);
-  }
-  .diagnostics .back {
-    display: flex;
-    align-items: center;
-    gap: 0.25rem;
-    padding-left: 0;
-    margin-bottom: 0.45rem;
   }
   .diagnostics :global(svg) {
     width: 1rem;
@@ -688,6 +618,10 @@
     padding: 0.15rem 1.2rem 1.1rem;
     overflow: auto;
     overscroll-behavior: contain;
+  }
+  .body.support {
+    display: flex;
+    flex-direction: column;
   }
   .body :global(p) {
     font-size: 0.84rem;
@@ -710,17 +644,6 @@
     border-top: 1px solid var(--divider);
     padding: 0.85rem 0.2rem;
     border-radius: 0;
-  }
-  .entry span {
-    flex: 1;
-  }
-  .entry small {
-    display: block;
-    margin-top: 0.15rem;
-  }
-  .entry :global(svg:first-child) {
-    width: 1.15rem;
-    height: 1.15rem;
   }
   .diagnostics .problems {
     margin-top: 1.2rem;
@@ -787,9 +710,11 @@
     min-width: 7rem;
   }
   @media (max-height: 430px) {
-    dialog.results header {
+    header {
       padding: 0.25rem 0.75rem;
     }
+  }
+  @media (max-height: 310px) {
     dialog[open]:not(.results) {
       display: block;
     }

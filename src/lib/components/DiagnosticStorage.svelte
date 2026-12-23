@@ -44,7 +44,6 @@
 </script>
 
 <div class="period">
-  <h3 tabindex="-1">Storage</h3>
   <div role="group" aria-label="Storage comparison period">
     {#each [0, 7, 30] as period}<button
         aria-pressed={days === period}
@@ -114,7 +113,7 @@
   .period {
     display: flex;
     align-items: center;
-    justify-content: space-between;
+    justify-content: flex-end;
     flex-wrap: wrap;
     gap: 0.4rem;
   }

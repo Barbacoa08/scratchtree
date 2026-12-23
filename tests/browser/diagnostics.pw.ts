@@ -50,7 +50,6 @@ test('diagnostics invitation, private history, support, and keyboard dismissal',
   await expect(dialog).toContainText('Session results');
   await button('Done').click();
   await expect(button('Start troubleshooting')).toBeFocused();
-  await button('Privacy & diagnostics').click();
   await button('History').click();
   await button('Clear history').click();
   await expect(dialog.getByRole('button', { name: 'Cancel' })).toBeFocused();
@@ -61,10 +60,12 @@ test('diagnostics invitation, private history, support, and keyboard dismissal',
   await expect(
     dialog.getByRole('heading', { name: 'Troubleshooting sessions' }),
   ).toBeFocused();
-  await button('Overview').click();
+  await button('Done').click();
   await button('Contact support').click();
   await expect(dialog.getByText('0 selected')).toBeVisible();
   await expect(dialog.getByText('No completed sessions yet.')).toBeVisible();
+  // Both the selection count and the empty delivery status must be exposed.
+  await expect(dialog.getByRole('status')).toHaveCount(2);
   await expect(button('Send message')).toHaveAccessibleDescription(
     extended ? /up to 90 days/i : /30 days/i,
   );
@@ -73,7 +74,7 @@ test('diagnostics invitation, private history, support, and keyboard dismissal',
   await expect(dialog.getByRole('textbox')).toHaveCount(2);
   await page.keyboard.press('Escape');
   await page.reload();
-  await expect(button('Privacy & diagnostics')).toBeVisible();
+  await expect(button('Contact support')).toBeVisible();
   await expect(button('Review')).toHaveCount(0);
   expect(sent).toEqual([]);
 });
@@ -139,7 +140,6 @@ test('support sends only the checked sessions with an optional editable reply ad
   ).toBeVisible();
   await b('Stop').click();
   await b('Done').click();
-  await b('Privacy & diagnostics').click();
   await b('Contact support').click();
   const dialog = page.getByRole('dialog');
   await dialog.getByLabel('What happened?').fill('Synthetic report');
@@ -190,7 +190,7 @@ test('support sends only the checked sessions with an optional editable reply ad
   await b('Send message').click();
   await expect.poll(() => posts.length).toBe(3);
   expect(posts[2].body).not.toMatch(/attachment|email|@/);
-  await b('Overview').click();
+  await b('Done').click();
   await b('Sharing preferences').click();
   await page.getByRole('switch', { name: 'Share app health' }).click();
   expect(
@@ -230,8 +230,7 @@ test('Share all, individual changes, and Stop sharing persist across restarts', 
   await expect(b('Show Help & support')).toBeFocused();
   await b('Show Help & support').click();
   await page.reload();
-  await b('Privacy & diagnostics').click();
-  await expect(dialog.getByRole('switch')).toHaveCount(0);
+  await expect(dialog).toBeHidden();
   await b('Sharing preferences').click();
   await expect(dialog.getByRole('switch', { checked: true })).toHaveCount(3);
   await dialog
@@ -239,7 +238,6 @@ test('Share all, individual changes, and Stop sharing persist across restarts', 
     .click();
   await b('Done').click();
   await page.reload();
-  await b('Privacy & diagnostics').click();
   await b('Sharing preferences').click();
   await expect(dialog.getByRole('switch', { checked: true })).toHaveCount(2);
   await expect(
@@ -247,7 +245,6 @@ test('Share all, individual changes, and Stop sharing persist across restarts', 
   ).not.toBeChecked();
   await b('Stop sharing').click();
   await page.reload();
-  await b('Privacy & diagnostics').click();
   await b('Sharing preferences').click();
   await expect(dialog.getByRole('switch', { checked: true })).toHaveCount(0);
   expect(posts.every((body) => body.includes('scratchtree.location'))).toBe(
@@ -267,7 +264,6 @@ test('declining inside Review dismisses the invitation without opting in', async
   await expect(b('Show Help & support')).toBeFocused();
   await b('Show Help & support').click();
   await page.reload();
-  await b('Privacy & diagnostics').click();
   await expect(b('Review')).toHaveCount(0);
   await b('Sharing preferences').click();
   await expect(page.getByRole('switch', { checked: true })).toHaveCount(0);
@@ -282,7 +278,7 @@ test('Help is independent and remembers visibility alongside Details and groups'
   const help = page.getByRole('complementary', { name: 'Help & support' });
   await expect(b('Show Help & support')).toBeVisible();
   await expect(help).toBeHidden();
-  await expect(b('Privacy & diagnostics')).toBeHidden();
+  await expect(b('History')).toBeHidden();
   await b('Show open tabs').click();
   await b('Show Help & support').click();
   await page.reload();
@@ -302,11 +298,10 @@ test('Help is independent and remembers visibility alongside Details and groups'
   await expect(b('Hide open tabs')).toBeVisible();
   await b('Show Help & support').click();
   await expect(b('Show open tabs')).toBeVisible();
-  await b('Privacy & diagnostics').click();
   await b('Storage').click();
   await expect(page.getByRole('heading', { name: 'Storage' })).toBeVisible();
   await page.keyboard.press('Escape');
-  await expect(b('Privacy & diagnostics')).toBeFocused();
+  await expect(b('Storage')).toBeFocused();
   await b('Hide Help & support').click();
   await expect(help).toBeHidden();
   await expect(b('Show open tabs')).toBeVisible();
@@ -343,7 +338,6 @@ test('a session keeps running with Help closed and shows results without attachi
   await expect(dialog).toContainText('No events were recorded');
   await b('Done').click();
   await expect(help).not.toContainText('complete');
-  await b('Privacy & diagnostics').click();
   await b('Contact support').click();
   const group = dialog.getByRole('group', {
     name: 'Include a troubleshooting session',
@@ -373,7 +367,6 @@ test('a session keeps running with Help closed and shows results without attachi
   await expect(dialog.locator('pre')).toHaveCount(0);
   await b('Done').click();
   await b('Start troubleshooting').click();
-  await b('Privacy & diagnostics').click();
   await b('History').click();
   await dialog.getByRole('button', { name: /0 events$/ }).click();
   await expect(dialog).toContainText('A session is already running.');
@@ -474,7 +467,6 @@ test('Help stays still and records actual workspace changes without private text
   expect((await dlg.boundingBox())!.height).toBeLessThanOrEqual(576);
   await b('Done').click();
   expect(await layout()).toEqual(initial);
-  await b('Privacy & diagnostics').click();
   await b('Storage').click();
   await expect(dlg).toContainText('Total notes');
   await expect(dlg).not.toContainText('Characters');
@@ -519,7 +511,6 @@ test('History jumps between retained problems without scrolling the results cont
     page.getByRole('button', { name, exact: true });
   await b('No thanks').click();
   await b('Show Help & support').click();
-  await b('Privacy & diagnostics').click();
   await b('History').click();
   await b(/537 events/).click();
   const dialog = page.getByRole('dialog');
@@ -551,7 +542,14 @@ test('History jumps between retained problems without scrolling the results cont
   await expect(b('Done')).toBeInViewport();
   await expect(restart).toBeInViewport();
   expect(await restart.boundingBox()).toEqual(rect);
+  expect((await dialog.boundingBox())!.y).toBe(32);
+  await dialog.getByRole('button', { name: /History/ }).click();
+  await expect(dialog).toHaveAccessibleName('History');
+  await expect(
+    dialog.getByRole('heading', { name: 'Troubleshooting sessions' }),
+  ).toBeFocused();
   await page.keyboard.press('Escape');
+  await expect(b('History')).toBeFocused();
   await expect(dialog).toBeHidden();
 });
 
@@ -620,7 +618,6 @@ test('Retry discards expired attachments and asks for review before sending the 
   const b = (name: string) => page.getByRole('button', { name, exact: true });
   await b('No thanks').click();
   await b('Show Help & support').click();
-  await b('Privacy & diagnostics').click();
   await b('Contact support').click();
   const message = page.getByLabel('What happened?');
   await message.fill('Synthetic problem');
@@ -721,7 +718,6 @@ for (const colorScheme of ['light', 'dark'] as const)
       for (const name of [
         'No thanks',
         'Show Help & support',
-        'Privacy & diagnostics',
         'History',
         /5 events/,
       ])
@@ -827,3 +823,73 @@ for (const expanded of [true, false])
       await expect(dialog.getByText(/Sync service unavailable/)).toHaveCount(2);
     },
   );
+
+test('Help opens four full-width destinations directly and restores each trigger', async ({
+  page,
+}) => {
+  await page.goto('/?fixture');
+  await page.getByRole('button', { name: 'Show Help & support' }).click();
+  const help = page.locator('#workspace-help');
+  const names = [
+    'Sharing preferences',
+    'History',
+    'Storage',
+    'Contact support',
+  ];
+  await expect(
+    help.getByRole('heading', { name: 'Privacy & diagnostics' }),
+  ).toBeVisible();
+  const start = await help
+    .getByRole('button', { name: 'Start troubleshooting' })
+    .boundingBox();
+  const buttons = help.getByRole('button');
+  await expect(buttons).toHaveCount(5);
+  for (const [index, name] of names.entries()) {
+    const button = buttons.nth(index + 1);
+    await expect(button).toHaveAccessibleName(name);
+    const bounds = (await button.boundingBox())!;
+    expect(bounds.height).toBeGreaterThanOrEqual(44);
+    expect(bounds.width).toBe(start!.width);
+    await button.click({ position: { x: 4, y: 4 } });
+    const dialog = page.getByRole('dialog', { name, exact: true });
+    await expect(dialog).toBeVisible();
+    await expect(
+      dialog.getByRole('heading', { name, exact: true }),
+    ).toHaveCount(1);
+    await expect(dialog.getByRole('button', { name: 'Overview' })).toHaveCount(
+      0,
+    );
+    await expect(dialog.getByRole('button', { name: 'Done' })).toBeFocused();
+    const box = (await dialog.boundingBox())!;
+    expect(box.y).toBe(32);
+    expect(box.height).toBeLessThanOrEqual(
+      page.viewportSize()!.height * 0.8 + 1,
+    );
+    if (index % 2) await page.keyboard.press('Escape');
+    else await dialog.getByRole('button', { name: 'Done' }).click();
+    await expect(button).toBeFocused();
+  }
+});
+
+test('Sharing stays anchored when resizing, with reachable controls in a short window', async ({
+  page,
+}) => {
+  await page.goto('/?fixture');
+  await page.getByRole('button', { name: 'Review', exact: true }).click();
+  const dialog = page.getByRole('dialog');
+  for (const height of [920, 500, 375]) {
+    await page.setViewportSize({ width: 800, height });
+    const box = (await dialog.boundingBox())!;
+    expect(box.y).toBe(32);
+    expect(box.height).toBeLessThanOrEqual(height * 0.8 + 1);
+    expect(Math.abs(box.x + box.width / 2 - 400)).toBeLessThan(1);
+    await expect(dialog.getByRole('button', { name: 'Done' })).toBeInViewport();
+    await expect(
+      dialog.getByRole('button', { name: 'Share all' }),
+    ).toBeInViewport();
+    const last = dialog.getByRole('switch').last();
+    await last.scrollIntoViewIfNeeded();
+    await expect(last).toBeInViewport();
+    await expect(dialog.getByRole('button', { name: 'Done' })).toBeInViewport();
+  }
+});

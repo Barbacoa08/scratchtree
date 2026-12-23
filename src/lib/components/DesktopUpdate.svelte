@@ -336,7 +336,7 @@
 
 {#if offer && reviewing}
   <dialog
-    class="desktop-update-dialog"
+    class="desktop-update-dialog framed"
     aria-labelledby="desktop-update-title"
     use:show
     oncancel={(event) => {
@@ -351,40 +351,42 @@
           ? 'Reopen Scratchtree'
           : `Update to Scratchtree ${offer.version}`}
     </h2>
-    {#if !workspaceReady}
-      <p>Open your notes before installing an update.</p>
-    {:else if !stopped && offer.platform === 'mac'}
-      <p>
-        Scratchtree will save your notes and drafts before installing the update
-        and reopening.
-      </p>
-    {:else if offer.platform === 'arch'}
-      <p>
-        With the Scratchtree package repository configured, save your work and
-        close Scratchtree. Run this command in Terminal to update Scratchtree
-        and your system.
-      </p>
-      <pre><code>{archCommand}</code></pre>
-    {/if}
-    {#if offer.notes && !stopped}
-      {#if offer.platform === 'mac'}
-        <!-- svelte-ignore a11y_no_noninteractive_tabindex (Keyboard access to long release notes.) -->
-        <section class="update-notes" aria-label="Release notes" tabindex="0">
-          {offer.notes}
-        </section>
-      {:else}
-        <details>
-          <summary>What’s new</summary>
-          <p class="update-notes">{offer.notes}</p>
-        </details>
+    <div class="dialog-body">
+      {#if !workspaceReady}
+        <p>Open your notes before installing an update.</p>
+      {:else if !stopped && offer.platform === 'mac'}
+        <p>
+          Scratchtree will save your notes and drafts before installing the
+          update and reopening.
+        </p>
+      {:else if offer.platform === 'arch'}
+        <p>
+          With the Scratchtree package repository configured, save your work and
+          close Scratchtree. Run this command in Terminal to update Scratchtree
+          and your system.
+        </p>
+        <pre><code>{archCommand}</code></pre>
       {/if}
-    {/if}
-    {#if error}<p role="alert">{error}</p>{/if}
-    <div role="status">
-      {#if phase === 'saving'}Saving notes and drafts…
-      {:else if phase === 'installing'}Downloading and installing the update…
-      {:else if phase === 'restarting'}Restarting Scratchtree…
-      {:else if copied}Update command copied.{/if}
+      {#if offer.notes && !stopped}
+        {#if offer.platform === 'mac'}
+          <!-- svelte-ignore a11y_no_noninteractive_tabindex (Keyboard access to long release notes.) -->
+          <section class="update-notes" aria-label="Release notes" tabindex="0">
+            {offer.notes}
+          </section>
+        {:else}
+          <details>
+            <summary>What’s new</summary>
+            <p class="update-notes">{offer.notes}</p>
+          </details>
+        {/if}
+      {/if}
+      {#if error}<p role="alert">{error}</p>{/if}
+      <div role="status">
+        {#if phase === 'saving'}Saving notes and drafts…
+        {:else if phase === 'installing'}Downloading and installing the update…
+        {:else if phase === 'restarting'}Restarting Scratchtree…
+        {:else if copied}Update command copied.{/if}
+      </div>
     </div>
     <div class="update-actions">
       <button
@@ -416,7 +418,7 @@
 
 {#if manualStatus}
   <dialog
-    class="desktop-update-dialog"
+    class="desktop-update-dialog framed"
     aria-labelledby="desktop-update-status-title"
     use:showStatus
     oncancel={(event) => {
@@ -425,16 +427,18 @@
     }}
   >
     <h2 id="desktop-update-status-title">Scratchtree updates</h2>
-    <p role="status">
-      {manualStatus === 'checking'
-        ? 'Checking for updates…'
-        : manualStatus === 'current'
-          ? 'Scratchtree is up to date.'
-          : ''}
-    </p>
-    {#if manualStatus === 'failed'}<p role="alert">
-        Could not check for updates. Try again.
-      </p>{/if}
+    <div class="dialog-body">
+      <p role="status">
+        {manualStatus === 'checking'
+          ? 'Checking for updates…'
+          : manualStatus === 'current'
+            ? 'Scratchtree is up to date.'
+            : ''}
+      </p>
+      {#if manualStatus === 'failed'}<p role="alert">
+          Could not check for updates. Try again.
+        </p>{/if}
+    </div>
     <div class="update-actions">
       <button type="button" onclick={dismissStatus}>Close</button>
       {#if manualStatus === 'failed'}<button
@@ -486,7 +490,6 @@
   }
   .desktop-update-dialog {
     width: min(28rem, calc(100vw - 2rem));
-    max-height: calc(100% - 2rem);
     color: var(--foreground);
     background: var(--panel);
     border: 1px solid var(--border);
@@ -508,7 +511,7 @@
     white-space: pre-wrap;
     overflow-wrap: anywhere;
   }
-  .desktop-update-dialog > .update-notes {
+  .dialog-body > .update-notes {
     margin-block: 0.625rem;
     max-block-size: min(12rem, 32vh);
     overflow: auto;

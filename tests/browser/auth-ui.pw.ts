@@ -15,6 +15,8 @@ test('pending verification recovery explains cancellation and Escape returns to 
   );
   const dialog = page.getByRole('dialog');
   await expect(dialog.getByRole('status')).toBeFocused();
+  expect((await dialog.boundingBox())!.y).toBe(32);
+  expect((await dialog.boundingBox())!.height).toBeLessThanOrEqual(480);
   await page.keyboard.press('Escape');
   await expect(dialog).toBeVisible();
   await page.evaluate(() =>
@@ -418,6 +420,7 @@ test('overflow recovery is reachable with no ordinary recovery records and exact
   await page.getByRole('button', { name: 'Review raw notes' }).click();
   const dialog = page.getByRole('dialog', { name: 'Recover merged notes' });
   await expect(dialog).toBeVisible();
+  expect((await dialog.boundingBox())!.y).toBe(32);
   await expect(dialog).not.toContainText('00000000-0000');
   await expect(
     dialog.getByRole('button', { name: 'Permanently remove selected' }),

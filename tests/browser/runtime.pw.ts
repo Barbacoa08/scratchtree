@@ -272,8 +272,8 @@ for (const malformed of [false, true])
       await dialog
         .getByRole('button', { name: 'Permanently remove selected' })
         .click();
-      await expect(dialog.getByText(/within its limits/)).toContainText(
-        /Retry loading library.*drafts.*recovery/i,
+      await expect(dialog.getByText(/within its limits/)).toHaveText(
+        'The shared library is within its limits. Close this dialog. If your notes are still loading, choose Retry loading library. Your drafts and recovery may still exceed this Mac’s capacity.',
       );
       await dialog.getByRole('button', { name: 'Close' }).click();
       const retryLoad = loading.getByRole('button', {
