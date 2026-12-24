@@ -12,6 +12,7 @@ const key = 'a'.repeat(64);
 const reservation = '00000000-0000-4000-8000-000000000001';
 const offer = { priceId, productId, amount: 200, interval: 'month' as const };
 const checkoutUrl = 'https://checkout.example.com/payments/';
+const providerUrl = 'https://checkout.example.com/pay/';
 
 function fixture(config?: { checkoutUrl?: string; live?: boolean }) {
   const metadata = {
@@ -211,7 +212,7 @@ it('recovers the exact reserved transaction instead of accepting a different che
         },
       },
     ],
-    checkout: { url: `${checkoutUrl}?_ptxn=${transactionId}` },
+    checkout: { url: `${providerUrl}?_ptxn=${transactionId}` },
     custom_data: {
       product: 'scratchtree',
       environment: 'sandbox',
@@ -243,8 +244,16 @@ it('recovers the exact reserved transaction instead of accepting a different che
   };
   expect(await client.recover(key, held)).toEqual({
     transactionId,
-    url: `${checkoutUrl}?_ptxn=${transactionId}`,
+    url: `${providerUrl}?_ptxn=${transactionId}`,
   });
+  // Paddle may have created the draft just before the Sandbox route changed.
+  checkout.checkout.url = `${checkoutUrl}?_ptxn=${transactionId}`;
+  expect(await client.recover(key, held)).toEqual({
+    transactionId,
+    url: `${providerUrl}?_ptxn=${transactionId}`,
+  });
+  checkout.checkout.url = `${checkoutUrl}?_ptxn=${transactionId}&_ptxn=${transactionId}`;
+  await expect(client.recover(key, held)).rejects.toThrow();
   checkout.checkout.url = `https://unrelated.example.com/?_ptxn=${transactionId}`;
   await expect(client.recover(key, held)).rejects.toThrow();
   checkout.custom_data.reservation_id = '00000000-0000-4000-8000-000000000002';
@@ -430,7 +439,7 @@ it('only voids the exact unpaid provider transaction and requires confirmed canc
     customerId,
     createdAt: 0,
     dispatchedAt: 0,
-    checkout: { transactionId, url: `${checkoutUrl}?_ptxn=${transactionId}` },
+    checkout: { transactionId, url: `${providerUrl}?_ptxn=${transactionId}` },
   };
   pending.payments = [{ status: 'authorized' }];
   expect(await client.voidCheckout(key, held)).toBe('pending');
@@ -911,10 +920,10 @@ it('settles only live Scratchtree transactions with live credentials', async () 
   expect(await staging.settle()).toBeNull();
 });
 
-it('routes live provider links to the neutral handler while keeping the app checkout separate', async () => {
+it('uses the approved Scratchtree payment link and rejects the app handoff as a provider URL', async () => {
   const app = 'https://scratchtree.barbajoe.tech/payments/';
-  const neutral = 'https://pay.barbajoe.tech/pay/';
-  let returned = neutral;
+  const link = 'https://scratchtree.barbajoe.tech/pay/';
+  let returned = link;
   let sent = '';
   const provider = createPaddleBilling({
     environment: 'live',
@@ -946,9 +955,35 @@ it('routes live provider links to the neutral handler while keeping the app chec
   };
   expect(await provider.create(key, held)).toEqual({
     transactionId,
-    url: neutral + '?_ptxn=' + transactionId,
+    url: link + '?_ptxn=' + transactionId,
   });
-  expect(sent).toBe(neutral);
+  expect(sent).toBe(link);
   returned = app;
   await expect(provider.create(key, held)).rejects.toThrow();
+});
+
+it('pins cardless setup to Scratchtree instead of falling back to the merchant default', async () => {
+  const { q, trialOffer, setup } = cardlessFixture();
+  let target = '';
+  const provider = createPaddleBilling({
+    environment: 'live',
+    key: 'pdl_live_apikey_fixture',
+    checkoutUrl: 'https://scratchtree.barbajoe.tech/payments/',
+    catalog: {},
+    early: { enabled: true, catalog: { 'standard-monthly': trialOffer } },
+    fetch: async (input, init) => {
+      expect(String(input)).toBe('https://api.paddle.com/transactions');
+      const body = JSON.parse(String(init?.body));
+      target = body.checkout?.url;
+      return Response.json({
+        data: { ...setup, custom_data: body.custom_data },
+      });
+    },
+  });
+  await provider.early!.setup(
+    key,
+    { ...q, early: { ...q.early, end: Date.now() + 86400000 } },
+    true,
+  );
+  expect(target).toBe('https://scratchtree.barbajoe.tech/pay/');
 });

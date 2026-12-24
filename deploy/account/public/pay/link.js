@@ -6,14 +6,7 @@ const unavailable =
 const token = document.currentScript.dataset.token;
 
 function openLink() {
-  const products = document.getElementById('products');
   const params = new URLSearchParams(location.search);
-  if (products && !params.has('_ptxn') && !params.has('_paction')) {
-    document.getElementById('payment-link').remove();
-    document.title = 'Software subscriptions & payments · barbajoe.tech';
-    return;
-  }
-  products?.remove();
   const ids = params.getAll('_ptxn');
   const actions = params.getAll('_paction');
   const valid =
@@ -32,7 +25,7 @@ function openLink() {
     statusLine.textContent = invalid;
     return;
   }
-  const live = location.origin === 'https://pay.barbajoe.tech';
+  const live = location.origin === 'https://scratchtree.barbajoe.tech';
   const format = live ? /^live_[A-Za-z0-9]{27}$/ : /^test_[A-Za-z0-9]{27}$/;
   if (!format.test(token)) throw Error();
   statusLine.textContent = 'Opening the secure Paddle payment form…';
@@ -59,7 +52,7 @@ function openLink() {
     if (submitted) {
       finished = true;
       statusLine.textContent =
-        'Payment form submitted. Return to your app to check your subscription.';
+        'Payment form submitted. Return to Scratchtree to check your subscription.';
     } else if (event.name === 'checkout.loaded')
       statusLine.textContent = 'Secure payment form opened.';
     else if (event.name === 'checkout.closed')
