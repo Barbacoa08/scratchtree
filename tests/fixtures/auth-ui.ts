@@ -213,6 +213,10 @@ let currentGrant: StagingGrant = {
   canManage: true,
 };
 export const stagedBilling: StagingBillingPort = {
+  environment:
+    new URLSearchParams(location.search).get('billingMode') === 'live'
+      ? 'live'
+      : 'sandbox',
   subscribe(listener) {
     grantListeners.add(listener);
     listener(currentGrant);
