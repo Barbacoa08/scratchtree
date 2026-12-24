@@ -52,6 +52,7 @@ export type CheckoutQuote = { offer: StagingOffer } & (
   | { mode: 'immediate'; dueTodayCents: number; firstChargeAt: null }
 );
 export interface StagingBillingPort {
+  readonly environment: 'live' | 'sandbox';
   subscribe(
     listener: (
       grant: StagingGrant | undefined,
@@ -267,6 +268,7 @@ export function createStagingAccount(endpoint: string, request = fetch) {
     return target.href;
   }
   return {
+    environment: live ? ('live' as const) : ('sandbox' as const),
     status: (identity: Identity, refreshSubscription = false) =>
       grant(
         'status',

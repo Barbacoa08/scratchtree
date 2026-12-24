@@ -2,6 +2,13 @@ import { expect, it, vi } from 'vitest';
 import { createStagingAccount } from '../../src/lib/sync/staging-account';
 
 const endpoint = 'https://account.example.test';
+it('identifies the billing mode using the payment link policy', () => {
+  expect(
+    createStagingAccount('https://scratchtree-sync-account.netlify.app')
+      .environment,
+  ).toBe('live');
+  expect(createStagingAccount(endpoint).environment).toBe('sandbox');
+});
 const identity = { subject: 'verified-id', token: 'opaque-provider-token' };
 const grant = {
   subject: identity.subject,

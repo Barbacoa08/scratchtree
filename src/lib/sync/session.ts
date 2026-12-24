@@ -128,6 +128,7 @@ export class PersistentSession {
       const service = createStagingAccount(options.accountUrl, options.fetch);
       this.accountService = service;
       this.billing = {
+        environment: service.environment,
         subscribe: (listener) => {
           this.grantListeners.add(listener);
           listener(this.grant, this.grantRequestedAtMonotonic);

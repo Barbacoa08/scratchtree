@@ -627,7 +627,9 @@
               >
             {/if}
           </div>
-          <p class="sandbox">Paddle Sandbox · No real charges</p>
+          {#if billing.environment === 'sandbox'}
+            <p class="sandbox">Paddle Sandbox · No real charges</p>
+          {/if}
         {/if}
         {#if handoff}
           <button

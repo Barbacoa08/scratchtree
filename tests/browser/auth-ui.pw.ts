@@ -1028,6 +1028,29 @@ test('closing and reopening ignores a late prepared payment link', async ({
   ).toBeFocused();
 });
 
+for (const environment of ['live', 'sandbox'] as const) {
+  test(`only Sandbox billing displays the no-charge notice (${environment})`, async ({
+    page,
+  }) => {
+    await page.goto('/?fixture&authFixture=staging&billingMode=' + environment);
+    await page.getByRole('button', { name: 'Sign in', exact: true }).waitFor();
+    await page.evaluate(() => {
+      (window as any).authUiFixture.setAuth({
+        phase: 'signed-in',
+        authenticated: true,
+      });
+    });
+    await page.getByRole('button', { name: 'Sync account' }).click();
+    const dialog = page.getByRole('dialog', { name: 'Sync account' });
+    await expect(
+      dialog.getByRole('button', { name: 'Manage billing' }),
+    ).toBeVisible();
+    await expect(
+      dialog.getByText('Paddle Sandbox · No real charges'),
+    ).toHaveCount(environment === 'sandbox' ? 1 : 0);
+  });
+}
+
 async function accountDialog(
   page: import('@playwright/test').Page,
   grant: Partial<import('../../src/lib/sync/staging-account').StagingGrant>,
