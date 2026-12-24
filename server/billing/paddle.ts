@@ -376,10 +376,7 @@ export function createPaddleBilling(options: PaddleOptions) {
   const appCheckout = resolvePaymentPage(options.checkoutUrl, environment);
   // Paddle-generated transaction links carry _ptxn, whereas the app's
   // checkout accepts only the short-lived Scratchtree handoff.
-  const paymentPage =
-    environment === 'live' && appCheckout
-      ? new URL('https://pay.barbajoe.tech/pay/')
-      : appCheckout;
+  const paymentPage = appCheckout && new URL('/pay/', appCheckout);
   if (options.checkoutUrl && !paymentPage)
     reject('configuration', 'environment-config');
   function metadata(value: unknown) {
@@ -514,9 +511,15 @@ export function createPaddleBilling(options: PaddleOptions) {
     } catch {
       return reject(stage, 'checkout-link-mismatch');
     }
+    // A Sandbox draft may have reached Paddle before its response was saved.
+    // Only recover that exact bound draft, never create on the old path.
+    const previousSandboxPath =
+      environment === 'sandbox' &&
+      stage === 'transaction-recovery' &&
+      url.pathname === appCheckout?.pathname;
     if (
       url.origin !== paymentPage.origin ||
-      url.pathname !== paymentPage.pathname ||
+      (url.pathname !== paymentPage.pathname && !previousSandboxPath) ||
       url.username ||
       url.password ||
       url.hash ||
@@ -524,6 +527,7 @@ export function createPaddleBilling(options: PaddleOptions) {
       url.searchParams.get('_ptxn') !== transactionId
     )
       return reject(stage, 'checkout-link-mismatch');
+    if (previousSandboxPath) url.pathname = paymentPage.pathname;
     return { transactionId, url: url.href };
   }
   async function customer(email: string) {
@@ -919,6 +923,7 @@ export function createPaddleBilling(options: PaddleOptions) {
       earlyPaddle(
         environment,
         options.early,
+        paymentPage,
         one,
         (path) => list(path, true),
         matchesItem,

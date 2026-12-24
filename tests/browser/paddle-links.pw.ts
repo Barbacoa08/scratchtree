@@ -6,35 +6,43 @@ import {
   rmSync,
   writeFileSync,
   existsSync,
+  mkdirSync,
 } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
-const base = 'https://pay.example.invalid/pay/';
+const base = 'https://staging.example.invalid/pay/';
 const script = 'https://cdn.paddle.com/paddle/v2/paddle.js';
 const txn = 'txn_' + '1'.repeat(26);
 const token = 'test_' + 'a'.repeat(27);
 const liveToken = 'live_' + 'b'.repeat(27);
-const liveBase = 'https://pay.barbajoe.tech/pay/';
+const liveBase = 'https://scratchtree.barbajoe.tech/pay/';
 let directory: string;
 
-function build(value: string, live = false) {
+function build(value: string, live = false, extraEnv = {}) {
+  const key = live
+    ? 'SCRATCHTREE_PADDLE_LIVE_CLIENT_TOKEN'
+    : 'SCRATCHTREE_PADDLE_SANDBOX_CLIENT_TOKEN';
   execFileSync(
     process.execPath,
-    ['scripts/build-payment-links.mjs', directory, ...(live ? ['--live'] : [])],
+    [
+      'scripts/build-account-site.mjs',
+      '--output',
+      directory,
+      ...(live ? ['--live'] : []),
+    ],
     {
-      env: live
-        ? { PADDLE_LIVE_CLIENT_TOKEN: value }
-        : { PADDLE_SANDBOX_CLIENT_TOKEN: value },
+      env: { PATH: process.env.PATH, [key]: value, ...extraEnv },
       stdio: 'pipe',
     },
   );
 }
 test.beforeEach(() => {
-  directory = mkdtempSync(join(tmpdir(), 'payment-link-'));
+  directory = join(mkdtempSync(join(tmpdir(), 'payment-link-')), 'site');
 });
 test.afterEach(() => {
-  if (directory) rmSync(directory, { recursive: true, force: true });
+  if (directory)
+    rmSync(join(directory, '..'), { recursive: true, force: true });
 });
 
 test('payment link build excludes live credentials and server keys', () => {
@@ -46,7 +54,7 @@ test('payment link build excludes live credentials and server keys', () => {
   ])
     expect(() => build(value)).toThrow();
   build(token);
-  expect(existsSync(join(directory, 'index.html'))).toBe(false);
+  expect(existsSync(join(directory, 'pay/index.html'))).toBe(true);
   const policy = readFileSync(join(directory, '_headers'), 'utf8');
   for (const rule of [
     'Referrer-Policy: no-referrer',
@@ -59,6 +67,7 @@ test('payment link build excludes live credentials and server keys', () => {
 });
 
 test('a preview build never mixes a payment page with an installed app', () => {
+  mkdirSync(directory);
   const worker = join(directory, 'offline-worker.js');
   writeFileSync(worker, 'existing');
   expect(() => build(token)).toThrow();
@@ -86,7 +95,9 @@ async function intercept(
     const url = new URL(route.request().url());
     if (
       url.origin === new URL(site).origin &&
-      ['/', '/pay/', '/pay/link.js', '/pay/link.css'].includes(url.pathname)
+      ['/', '/pay/', '/pay/link.js', '/payments/payment.css'].includes(
+        url.pathname,
+      )
     )
       return route.fulfill({
         headers,
@@ -113,93 +124,6 @@ async function intercept(
   });
   return requests;
 }
-
-async function expectProducts(page: Page) {
-  await expect(page.getByRole('heading', { level: 1 })).toHaveText(
-    'Software subscriptions & payments',
-  );
-  const bounds = await page.locator('main').evaluate((main) => {
-    const { left, right, width } = main.getBoundingClientRect();
-    return { left, right: document.documentElement.clientWidth - right, width };
-  });
-  expect(Math.min(bounds.left, bounds.right)).toBeGreaterThanOrEqual(12);
-  expect(bounds.width).toBeLessThanOrEqual(960);
-  await expect(page.locator('header')).toContainText(
-    'shared billing page for Our List Household and Scratchtree Sync',
-  );
-  for (const [name, host, description, app, support] of [
-    [
-      'Our List Household',
-      'our-list',
-      'up to four people',
-      'https://our-list.barbajoe.tech/',
-      'settings',
-    ],
-    [
-      'Scratchtree Sync',
-      'scratchtree',
-      'Scratchtree is a note-taking application. A subscription provides cloud storage and automatic synchronization of notes.',
-      'https://app.scratchtree.barbajoe.tech/',
-      'support',
-    ],
-  ]) {
-    const section = page.getByRole('article', { name });
-    await expect(section).toContainText(description);
-    const icon = section.locator('img');
-    await expect(icon).toHaveAttribute('src', /^data:image\//);
-    await icon.evaluate((image: HTMLImageElement) => image.decode());
-    await expect(section.getByRole('link', { name: /^Open / })).toHaveAttribute(
-      'href',
-      app,
-    );
-    for (const route of ['pricing', 'terms', 'privacy', 'refunds']) {
-      await expect(
-        section.getByRole('link', { name: new RegExp(route, 'i') }),
-      ).toHaveAttribute(
-        'href',
-        'https://' + host + '.barbajoe.tech/' + route + '/',
-      );
-    }
-    await expect(
-      page.locator(
-        'footer a[href="https://' + host + '.barbajoe.tech/' + support + '/"]',
-      ),
-    ).toBeVisible();
-  }
-  await expect(page.getByRole('link', { name: 'Download' })).toHaveAttribute(
-    'href',
-    'https://scratchtree.barbajoe.tech/',
-  );
-  const table = page.getByRole('table', { name: 'Subscription pricing' });
-  await expect(
-    table.getByRole('row', { name: /Standard/ }).getByRole('cell'),
-  ).toHaveText(['US$2', 'US$18']);
-  await expect(
-    table.getByRole('row', { name: /Generous/ }).getByRole('cell'),
-  ).toHaveText(['US$3', 'US$20']);
-  await expect(
-    page.locator('a[href^="mailto:"], form, iframe, button, [contenteditable]'),
-  ).toHaveCount(0);
-  await expect(page.locator('body')).not.toContainText(
-    /coming soon|not yet available|support@|invalid|enable JavaScript/i,
-  );
-  expect(
-    await page.evaluate(
-      () => document.documentElement.scrollWidth <= window.innerWidth,
-    ),
-  ).toBe(true);
-}
-
-test('the live home page explains both products without opening checkout', async ({
-  page,
-}) => {
-  const requests = await intercept(page, { live: true, site: liveBase });
-  await page.setViewportSize({ width: 320, height: 640 });
-  await page.goto(new URL('/?_ptxn=' + txn, liveBase).href);
-  await expectProducts(page);
-  await expect(page.locator('script')).toHaveCount(0);
-  expect(requests).toEqual([]);
-});
 
 test('invalid or ambiguous links never load Paddle or an app session', async ({
   page,
@@ -247,7 +171,7 @@ for (const recovery of [false, true])
       ]);
       expect(requests).toEqual([script]);
       await expect(page.locator('body')).not.toContainText(
-        /Scratchtree|Our List|untrusted|private/,
+        /Our List|untrusted|private/,
       );
       await expect(
         page.getByText('Paddle Sandbox · No real charges'),
@@ -319,19 +243,8 @@ test('live payment build requires explicit mode, isolated output, and a public l
   ]) {
     expect(() => build(value, true)).toThrow();
   }
-  const run = (args: string[], extraEnv = {}) =>
-    execFileSync(
-      process.execPath,
-      ['scripts/build-payment-links.mjs', ...args],
-      {
-        env: { PADDLE_LIVE_CLIENT_TOKEN: liveToken, ...extraEnv },
-        stdio: 'pipe',
-      },
-    );
-  expect(() => run([directory])).toThrow();
-  expect(() => run(['--live'])).toThrow();
   expect(() =>
-    run([directory, '--live'], { PADDLE_SANDBOX_CLIENT_TOKEN: token }),
+    build(liveToken, true, { SCRATCHTREE_PADDLE_SANDBOX_CLIENT_TOKEN: token }),
   ).toThrow();
   build(liveToken, true);
   const policy = readFileSync(join(directory, '_headers'), 'utf8');
@@ -359,7 +272,7 @@ for (const recovery of [false, true]) {
     ]);
     expect(requests).toEqual([script]);
     await expect(page.locator('body')).not.toContainText(
-      /sandbox|no real charges|Scratchtree|Our List/i,
+      /sandbox|no real charges|Our List/i,
     );
   });
 }
@@ -375,59 +288,45 @@ for (const live of [true, false]) {
   });
 }
 
-for (const suffix of [
-  '',
-  '?source=review',
-  '#help',
-  '?utm_source=example#help',
-]) {
-  test(
-    'informational live visit keeps the plans and avoids Paddle ' + suffix,
-    async ({ page }) => {
-      const requests = await intercept(page, { live: true, site: liveBase });
-      await page.setViewportSize({ width: 320, height: 640 });
-      await page.goto(liveBase + suffix);
-      await expectProducts(page);
-      await expect(page.locator('#payment-link')).toHaveCount(0);
-      expect(requests).toEqual([]);
-    },
-  );
-}
-
 test('invalid live transactions and incomplete recovery requests cannot open checkout', async ({
   page,
 }) => {
   const requests = await intercept(page, { live: true, site: liveBase });
   for (const suffix of [
+    '',
+    '?source=review',
+    '#help',
     '?_ptxn=invalid',
     '?_ptxn=',
     '?_paction=recovery',
     '?_ptxn=' + txn + '&_ptxn=' + txn,
     '?_ptxn=' + txn + '&_paction=unknown',
   ]) {
+    // Exercise each as a fresh navigation, including fragment-only input.
+    await page.goto('about:blank');
     await page.goto(liveBase + suffix);
     await expect(page.getByRole('status')).toContainText('invalid');
     await expect(page.getByRole('link', { name: 'Get help' })).toHaveAttribute(
       'href',
-      'https://pay.barbajoe.tech/#help',
+      '/support/',
     );
-    await expect(page.locator('#products')).toHaveCount(0);
+    await expect(
+      page.getByRole('heading', { name: 'Scratchtree Sync payment' }),
+    ).toBeVisible();
     expect(page.url()).toBe(liveBase);
   }
   expect(requests).toEqual([]);
 });
 
-test.describe('static subscription information', () => {
+test.describe('payment without scripting', () => {
   test.use({ javaScriptEnabled: false });
-  test('shows both apps and prices even if scripts do not run', async ({
-    page,
-  }) => {
+  test('explains the requirement and links to support', async ({ page }) => {
     const requests = await intercept(page, { live: true, site: liveBase });
     await page.goto(liveBase);
-    await expect(page.getByRole('article')).toHaveCount(2);
-    await expect(
-      page.getByRole('table', { name: 'Subscription pricing' }),
-    ).toBeVisible();
+    await expect(page.getByRole('link', { name: 'Get help' })).toHaveAttribute(
+      'href',
+      '/support/',
+    );
     await expect(page.getByText(/enable JavaScript/)).toBeVisible();
     expect(requests).toEqual([]);
   });

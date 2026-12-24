@@ -19,8 +19,9 @@ it('packages policy pages and payment links in the isolated account staging site
       ['scripts/build-account-site.mjs', '--output', output],
       {
         env: {
-          ...process.env,
+          PATH: process.env.PATH,
           CONTEXT: 'production',
+          SCRATCHTREE_PADDLE_SANDBOX_CLIENT_TOKEN: 'test_' + 'a'.repeat(27),
           SCRATCHTREE_LANDING_HEALTH_DSN: 'unusable-on-staging',
         },
       },
@@ -59,14 +60,20 @@ it('packages policy pages and payment links in the isolated account staging site
     rmSync(root, { recursive: true, force: true });
   }
 });
-it('builds the production checkout separately with live-only headers, a neutral notice, and a fixed proxy', () => {
+it('builds the production checkout separately with live-only headers, a Scratchtree notice, and a fixed proxy', () => {
   const tmp = mkdtempSync(join(tmpdir(), 'scratchtree-live-account-'));
   const dist = join(tmp, 'dist');
   try {
     execFileSync(
       process.execPath,
       ['scripts/build-account-site.mjs', '--live', '--output', dist],
-      { stdio: 'pipe' },
+      {
+        env: {
+          PATH: process.env.PATH,
+          SCRATCHTREE_PADDLE_LIVE_CLIENT_TOKEN: 'live_' + 'b'.repeat(27),
+        },
+        stdio: 'pipe',
+      },
     );
     const html = readFileSync(join(dist, 'payments/index.html'), 'utf8');
     expect(html).not.toMatch(/sandbox|test payment/i);
@@ -78,6 +85,13 @@ it('builds the production checkout separately with live-only headers, a neutral 
     expect(headers).toContain('https://create-checkout.paddle.com');
     expect(headers).toContain('no-store');
     const config = readFileSync('netlify.toml', 'utf8');
+    expect(config).toContain('from = "/pay/*"');
+    expect(config).toContain(
+      'to = "https://scratchtree-sync-account.netlify.app/pay/:splat"',
+    );
+    const link = readFileSync(join(dist, 'pay/index.html'), 'utf8');
+    expect(link).toContain('Scratchtree Sync');
+    expect(link).not.toContain('sandbox');
     expect(config).toContain('from = "/payments/*"');
     expect(config).toContain(
       'to = "https://scratchtree-sync-account.netlify.app/payments/:splat"',

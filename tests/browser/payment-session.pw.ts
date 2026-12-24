@@ -344,12 +344,21 @@ test.describe('production checkout', () => {
   let root: string;
   test.beforeAll(() => {
     root = mkdtempSync(join(tmpdir(), 'scratchtree-checkout-'));
-    execFileSync(process.execPath, [
-      'scripts/build-account-site.mjs',
-      '--live',
-      '--output',
-      join(root, 'site'),
-    ]);
+    execFileSync(
+      process.execPath,
+      [
+        'scripts/build-account-site.mjs',
+        '--live',
+        '--output',
+        join(root, 'site'),
+      ],
+      {
+        env: {
+          PATH: process.env.PATH,
+          SCRATCHTREE_PADDLE_LIVE_CLIENT_TOKEN: 'live_' + 'b'.repeat(27),
+        },
+      },
+    );
   });
   test.afterAll(() => {
     if (root) rmSync(root, { recursive: true, force: true });

@@ -70,6 +70,7 @@ function scheduled(row: Row, end: number) {
 export function earlyPaddle(
   environment: BillingEnvironment,
   config: Pick<EarlyBilling, 'enabled' | 'catalog'>,
+  paymentPage: URL | undefined,
   one: One,
   list: (path: string) => Promise<Row[]>,
   matches: (items: unknown, offer: Offer) => boolean,
@@ -139,7 +140,9 @@ export function earlyPaddle(
       let setup: Row;
       if (dispatch) {
         if (end <= Date.now() + methodLead) return null;
+        check(paymentPage);
         setup = await one('/transactions', {
+          checkout: { url: paymentPage.href },
           customer_id: q.customerId,
           address_id: addressId,
           currency_code: 'USD',

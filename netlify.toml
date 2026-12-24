@@ -25,3 +25,9 @@
   to = "https://scratchtree-sync-account.netlify.app/payments/:splat"
   status = 200
   force = true
+
+[[redirects]]
+  from = "/pay/*"
+  to = "https://scratchtree-sync-account.netlify.app/pay/:splat"
+  status = 200
+  force = true
