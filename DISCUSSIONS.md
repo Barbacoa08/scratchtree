@@ -44,7 +44,7 @@ The current picker offers nine fixed colors and Reset. Decide whether arbitrary 
 
 ## Accounts and synchronization
 
-See the [current sync and backup guidance](README.md#accounts-and-synchronization) for the private existing-account alpha and its evidence limits, and the [alpha.5 transfer procedure](README.md#transfer-from-alpha5) for older notes.
+See the [current sync and backup guidance](README.md#accounts-and-synchronization) for the Mac and web subscription rollout and its evidence limits, and the [alpha.5 transfer procedure](README.md#transfer-from-alpha5) for older notes.
 
 Personal sync is planned for the web editor and direct-download Mac. Local writing and backup stay free. The launch billing provider is Paddle. Standard costs US$2 monthly or US$18 annually. Generous costs US$3 monthly or US$20 annually and includes the same access.
 
