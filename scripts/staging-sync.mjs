@@ -65,10 +65,7 @@ export function liveSyncConfig(env) {
     throw Error(
       'Remove staging settings before preparing the production sync profile.',
     );
-  const registration = env.SCRATCHTREE_LIVE_REGISTRATION;
-  if (registration && registration !== 'on' && registration !== 'off')
-    throw Error('Set SCRATCHTREE_LIVE_REGISTRATION to on or off.');
-  return syncConfig(privateDatabase, liveAccount, registration === 'on');
+  return syncConfig(privateDatabase, liveAccount, true);
 }
 
 /** @param {string} databaseOrigin @param {string} accountOrigin @param {boolean} register */

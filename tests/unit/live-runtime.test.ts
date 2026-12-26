@@ -10,13 +10,10 @@ const id = (prefix: string, n: number) => prefix + '_' + String(n).repeat(26);
 function live() {
   const env: NodeJS.ProcessEnv = {
     URL: host,
-    SCRATCHTREE_ACCOUNT_ENABLED: 'true',
     SCRATCHTREE_BILLING_ENVIRONMENT: 'live',
     SCRATCHTREE_DEXIE_DATABASE_URL: 'https://z9hvfxrwq.dexie.cloud',
     SCRATCHTREE_LIFETIME_SUBJECT: 'alpha@example.invalid',
     SCRATCHTREE_ACCOUNT_ORIGINS: origin + ',tauri://localhost',
-    SCRATCHTREE_CHECKOUT_ENABLED: 'true',
-    SCRATCHTREE_EARLY_CHECKOUT_ENABLED: 'true',
     SCRATCHTREE_PADDLE_LIVE_API_KEY: 'pdl_live_apikey_fixture',
     SCRATCHTREE_PADDLE_LIVE_WEBHOOK_SECRET: 'fixture',
     SCRATCHTREE_PADDLE_LIVE_CLIENT_TOKEN: 'live_' + 'a'.repeat(27),
@@ -56,9 +53,15 @@ it('confines live access to the isolated published deployment', () => {
   expect(
     enabled(ctx, { ...env, SCRATCHTREE_BILLING_ENVIRONMENT: undefined }),
   ).toBe(false);
-  expect(enabled(ctx, { ...env, SCRATCHTREE_ACCOUNT_ENABLED: 'false' })).toBe(
-    false,
-  );
+  const sandbox = { URL: 'https://sandbox.example.invalid' };
+  const stage = { ...ctx, site: { url: sandbox.URL } };
+  expect(enabled(stage, sandbox)).toBe(false);
+  expect(
+    enabled(stage, { ...sandbox, SCRATCHTREE_ACCOUNT_ENABLED: 'true' }),
+  ).toBe(true);
+  expect(
+    enabled(ctx, { ...sandbox, SCRATCHTREE_ACCOUNT_ENABLED: 'true' }),
+  ).toBe(false);
 });
 it('uses separate protected production records, exact identity, and trusted origins', () => {
   const rt = createAccountRuntime(live());
@@ -133,11 +136,9 @@ it('does not enable live sales from unscoped Sandbox prices', () => {
   expect(runtime.payment).toBeUndefined();
   expect(runtime.reconcile).toBeDefined();
 });
-it('restricts enrollment by verified production subject, independent of account email', async () => {
+it('enrolls verified users while reserving lifetime access for the original subject', async () => {
   const env = live();
   const owner = env.SCRATCHTREE_LIFETIME_SUBJECT!;
-  const pilot = 'pilot@example.invalid';
-  env.SCRATCHTREE_PILOT_SUBJECTS = pilot;
   const db = env.SCRATCHTREE_DEXIE_DATABASE_URL!;
   const claims = {
     iss: 'https://dexie.cloud',
@@ -177,12 +178,9 @@ it('restricts enrollment by verified production subject, independent of account 
       }),
     );
     claims.sub = 'another@example.invalid';
-    expect((await status()).status).toBe(403);
-    claims.sub = pilot;
     expect(await (await status('tauri://localhost')).json()).toMatchObject({
       state: 'setup',
     });
-    env.SCRATCHTREE_SIGNUP_ENABLED = 'true';
     claims.sub = 'new@example.invalid';
     expect(await (await status()).json()).toMatchObject({ state: 'setup' });
     claims.email_verified = false;
@@ -228,6 +226,78 @@ it('acknowledges authenticated Paddle simulations without reading or recording a
     expect((await call('evt', 'ntfsimntf')).status).toBe(400);
     expect((await call('ntfsimevt', 'ntfsimntf')).status).toBe(200);
     expect(send).not.toHaveBeenCalled();
+  } finally {
+    vi.unstubAllGlobals();
+  }
+});
+
+it('offers live early and ordinary checkout from the validated catalog alone', async () => {
+  const env = live();
+  const now = Date.now();
+  const subject = 'subscriber@example.invalid';
+  const claims = {
+    iss: 'https://dexie.cloud',
+    aud: ['z9hvfxrwq', env.SCRATCHTREE_DEXIE_DATABASE_URL],
+    sub: subject,
+    email: subject,
+    email_verified: true,
+    scopes: ['ACCESS_DB'],
+    exp: now / 1000 + 900,
+  };
+  vi.stubGlobal(
+    'fetch',
+    vi.fn(async () => Response.json({ valid: true, claims })),
+  );
+  const status = async (endsAt: number, settings = env) => {
+    vi.mocked(getStore).mockReturnValueOnce({
+      getWithMetadata: async () => ({
+        etag: '1',
+        data: {
+          version: 1,
+          setupUntil: now - 3600000,
+          trial: {
+            startedAt: endsAt - 31 * 86400000,
+            endsAt,
+            epoch: 'first',
+            libraryId: 'one',
+          },
+        },
+      }),
+    } as unknown as ReturnType<typeof getStore>);
+    const response = await createAccountRuntime(settings).handle(
+      new Request(host + '/api/account/status', {
+        method: 'POST',
+        headers: { Origin: origin, Authorization: 'Bearer synthetic' },
+      }),
+    );
+    expect(response.status).toBe(200);
+    return response.json();
+  };
+  try {
+    const future = now + 86400000;
+    expect(await status(future)).toMatchObject({
+      state: 'trial',
+      canSubscribeEarly: true,
+      canCheckout: false,
+    });
+    expect(await status(now - 1000)).toMatchObject({
+      state: 'expired',
+      canSubscribeEarly: false,
+      canCheckout: true,
+    });
+    expect(
+      await status(future, {
+        ...env,
+        SCRATCHTREE_PADDLE_LIVE_STANDARD_MONTHLY_TRIAL_PRICE_ID:
+          env.SCRATCHTREE_PADDLE_LIVE_STANDARD_MONTHLY_PRICE_ID,
+      }),
+    ).toMatchObject({ canSubscribeEarly: false });
+    expect(
+      await status(now - 1000, {
+        ...env,
+        SCRATCHTREE_PADDLE_LIVE_STANDARD_MONTHLY_PRICE_ID: '',
+      }),
+    ).toMatchObject({ canCheckout: false });
   } finally {
     vi.unstubAllGlobals();
   }

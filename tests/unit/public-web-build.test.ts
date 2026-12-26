@@ -194,16 +194,10 @@ test('a compatible offline worker implementation preserves the cached editor’s
   ).not.toBe(previous.id);
 });
 
-test('production registration requires explicit opt-in', () => {
-  expect(liveSyncConfig({}).register).toBe(false);
-  expect(
-    liveSyncConfig({ SCRATCHTREE_LIVE_REGISTRATION: 'off' }).register,
-  ).toBe(false);
-  expect(liveSyncConfig({ SCRATCHTREE_LIVE_REGISTRATION: 'on' }).register).toBe(
-    true,
-  );
+test('production sync profiles always offer registration and reject staging settings', () => {
+  expect(liveSyncConfig({}).register).toBe(true);
   expect(() =>
-    liveSyncConfig({ SCRATCHTREE_LIVE_REGISTRATION: 'yes' }),
+    liveSyncConfig({ SCRATCHTREE_STAGING_REGISTRATION: 'on' }),
   ).toThrow();
 });
 
