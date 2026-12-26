@@ -1,10 +1,10 @@
 {
-  "version": "0.6.0",
-  "notes": "Try Scratchtree Sync for one month without a card. Sync notes between your Mac and the web editor, or keep writing locally for free.",
+  "version": "0.6.1",
+  "notes": "Scratchtree Sync signup and checkout now use the standard production configuration. Existing trials, subscriptions, and local notes are unchanged.",
   "platforms": {
     "darwin-aarch64": {
-      "url": "https://github.com/Barbacoa08/scratchtree/releases/download/v0.6.0/Scratchtree-0.6.0-aarch64.app.tar.gz",
-      "signature": "dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIHRhdXJpIHNlY3JldCBrZXkKUlVUaW83ZFZDaDRveE52dVlpYlNnNlJGbDRrRWZxU2Z4NkJvMjFicUlwZSsvY0RQZ255bXRleVdCMmkxTU95NGs5TG1XU1QrWEJhM1ZVbDhJYnlpZXJLTmQvNm1EK1BnNlFvPQp0cnVzdGVkIGNvbW1lbnQ6IHRpbWVzdGFtcDoxNzk4MjU1NjQxCWZpbGU6U2NyYXRjaHRyZWUtMC42LjAtYWFyY2g2NC5hcHAudGFyLmd6CXZlcnNpb246MC42LjAKcGJ2eEU0OVk1ZnZWU2JheGt1SzVtNzdpZWFlT3I1N2N6czVvdHVXSkNHc1NieVpuT1ZFMFZmUXN2YjhnaE5JekY2alppSVZBUXVkSDhSTzF3TTFvQ2c9PQo="
+      "url": "https://github.com/Barbacoa08/scratchtree/releases/download/v0.6.1/Scratchtree-0.6.1-aarch64.app.tar.gz",
+      "signature": "dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIHRhdXJpIHNlY3JldCBrZXkKUlVUaW83ZFZDaDRveE5Fc05uTUtvVWZmV05OZlBRa2N5RlI1aDZUN3V5bCtySlNkeEhvaS9qcENVTXhIN0FUNms3L05GaHo2a0xXdTJRdWQwUHR0RGwyZTlnUE94ZDJoQndFPQp0cnVzdGVkIGNvbW1lbnQ6IHRpbWVzdGFtcDoxNzk4MzA2ODg1CWZpbGU6U2NyYXRjaHRyZWUtMC42LjEtYWFyY2g2NC5hcHAudGFyLmd6CXZlcnNpb246MC42LjEKRitURWZzRUpNaFU4OUowWTg3aE9lcG80ZG0vakIwNjFweVFEc0lYVk9sWWpoNHhQMjBRSW9ORXZvaDcvVUczT2lpbEphYzlMdmFnQ2M3cGg1WmpaRFE9PQo="
     }
   }
 }
