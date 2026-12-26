@@ -1,10 +1,10 @@
 {
-  "version": "0.5.4",
-  "notes": "Open Sharing preferences, History, Storage, and Contact support directly from Help & support. Larger buttons are easier to click. Dialogs now open 32 pixels from the top of the window and grow downward.",
+  "version": "0.6.0",
+  "notes": "Try Scratchtree Sync for one month without a card. Sync notes between your Mac and the web editor, or keep writing locally for free.",
   "platforms": {
     "darwin-aarch64": {
-      "url": "https://github.com/Barbacoa08/scratchtree/releases/download/v0.5.4/Scratchtree-0.5.4-aarch64.app.tar.gz",
-      "signature": "dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIHRhdXJpIHNlY3JldCBrZXkKUlVUaW83ZFZDaDRveE91MjVmUFphdHpwRlY1eEVKZDF0WlptK3hUa0RJdWpydzl3SWNSMCtVUlVYU21PUzlFOWVkR0EycTc4Ylo5aGZ0UGhPenFYOHQwMytjc1lMdDkvVGc0PQp0cnVzdGVkIGNvbW1lbnQ6IHRpbWVzdGFtcDoxNzk3OTkwMTMzCWZpbGU6U2NyYXRjaHRyZWUtMC41LjQtYWFyY2g2NC5hcHAudGFyLmd6CXZlcnNpb246MC41LjQKVFBvYnN4V1JuNks3OUtGenZnVjg5T2ttNVE2cThrdjNDV3BTSnByWlE2WStrYlJQa09oNkNZTzFhaGRRY1pXaTlqcDYwYjJtaFgvb3JBcVdGeW9GQnc9PQo="
+      "url": "https://github.com/Barbacoa08/scratchtree/releases/download/v0.6.0/Scratchtree-0.6.0-aarch64.app.tar.gz",
+      "signature": "dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIHRhdXJpIHNlY3JldCBrZXkKUlVUaW83ZFZDaDRveE52dVlpYlNnNlJGbDRrRWZxU2Z4NkJvMjFicUlwZSsvY0RQZ255bXRleVdCMmkxTU95NGs5TG1XU1QrWEJhM1ZVbDhJYnlpZXJLTmQvNm1EK1BnNlFvPQp0cnVzdGVkIGNvbW1lbnQ6IHRpbWVzdGFtcDoxNzk4MjU1NjQxCWZpbGU6U2NyYXRjaHRyZWUtMC42LjAtYWFyY2g2NC5hcHAudGFyLmd6CXZlcnNpb246MC42LjAKcGJ2eEU0OVk1ZnZWU2JheGt1SzVtNzdpZWFlT3I1N2N6czVvdHVXSkNHc1NieVpuT1ZFMFZmUXN2YjhnaE5JekY2alppSVZBUXVkSDhSTzF3TTFvQ2c9PQo="
     }
   }
 }

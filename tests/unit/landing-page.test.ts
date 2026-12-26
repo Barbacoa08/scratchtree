@@ -103,7 +103,16 @@ it('builds signed-out information routes with a complete footer', () => {
   const pricing = readFileSync(join(output, 'pricing', 'index.html'), 'utf8');
   for (const price of ['US$2', 'US$18', 'US$3', 'US$20'])
     expect(pricing).toContain(price);
-  expect(pricing).toMatch(/not\s+available yet/);
+  expect(pricing).toContain('href="https://app.scratchtree.barbajoe.tech/"');
+  const text = pricing.replace(/<[^>]*>/g, '').replace(/\s+/g, ' ');
+  expect(text).toContain('Try sync free for one month.');
+  expect(text).toContain('No card required.');
+  expect(text).toContain('Arch Preview supports local notes only.');
+  expect(text).toContain('If you subscribe early, you keep your full trial.');
+  expect(text).toContain(
+    '180 days after sync access ends to subscribe or renew',
+  );
+  expect(text).not.toMatch(/not available yet|planned personal sync/i);
 });
 
 const publicDsn =
