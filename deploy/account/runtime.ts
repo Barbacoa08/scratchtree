@@ -55,10 +55,11 @@ export function enabled(context: DeployContext, env = process.env) {
   return (
     context.deploy.context === 'production' &&
     context.deploy.published &&
-    env.SCRATCHTREE_ACCOUNT_ENABLED === 'true' &&
     (environment === 'live'
       ? context.site?.url === liveAccount
-      : environment === 'sandbox' && context.site?.url !== liveAccount)
+      : environment === 'sandbox' &&
+        context.site?.url !== liveAccount &&
+        env.SCRATCHTREE_ACCOUNT_ENABLED === 'true')
   );
 }
 
@@ -77,7 +78,6 @@ export function createAccountRuntime(env = process.env) {
     throw Error('Dexie configuration is unavailable.');
   const origins = entries(env.SCRATCHTREE_ACCOUNT_ORIGINS);
   const stagingSubjects = entries(env.SCRATCHTREE_STAGING_SUBJECTS);
-  const pilotSubjects = entries(env.SCRATCHTREE_PILOT_SUBJECTS);
   if (
     live &&
     (!env.SCRATCHTREE_LIFETIME_SUBJECT?.trim() ||
@@ -122,7 +122,7 @@ export function createAccountRuntime(env = process.env) {
       ? configuredToken
       : undefined;
   const productId = env[prefix + 'PRODUCT_ID'];
-  const selling = env.SCRATCHTREE_CHECKOUT_ENABLED === 'true';
+  const selling = live || env.SCRATCHTREE_CHECKOUT_ENABLED === 'true';
   const catalog: Catalog = {};
   const pricePrefix = live ? prefix : 'SCRATCHTREE_PADDLE_';
   const priceIds = new Set<string>();
@@ -160,7 +160,7 @@ export function createAccountRuntime(env = process.env) {
     enabled:
       checkoutReady &&
       Object.keys(earlyCatalog).length === 4 &&
-      env.SCRATCHTREE_EARLY_CHECKOUT_ENABLED === 'true',
+      (live || env.SCRATCHTREE_EARLY_CHECKOUT_ENABLED === 'true'),
   };
   const billing =
     key?.startsWith(provider.keyPrefix) && signatureSecret
@@ -246,11 +246,9 @@ export function createAccountRuntime(env = process.env) {
     databaseUrl: database.origin,
     enabled: true,
     signupAllowed: (subject) =>
-      live
-        ? env.SCRATCHTREE_SIGNUP_ENABLED === 'true' ||
-          pilotSubjects.has(subject)
-        : env.SCRATCHTREE_SIGNUP_ENABLED === 'true' &&
-          (!stagingSubjects.size || stagingSubjects.has(subject)),
+      live ||
+      (env.SCRATCHTREE_SIGNUP_ENABLED === 'true' &&
+        (!stagingSubjects.size || stagingSubjects.has(subject))),
     lifetimeSubject: env.SCRATCHTREE_LIFETIME_SUBJECT ?? '',
     ...createDexieVerification({ databaseUrl: database.origin }),
     billing,
