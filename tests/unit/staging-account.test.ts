@@ -241,3 +241,33 @@ it('uses the product checkout and live portal only for the production account en
   await expect(client.checkout(identity, 'standard-annual')).rejects.toThrow();
   await expect(client.manage(identity)).rejects.toThrow();
 });
+
+it('accepts only a fixed first-payment window without paid benefits', async () => {
+  const limit = '2026-12-02T23:00:00.000Z';
+  const scheduled = {
+    ...grant,
+    state: 'checking-renewal',
+    earlyId: '00000000-0000-4000-8000-000000000001',
+    offer: 'standard-monthly',
+    earlyStatus: 'collecting',
+    trialEndsAt: grant.serverTime,
+    accessUntil: limit,
+    firstPaymentSyncUntil: limit,
+  };
+  const status = (patch: object) =>
+    createStagingAccount(endpoint, async () =>
+      Response.json({ ...scheduled, ...patch }),
+    ).status(identity);
+  await expect(status({})).resolves.toMatchObject(scheduled);
+  for (const patch of [
+    { firstPaymentSyncUntil: undefined },
+    { firstPaymentSyncUntil: '2026-12-02T23:01:00.000Z' },
+    { serverTime: limit },
+    { earlyStatus: 'failed' },
+    { firstChargeAt: limit },
+    { automaticUpdates: true },
+    { canCheckout: true },
+  ]) {
+    await expect(status(patch)).rejects.toThrow();
+  }
+});

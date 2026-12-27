@@ -54,7 +54,7 @@ The planned card-free trial lasts one calendar month from the moment the person'
 
 Use the approved Scratchtree domain for payments. The browser checkout at `/payments/` accepts the signed-in app’s short-lived handoff. The independent `/pay/` page opens existing Paddle transactions without an app session. Specify that page on ordinary and cardless setup transactions. Use Paddle’s customer portal for management and failed-payment recovery. Keep the merchant default unchanged. Verify provider-generated links before launch.
 
-A failed first charge does not grant extra sync time. While collection is unresolved, keep payment management available and hold duplicate purchases. Allow seven days from the first failed renewal in a billing period and 180 days to recover the cloud copy after coverage ends. Keep the sole private alpha account's lifetime grant independent of billing.
+For a verified scheduled subscription, keep sync available while the first charge is being confirmed, for at most two hours from its original due time. A failed first charge ends this allowance immediately. The allowance never moves the trial or billing dates, extends recovery, or grants paid updates. While collection is unresolved, keep payment management available and hold duplicate purchases. Allow seven days from the first failed renewal in a billing period and 180 days to recover the cloud copy after coverage ends. Keep the sole private alpha account's lifetime grant independent of billing.
 
 ### Agreed sync account screens
 

@@ -1,3 +1,4 @@
+import { cancellationLead, firstPaymentAllowance } from './checkout-policy';
 import { liveAccount, liveCheckout } from './production';
 const states = [
   'setup',
@@ -78,6 +79,7 @@ export interface StagingGrant {
   serverTime: string;
   trialEndsAt?: string | null;
   firstChargeAt?: string | null;
+  firstPaymentSyncUntil?: string;
   renewalStatus?: 'renewing' | 'ending' | 'unknown';
   cloudCopy?: 'unavailable' | 'unknown';
   trialTerm?: 'month' | '30-days';
@@ -115,6 +117,38 @@ function instant(value: unknown): value is string {
   return typeof value === 'string' && Number.isFinite(Date.parse(value));
 }
 
+function validPaymentWindow(grant: Partial<StagingGrant>) {
+  if (grant.firstPaymentSyncUntil === undefined)
+    return !(grant.state === 'checking-renewal' && grant.canSync);
+  if (
+    !grant.earlyId ||
+    !grant.offer ||
+    !grant.canSync ||
+    grant.automaticUpdates ||
+    grant.canCheckout ||
+    grant.canSubscribeEarly ||
+    (grant.firstChargeAt != null &&
+      grant.firstChargeAt !== grant.trialEndsAt) ||
+    !instant(grant.trialEndsAt) ||
+    !instant(grant.serverTime) ||
+    !instant(grant.firstPaymentSyncUntil) ||
+    !['scheduled', 'collecting', 'unknown'].includes(grant.earlyStatus ?? '')
+  )
+    return false;
+  const end = Date.parse(grant.trialEndsAt);
+  const now = Date.parse(grant.serverTime);
+  const limit = Date.parse(grant.firstPaymentSyncUntil);
+  return (
+    limit === end + firstPaymentAllowance &&
+    now >= end - cancellationLead &&
+    now < limit &&
+    (now < end
+      ? grant.state === 'trial' && grant.accessUntil === grant.trialEndsAt
+      : grant.state === 'checking-renewal' &&
+        grant.accessUntil === grant.firstPaymentSyncUntil)
+  );
+}
+
 function validGrant(value: unknown, subject: string): value is StagingGrant {
   if (!value || typeof value !== 'object') return false;
   const grant = value as Partial<StagingGrant>;
@@ -130,6 +164,7 @@ function validGrant(value: unknown, subject: string): value is StagingGrant {
     Number.isSafeInteger(grant.version) &&
     grant.version >= 1 &&
     instant(grant.serverTime) &&
+    validPaymentWindow(grant) &&
     [
       grant.trialEndsAt,
       grant.firstChargeAt,

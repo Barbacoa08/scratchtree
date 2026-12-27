@@ -155,7 +155,11 @@
   $effect(() => {
     if (!open || !grant) return;
     const deadline =
-      grant.state === 'expired' ? grant.retainUntil : grant.accessUntil;
+      grant.state === 'expired'
+        ? grant.retainUntil
+        : view?.kind === 'checking' && grant.firstPaymentSyncUntil
+          ? grant.firstPaymentSyncUntil
+          : grant.accessUntil;
     if (!deadline) return;
     const next =
       grant.state === 'trial' && view?.canCheckout
@@ -529,7 +533,13 @@
               Sync is paused. Update your payment method to finish subscribing.
               You can keep editing locally.
             </p>
-          {:else if checkingFirstPayment(grant)}
+          {:else if grant.firstPaymentSyncUntil && view.date === grant.firstPaymentSyncUntil}
+            <p>
+              Sync can continue for up to two hours while we confirm your first
+              payment. If payment fails or is still unconfirmed by the time
+              shown, sync pauses. You can keep editing locally.
+            </p>
+          {:else if checkingFirstPayment(grant) || grant.firstPaymentSyncUntil}
             <p>
               Payment confirmation can take a minute or longer. You can keep
               editing locally. Sync will resume automatically once your payment

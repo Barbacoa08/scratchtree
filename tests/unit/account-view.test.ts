@@ -140,3 +140,36 @@ it('names expired coverage as a trial only with evidence', () => {
     ).dateLabel,
   ).toBe('Subscription ended');
 });
+
+it('shows the fixed payment deadline when an open trial is awaiting fresh status', () => {
+  const trial = {
+    ...expired,
+    state: 'trial' as const,
+    earlyId: 'early',
+    canSync: true,
+    canCheckout: false,
+    trialEndsAt: deadline,
+    accessUntil: deadline,
+    firstPaymentSyncUntil: '2027-02-01T12:00:00Z',
+  };
+  const due = Date.parse(deadline);
+  expect(
+    accountView(
+      {
+        ...trial,
+        earlyStatus: 'unknown',
+        offer: 'standard-monthly',
+        firstChargeAt: null,
+      },
+      due - 30000,
+    ),
+  ).toMatchObject({
+    label: 'Checking first payment',
+    date: trial.firstPaymentSyncUntil,
+  });
+  expect(accountView(trial, due)).toMatchObject({
+    label: 'Checking first payment',
+    date: trial.firstPaymentSyncUntil,
+  });
+  expect(accountView(trial, due + 7200000).date).toBeUndefined();
+});

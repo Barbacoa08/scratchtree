@@ -55,6 +55,12 @@ export async function run(which: string) {
   const stagingOffline = which === 'staging-offline-startup';
   const stagingExpiryFault = which === 'staging-expiry-rebind';
   const firstPayment = which.startsWith('first-payment-');
+  const continuity =
+    which === 'first-payment-continuity' ||
+    which === 'first-payment-limit' ||
+    which === 'first-payment-interrupted' ||
+    which === 'first-payment-preflight';
+  let missedPreflight = false;
   const stagingEarly = which === 'staging-early-payment' || firstPayment;
   const end = Date.now() + 86400000;
   const pollStarted = latch();
@@ -306,6 +312,16 @@ export async function run(which: string) {
             verified = true;
           }
           const now = Date.now();
+          if (
+            which === 'first-payment-preflight' &&
+            scheduled &&
+            now >= end - 60000 &&
+            now < end &&
+            !missedPreflight
+          ) {
+            missedPreflight = true;
+            return new Response(null, { status: 503 });
+          }
           const due = firstPayment && scheduled && now >= end;
           if (due) {
             afterDeadline++;
@@ -349,6 +365,24 @@ export async function run(which: string) {
                       : 'scheduled',
                   canManage: due,
                   ...(due && { state: 'checking-renewal', canSync: false }),
+                  ...(continuity &&
+                    now >= end - 1800000 &&
+                    now < end + 7200000 && {
+                      canSync: true,
+                      firstPaymentSyncUntil: new Date(
+                        end + 7200000,
+                      ).toISOString(),
+                      ...(due && {
+                        accessUntil: new Date(end + 7200000).toISOString(),
+                        earlyStatus: 'collecting',
+                      }),
+                    }),
+                  ...(which === 'first-payment-interrupted' &&
+                    afterDeadline > 1 && {
+                      firstPaymentSyncUntil: undefined,
+                      earlyStatus: 'failed',
+                      canSync: false,
+                    }),
                   offer: 'standard-monthly',
                   firstChargeAt: new Date(end).toISOString(),
                 }),
@@ -646,6 +680,72 @@ export async function run(which: string) {
           await trialConfirmed.wait;
           stopTrial();
           const watchPause = s.sync.subscribe((s) => pauses.push(s.state));
+          if (continuity) {
+            const count = transportModes.length;
+            const preflight = latch();
+            const off = billing.subscribe((g) => {
+              if (g?.firstPaymentSyncUntil) preflight.release();
+            });
+            await advance(end - Date.now() - 59000);
+            if (which === 'first-payment-preflight') {
+              await until(() => missedPreflight, 'missing first attempt');
+              await new Promise((resolve) => setTimeout(resolve, 50));
+              await advance(45000);
+            }
+            await Promise.race([
+              preflight.wait,
+              new Promise((_, reject) =>
+                setTimeout(() => reject(Error('missing preflight')), 2500),
+              ),
+            ]);
+            off();
+            await advance(end - Date.now() + 50);
+            await until(() => applied === 1, 'missing on-time check');
+            await edit('Edited during first payment');
+            // Let the editor confirm the new edit before jumping the payment
+            // clock past the independent ten-second sync timeout.
+            const editConfirmed = latch();
+            const stopEdit = s.sync.subscribe((value) => {
+              if (value.state === 'up-to-date')
+                void remote.pending.count().then((count) => {
+                  if (!count) editConfirmed.release();
+                });
+            });
+            await editConfirmed.wait;
+            stopEdit();
+            assert(
+              transportModes.length === count &&
+                transportModes.at(-1) === true &&
+                !pauses.includes('local-only') &&
+                receipts.at(-1) === null,
+              'trial transitioned without a pause or paid updates',
+            );
+            if (
+              which === 'first-payment-limit' ||
+              which === 'first-payment-interrupted'
+            ) {
+              await advance(which === 'first-payment-limit' ? 7200000 : 10500);
+              await until(
+                () => transportModes.at(-1) === false,
+                'sync did not stop at limit',
+              );
+            } else {
+              billingState = 'paid';
+              await advance(10500);
+              await until(
+                () => !!receipts.at(-1),
+                'missed settlement while syncing',
+              );
+              assert(
+                transportModes.length === count,
+                'settlement did not replace the open transport',
+              );
+            }
+            watchPause();
+            stopGrant();
+            unsubscribe();
+            return 'ok';
+          }
           await advance(
             end - Date.now() + (which === 'first-payment-sleep' ? 130000 : 50),
           );

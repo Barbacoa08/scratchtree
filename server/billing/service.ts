@@ -1,6 +1,7 @@
 import type { BillingEnvironment } from './environment';
 import {
   cancellationLead,
+  firstPaymentAllowance,
   methodLead,
   setupLead,
   cancelBefore,
@@ -346,6 +347,62 @@ export function reminderDue(
   return deadline - now <= day ? 'renewal-final' : 'renewal-failed';
 }
 
+export class TemporaryProviderError extends Error {}
+
+// The record is server-owned. Bind the observation to this account, checkout,
+// and exact provider terms so a replaced reservation cannot inherit coverage.
+function scheduleBinding(key: string, q: Reservation) {
+  const early = q.early;
+  if (
+    !early ||
+    !q.offer.cardless ||
+    q.dispatchedAt === undefined ||
+    !isReservationId(q.id) ||
+    !providerId(q.customerId, 'ctm') ||
+    !providerId(early.subscriptionId, 'sub') ||
+    !providerId(q.checkout?.transactionId, 'txn')
+  )
+    return;
+  return createHash('sha256')
+    .update(
+      JSON.stringify([
+        key,
+        q.id,
+        q.customerId,
+        early.subscriptionId,
+        q.checkout.transactionId,
+        early.end,
+        q.offer.productId,
+        q.offer.priceId,
+        q.offer.amount,
+        q.offer.interval,
+      ]),
+    )
+    .digest('hex');
+}
+
+function firstPaymentDeadline(account: Account, key: string, now: number) {
+  const q = account.reservation;
+  const early = q?.early;
+  if (
+    !q ||
+    !early?.verifiedSchedule ||
+    early.cancelRequested ||
+    early.terminal ||
+    (early.state !== 'scheduled' && early.state !== 'collecting') ||
+    account.lifetime ||
+    account.purchase ||
+    !account.trial ||
+    account.trial.startedAt >= early.end ||
+    trialEnd(account) !== early.end ||
+    now < early.end - cancellationLead ||
+    now >= early.end + firstPaymentAllowance ||
+    early.verifiedSchedule !== scheduleBinding(key, q)
+  )
+    return;
+  return early.end + firstPaymentAllowance;
+}
+
 function accessStatus(
   account: Account,
   identity: Identity,
@@ -353,6 +410,8 @@ function accessStatus(
   selling: boolean,
   managementAvailable: boolean,
   earlyEnabled: boolean,
+  key: string,
+  allowSchedule: boolean,
 ) {
   const { state, deadline, retention } = access(account, now);
   const purchase = account.purchase;
@@ -375,6 +434,10 @@ function accessStatus(
   const held = account.reservation;
   const early = held?.early;
   const selected = early ? held : purchase;
+  const syncUntil = allowSchedule
+    ? firstPaymentDeadline(account, key, now)
+    : undefined;
+  const continuing = state === 'checking-renewal' && syncUntil !== undefined;
   const plan =
     selected &&
     (Object.keys(offers) as OfferName[]).find(
@@ -427,8 +490,11 @@ function accessStatus(
         : 'month'
       : undefined,
     paymentFailedAt: iso(purchase?.renewalFailure?.firstAt ?? null),
-    canSync: state !== 'expired' && state !== 'checking-renewal',
-    accessUntil: iso(deadline),
+    canSync:
+      continuing || (state !== 'expired' && state !== 'checking-renewal'),
+    accessUntil: iso(continuing ? syncUntil : deadline),
+    // Keep trial dates and checkout terms unchanged for all clients.
+    ...(syncUntil !== undefined && { firstPaymentSyncUntil: iso(syncUntil) }),
     retainUntil: iso(retention),
     automaticUpdates: state === 'paid' || state === 'lifetime',
     trialEndsAt: iso(trialEnd(account) || null),
@@ -689,18 +755,55 @@ function applySettlement(
     current.reservationId === settlement.reservationId &&
     current.customerId === settlement.customerId &&
     sameOffer(current.offer, settlement.offer);
-  const exactCheckout =
+  const matchingReservation =
     q?.id === settlement.reservationId &&
     q.customerId === settlement.customerId &&
     q.dispatchedAt !== undefined &&
-    sameOffer(q.offer, settlement.offer) &&
+    sameOffer(q.offer, settlement.offer);
+  // A canceled subscription ends continuity. Only reconciled transaction
+  // history can release the reservation for another checkout.
+  if (
+    matchingReservation &&
+    q.early &&
+    !q.early.terminal &&
+    q.early.subscriptionId === settlement.subscriptionId &&
+    settlement.kind === 'subscription' &&
+    settlement.subscriptionTerminal
+  ) {
+    return {
+      ...account,
+      reservation: {
+        ...q,
+        early: {
+          ...q.early,
+          terminal: true,
+          state: q.early.state === 'failed' ? 'failed' : 'collecting',
+          verifiedSchedule: undefined,
+        },
+      },
+    };
+  }
+  const exactCheckout =
+    matchingReservation &&
     (q.early
       ? q.early.subscriptionId === settlement.subscriptionId &&
         q.early.end === settlement.periodStart &&
-        (settlement.kind === 'paid' || settlement.kind === 'revoked') &&
+        (settlement.kind === 'paid' ||
+          settlement.kind === 'revoked' ||
+          settlement.kind === 'failure') &&
         settlement.occurredAt >= q.early.end &&
         settlement.transactionId !== q.checkout?.transactionId
       : !q.checkout || q.checkout.transactionId === settlement.transactionId);
+  if (exactCheckout && q?.early && settlement.kind === 'failure' && !current) {
+    if (q.early.state === 'failed') return null;
+    return {
+      ...account,
+      reservation: {
+        ...q,
+        early: { ...q.early, state: 'failed', verifiedSchedule: undefined },
+      },
+    };
+  }
   if (settlement.kind === 'checkout-canceled')
     return exactCheckout ? { ...account, reservation: q.replacement } : null;
   if (!sameSubscription && !exactCheckout) return null;
@@ -1130,29 +1233,74 @@ export function createAccountService(options: AccountOptions) {
     const early = q.early!;
     if (early.cancelRequested && early.end > now() + cancellationLead)
       await provider.cancel(key, q);
-    const observation = await provider.inspect(key, q);
-    if (observation.state === 'settled') {
-      const result = await update(key, (current) =>
-        current?.version === account.version &&
-        observation.payment.accountKey === key
-          ? applySettlement(current, observation.payment)
-          : null,
-      );
-      return result.account!;
-    }
-    if (observation.state === 'canceled')
-      return saveEarly(key, account, undefined);
-    const unlock =
-      early.cancelRequested && now() + cancellationLead >= early.end;
-    if (!unlock && early.state === observation.state) return account;
-    return saveEarly(key, account, {
-      ...q,
-      early: {
-        ...early,
-        state: observation.state,
-        ...(unlock && { cancelRequested: false }),
-      },
+    const observation = await provider.inspect(key, q, now()).catch((error) => {
+      if (error instanceof TemporaryProviderError) throw error;
+      // Discard a contradicted schedule even if the next lookup is offline.
+      return { state: 'unverified' as const, error };
     });
+    // Reconcile against the latest version after provider I/O. A late read
+    // cannot restore permission, but a decline or cancellation must survive
+    // a concurrent collecting write for this exact checkout.
+    const binding = scheduleBinding(key, q);
+    const result = await update(key, (current) => {
+      const held = current?.reservation;
+      const latest = held?.early;
+      if (!current || !held || !latest) return null;
+      if (current.version !== account.version) {
+        if (
+          !binding ||
+          scheduleBinding(key, held) !== binding ||
+          observation.state === 'scheduled' ||
+          observation.state === 'collecting'
+        )
+          return null;
+      }
+      if ('error' in observation && !latest.verifiedSchedule)
+        throw observation.error;
+      if (observation.state === 'settled')
+        return observation.payment.accountKey === key
+          ? applySettlement(current, observation.payment)
+          : null;
+      if (observation.state === 'canceled')
+        return {
+          ...current,
+          addressSetupUntil: undefined,
+          reservation: undefined,
+        };
+      if (latest.state === 'failed' || latest.terminal) return null;
+      const unlock =
+        latest.cancelRequested && now() + cancellationLead >= latest.end;
+      const state =
+        observation.state === 'unverified' ? 'collecting' : observation.state;
+      const verifiedSchedule = latest.cancelRequested
+        ? undefined
+        : observation.state === 'scheduled'
+          ? binding
+          : observation.state === 'collecting'
+            ? latest.verifiedSchedule
+            : undefined;
+      if (
+        !unlock &&
+        latest.state === state &&
+        latest.verifiedSchedule === verifiedSchedule
+      )
+        return null;
+      return {
+        ...current,
+        addressSetupUntil: undefined,
+        reservation: {
+          ...held,
+          early: {
+            ...latest,
+            state,
+            verifiedSchedule,
+            ...(unlock && { cancelRequested: false }),
+          },
+        },
+      };
+    });
+    if (!result.account) throw new RequestError(409, 'Refresh your account.');
+    return result.account;
   }
 
   const checkoutConflict = () =>
@@ -1642,7 +1790,7 @@ export function createAccountService(options: AccountOptions) {
         identity.subject,
         options.environment,
       );
-      const grant = (account: Account) =>
+      const grant = (account: Account, allowSchedule = true) =>
         accessStatus(
           account,
           identity,
@@ -1652,6 +1800,8 @@ export function createAccountService(options: AccountOptions) {
           options.billing?.early?.enabled === true &&
             !!options.paymentHandoff &&
             !!options.earlyHandoff,
+          key,
+          allowSchedule && !!options.billing?.early,
         );
       if (route === 'status') {
         // Only an explicit account refresh needs an extra provider read during a paid term.
@@ -1688,13 +1838,16 @@ export function createAccountService(options: AccountOptions) {
         if (account.reservation?.early) {
           try {
             account = await refreshEarly(key, account);
-          } catch {
+          } catch (error) {
             const latest = (await load(key))?.account ?? account;
             return json({
-              ...grant(latest),
+              ...grant(latest, error instanceof TemporaryProviderError),
               ...(latest.reservation?.early && {
                 firstChargeAt: null,
-                earlyStatus: 'unknown',
+                earlyStatus:
+                  latest.reservation.early.state === 'failed'
+                    ? 'failed'
+                    : 'unknown',
                 canSubscribeEarly: false,
               }),
             });
