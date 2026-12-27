@@ -114,6 +114,23 @@ export function accountView(grant: StagingGrant, now: number): AccountView {
       canCheckout: recovery === 'in-window' && grant.canCheckout === true,
     };
   }
+  // During an outage a trial response can carry both the original trial
+  // end and a later sync deadline. Only the latter is the payment cutoff.
+  if (
+    grant.firstPaymentSyncUntil &&
+    grant.canSync &&
+    (grant.state === 'checking-renewal' ||
+      (grant.state === 'trial' && (!active || !grant.firstChargeAt)))
+  )
+    return {
+      ...base,
+      kind: 'checking',
+      label: 'Checking first payment',
+      ...(millis(grant.firstPaymentSyncUntil) > now && {
+        dateLabel: 'Sync access through',
+        date: grant.firstPaymentSyncUntil,
+      }),
+    };
   if (grant.earlyId && grant.state === 'checking-renewal')
     return {
       ...checking,

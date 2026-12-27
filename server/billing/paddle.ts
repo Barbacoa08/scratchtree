@@ -7,6 +7,7 @@ import { earlyPaddle, type EarlyBilling } from './early';
 import {
   isAccountKey,
   InvalidBillingLocation,
+  TemporaryProviderError,
   isReservationId,
   parseBillingEvent,
   providerId,
@@ -363,6 +364,8 @@ function terminalFirstFailure(
 export function createPaddleBilling(options: PaddleOptions) {
   function reject(stage: Stage, reason: Reason): never {
     options.diagnostic?.({ stage, reason });
+    if (reason === 'provider-transport')
+      throw new TemporaryProviderError('Paddle checkout validation failed.');
     throw Error('Paddle checkout validation failed.');
   }
   const environment = options.environment ?? 'sandbox';
@@ -428,6 +431,8 @@ export function createPaddleBilling(options: PaddleOptions) {
         (paddleCode === 'invalid_field' || paddleCode === 'bad_request')
       )
         throw new InvalidBillingLocation();
+      if (response.status === 429 || response.status >= 500)
+        throw new TemporaryProviderError('Paddle request failed.');
       throw Error('Paddle request failed.');
     }
     try {

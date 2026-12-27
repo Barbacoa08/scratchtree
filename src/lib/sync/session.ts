@@ -56,6 +56,26 @@ function queue() {
 const firstPaymentInterval = 10_000;
 const firstPaymentWindow = 120_000;
 const slowCheckInterval = 60_000;
+function paymentCheckDelay(grant: StagingGrant, deadline: number, now: number) {
+  if (grant.firstPaymentSyncUntil && grant.trialEndsAt) {
+    const due =
+      deadline -
+      (Date.parse(grant.firstPaymentSyncUntil) - Date.parse(grant.trialEndsAt));
+    if (grant.state === 'trial' && now < due) return due - now;
+    return now - due < firstPaymentWindow
+      ? firstPaymentInterval
+      : slowCheckInterval;
+  }
+  if (grant.state !== 'trial') return;
+  const remaining = deadline - now;
+  // The daily timer will rearm long trials. Leave a second opportunity if
+  // the first preflight was unavailable or had no verified schedule yet.
+  if (remaining > 86400000 + slowCheckInterval) return;
+  if (remaining > slowCheckInterval + firstPaymentInterval)
+    return remaining - slowCheckInterval;
+  if (remaining > 3 * firstPaymentInterval)
+    return remaining - 2 * firstPaymentInterval;
+}
 class SyncPaused extends Error {
   constructor() {
     super('Sync is paused. You can keep editing.');
@@ -102,6 +122,7 @@ export class PersistentSession {
   >();
   private grantTimer?: ReturnType<typeof setTimeout>;
   private grantDeadline?: number;
+  private paymentTimer?: ReturnType<typeof setTimeout>;
   private pausedCheckStart?: number;
   private statusEpoch?: string;
   private statusScope = {};
@@ -718,11 +739,11 @@ export class PersistentSession {
     }
     this.grant = grant;
     this.grantRequestedAtMonotonic = requestedAtMonotonic;
-    this.grantDeadline = grant?.accessUntil
-      ? requestedAt +
-        Date.parse(grant.accessUntil) -
-        Date.parse(grant.serverTime)
-      : undefined;
+    const syncUntil = grant?.firstPaymentSyncUntil ?? grant?.accessUntil;
+    this.grantDeadline =
+      grant && syncUntil
+        ? requestedAt + Date.parse(syncUntil) - Date.parse(grant.serverTime)
+        : undefined;
     this.scheduleGrantCheck();
     for (const listener of this.grantListeners)
       listener(grant, requestedAtMonotonic);
@@ -730,6 +751,7 @@ export class PersistentSession {
   }
   private scheduleGrantCheck() {
     clearTimeout(this.grantTimer);
+    clearTimeout(this.paymentTimer);
     if (this.automatic || this.activation.mode !== 'attached')
       this.pausedCheckStart = undefined;
     const grant = this.grant;
@@ -784,6 +806,19 @@ export class PersistentSession {
       return;
     }
     if (!grant?.canSync || deadline === undefined) return;
+    // Check near the end of a trial even when a different device subscribed.
+    // The hard stop below remains armed independently of any in-flight read.
+    const delay = paymentCheckDelay(grant, deadline, Date.now());
+    if (delay !== undefined) {
+      this.paymentTimer = setTimeout(() => {
+        void this.lifecycle(async () => {
+          if (!current() || !this.automatic || Date.now() >= deadline) return;
+          await this.refreshGrant();
+        }).catch(() => {
+          if (current() && this.automatic) this.scheduleGrantCheck();
+        });
+      }, delay);
+    }
     const wait = Math.min(86400000, Math.max(0, deadline - Date.now()));
     this.grantTimer = setTimeout(() => {
       if (!current() || !this.automatic) return;
@@ -1419,6 +1454,7 @@ export class PersistentSession {
     this.closed = true;
     this.stopAuth();
     clearTimeout(this.grantTimer);
+    clearTimeout(this.paymentTimer);
     this.grantListeners.clear();
     this.engine?.close();
     this.opening?.db.close();

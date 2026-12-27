@@ -1302,6 +1302,34 @@ test('early subscription confirms zero due, binds the original date, and allows 
   await expect(dialog.getByText('Trial active')).toBeVisible();
 });
 
+test('first payment keeps sync available only through the verified deadline', async ({
+  page,
+}) => {
+  const start = Date.now();
+  const until = new Date(start + 7200000).toISOString();
+  const dialog = await accountDialog(page, {
+    state: 'checking-renewal',
+    canSync: true,
+    earlyId: '00000000-0000-4000-8000-000000000001',
+    earlyStatus: 'collecting',
+    offer: 'standard-monthly',
+    canManage: true,
+    canCheckout: false,
+    serverTime: new Date(start).toISOString(),
+    trialEndsAt: new Date(start).toISOString(),
+    accessUntil: until,
+    firstPaymentSyncUntil: until,
+  });
+  await expect(dialog.getByText('Checking first payment')).toBeVisible();
+  await expect(
+    dialog.getByText(/Sync can continue for up to two hours/),
+  ).toBeVisible();
+  await expect(dialog.getByText(/resume automatically/)).toHaveCount(0);
+  await expect(dialog.getByText(/Sync access through/)).toBeVisible();
+  await expect(
+    dialog.getByRole('button', { name: 'Manage subscription' }),
+  ).toBeVisible();
+});
 test('first payment processing explains automatic recovery until a definitive decline', async ({
   page,
 }) => {

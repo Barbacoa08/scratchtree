@@ -791,6 +791,8 @@ function cardlessFixture() {
         });
       if (url.pathname === '/transactions/' + transactionId)
         return Response.json({ data: method });
+      if (url.pathname === '/transactions/' + id('txn', '3'))
+        return Response.json({ data: history.at(-1) });
       if (url.pathname === '/subscriptions/' + subscriptionId)
         return Response.json({ data: subscription });
       if (url.pathname === '/prices/' + priceId)
@@ -811,6 +813,40 @@ function cardlessFixture() {
     trialOffer,
   };
 }
+it('checks recurring invoice evidence even when the subscription snapshot is still active', async () => {
+  const { provider, q, subscription, history } = cardlessFixture();
+  const starts_at = subscription.current_billing_period.ends_at;
+  subscription.status = 'active';
+  subscription.current_billing_period = {
+    starts_at,
+    ends_at: '2027-02-03T23:59:00.000Z',
+  };
+  subscription.next_billed_at = subscription.current_billing_period.ends_at;
+  const invoice = {
+    ...fixture().transfer,
+    items: subscription.items,
+    id: id('txn', '3'),
+    origin: 'subscription_recurring',
+    status: 'past_due',
+    updated_at: starts_at,
+    billing_period: subscription.current_billing_period,
+  };
+  history.push(invoice);
+  expect(await provider.inspect(key, q)).toMatchObject({ state: 'failed' });
+  subscription.status = 'trialing';
+  subscription.current_billing_period = fixture().sub.current_billing_period;
+  subscription.next_billed_at = starts_at;
+  expect(await provider.inspect(key, q, Date.parse(starts_at))).toMatchObject({
+    state: 'failed',
+  });
+  subscription.status = 'active';
+  subscription.current_billing_period = invoice.billing_period;
+  subscription.next_billed_at = invoice.billing_period.ends_at;
+  invoice.status = 'completed';
+  invoice.customer_id = id('ctm', '5');
+  expect(await provider.inspect(key, q)).toMatchObject({ state: 'unverified' });
+});
+
 it('recovers only a unique completed cardless setup and excludes the card update', async () => {
   const { provider, history, setup, q } = cardlessFixture();
   await expect(provider.setup(key, q, false)).resolves.toBe(subscriptionId);
@@ -837,6 +873,11 @@ it('requires terminal evidence before releasing a pending trial and never grants
   expect(await provider.inspect(key, q)).toEqual({ state: 'pending' });
   subscription.next_billed_at = subscription.current_billing_period.ends_at;
   expect(await provider.inspect(key, q)).toEqual({ state: 'scheduled' });
+  subscription.status = 'active';
+  expect(await provider.inspect(key, q)).toEqual({ state: 'unverified' });
+  subscription.current_billing_period.starts_at =
+    subscription.current_billing_period.ends_at;
+  expect(await provider.inspect(key, q)).toEqual({ state: 'collecting' });
   subscription.status = 'past_due';
   expect(await provider.inspect(key, q)).toEqual({ state: 'failed' });
   subscription.status = 'canceled';
@@ -847,14 +888,14 @@ it('requires terminal evidence before releasing a pending trial and never grants
     subscription_id: subscriptionId,
     status: 'billed',
   });
-  expect(await provider.inspect(key, q)).toEqual({ state: 'collecting' });
+  expect(await provider.inspect(key, q)).toEqual({ state: 'unverified' });
 });
 it('reuses an outstanding zero-value payment update and holds incomplete history', async () => {
   const { provider, q, subscription, history } = cardlessFixture();
   expect(await provider.method(key, q)).toEqual(transactionId);
   subscription.status = 'canceled';
   history.length = 0;
-  expect(await provider.inspect(key, q)).toEqual({ state: 'collecting' });
+  expect(await provider.inspect(key, q)).toEqual({ state: 'unverified' });
 });
 it('requires terminal evidence of the original unpaid invoice with no live attempt', async () => {
   const { provider, q, subscription, history, setup } = cardlessFixture();
@@ -887,7 +928,7 @@ it('requires terminal evidence of the original unpaid invoice with no live attem
     status: 'authorized',
     created_at: '2027-01-04T06:00:00Z',
   });
-  expect(await provider.inspect(key, q)).toEqual({ state: 'collecting' });
+  expect(await provider.inspect(key, q)).toEqual({ state: 'unverified' });
 });
 
 it('distinguishes a rejected billing address from an uncertain provider failure', async () => {

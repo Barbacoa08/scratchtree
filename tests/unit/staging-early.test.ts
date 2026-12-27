@@ -3,6 +3,7 @@ import { expect, it, vi } from 'vitest';
 import {
   createAccountService,
   InvalidBillingLocation,
+  TemporaryProviderError,
   accountKey,
   offers,
   checkoutDeadline,
@@ -310,11 +311,177 @@ it('rejects stale, incomplete, and near-cutoff quotes and serializes duplicate d
     retainUntil: null,
   });
 });
+it('keeps verified coverage through a temporary outage but drops contradictory evidence', async () => {
+  const f = await scheduledTrial();
+  f.set(end);
+  f.inspect.mockRejectedValueOnce(new TemporaryProviderError());
+  expect(await f.status()).toMatchObject({
+    canSync: true,
+    earlyStatus: 'unknown',
+    automaticUpdates: false,
+  });
+  f.inspect.mockRejectedValueOnce(new Error('ownership mismatch'));
+  expect((await f.status()).canSync).toBe(false);
+  f.inspect.mockRejectedValueOnce(new TemporaryProviderError());
+  expect((await f.status()).canSync).toBe(false);
+});
+
+function eventFor(
+  q: {
+    offer: Settlement['offer'];
+    id: string;
+    early: { subscriptionId: string };
+    customerId: string;
+  },
+  kind: 'failure' | 'subscription',
+): Settlement {
+  return {
+    kind,
+    accountKey: key,
+    offer: q.offer,
+    reservationId: q.id,
+    transactionId: kind === 'failure' ? id('txn', 4) : '',
+    subscriptionId: q.early.subscriptionId,
+    customerId: q.customerId,
+    periodStart: kind === 'failure' ? end : 0,
+    periodEnd: kind === 'failure' ? end + 28 * 86400000 : 0,
+    occurredAt: end,
+    collectible: false,
+    subscriptionTerminal: kind === 'subscription',
+  };
+}
+
+it('remembers a terminal subscription webhook even when Paddle is unavailable', async () => {
+  const f = await scheduledTrial();
+  f.set(end);
+  await f.settle(eventFor(f.held(), 'subscription'));
+  f.inspect.mockRejectedValueOnce(new TemporaryProviderError());
+  expect(await f.status()).toMatchObject({
+    canSync: false,
+    canCheckout: false,
+  });
+  expect(f.held()).toBeTruthy();
+  expect((await f.status()).canSync).toBe(false);
+});
+
+it('uses newer webhook evidence when an unchanged status check finishes late', async () => {
+  const f = await scheduledTrial();
+  f.set(end);
+  f.inspect.mockResolvedValue({ state: 'collecting' });
+  expect((await f.status()).canSync).toBe(true);
+  f.inspect.mockImplementationOnce(async () => {
+    await f.settle(eventFor(f.held(), 'failure'));
+    return { state: 'collecting' };
+  });
+  expect(await f.status()).toMatchObject({
+    canSync: false,
+    earlyStatus: 'failed',
+  });
+});
+
+it.each(['failed', 'unverified', 'canceled'] as const)(
+  'keeps %s evidence across a concurrent collecting write',
+  async (state) => {
+    const f = await scheduledTrial();
+    f.set(end);
+    f.inspect.mockResolvedValue({ state: 'collecting' });
+    f.inspect.mockImplementationOnce(async () => {
+      expect((await f.status()).canSync).toBe(true);
+      return { state };
+    });
+    expect((await f.status()).canSync).toBe(false);
+    f.inspect.mockRejectedValueOnce(new TemporaryProviderError());
+    expect((await f.status()).canSync).toBe(false);
+  },
+);
+
+async function scheduledTrial() {
+  const f = fixture();
+  await f.start();
+  await f.checkout();
+  const status = async () => (await f.request('status')).json();
+  f.inspect.mockResolvedValue({ state: 'scheduled' });
+  await status();
+  return { ...f, status };
+}
+
+it('keeps sync only for the two hours anchored to a verified first charge', async () => {
+  const f = await scheduledTrial();
+  const until = new Date(end + 7200000).toISOString();
+  expect((await f.status()).firstPaymentSyncUntil).toBeUndefined();
+  f.set(end - 60000);
+  expect(await f.status()).toMatchObject({
+    state: 'trial',
+    accessUntil: quote().firstChargeAt,
+    firstPaymentSyncUntil: until,
+  });
+  f.inspect.mockResolvedValue({ state: 'collecting' });
+  for (const now of [end, end + 60000, end + 7199999]) {
+    f.set(now);
+    expect(await f.status()).toMatchObject({
+      state: 'checking-renewal',
+      earlyStatus: 'collecting',
+      canSync: true,
+      accessUntil: until,
+      automaticUpdates: false,
+      canCheckout: false,
+      trialEndsAt: quote().firstChargeAt,
+      retainUntil: null,
+    });
+  }
+  f.set(end + 7200000);
+  expect(await f.status()).toMatchObject({
+    canSync: false,
+    accessUntil: quote().firstChargeAt,
+    canCheckout: false,
+  });
+  f.set(end + 7200001);
+  expect((await f.status()).canSync).toBe(false);
+});
+
+it('rejects unverified collection, cancellation, and a changed schedule', async () => {
+  const pending = fixture();
+  await pending.start();
+  await pending.checkout();
+  pending.set(end);
+  pending.inspect.mockResolvedValue({ state: 'collecting' });
+  expect((await (await pending.request('status')).json()).canSync).toBe(false);
+  for (const change of ['deadline', 'cancel', 'subscription', 'transaction']) {
+    const f = await scheduledTrial();
+    const q = f.held();
+    if (change === 'deadline') q.early.end++;
+    if (change === 'cancel') q.early.cancelRequested = true;
+    if (change === 'subscription') q.early.subscriptionId = id('sub', 9);
+    if (change === 'transaction') q.checkout.transactionId = id('txn', 9);
+    f.inspect.mockResolvedValue({ state: 'collecting' });
+    f.set(end);
+    expect((await f.status()).canSync, change).toBe(false);
+  }
+});
+
+it('ends temporary sync on decline and never restores it from stale collection', async () => {
+  const f = await scheduledTrial();
+  f.set(end);
+  expect((await f.status()).canSync).toBe(true);
+  f.inspect.mockResolvedValue({ state: 'failed' });
+  expect(await f.status()).toMatchObject({
+    canSync: false,
+    earlyStatus: 'failed',
+  });
+  f.inspect.mockResolvedValue({ state: 'collecting' });
+  expect(await f.status()).toMatchObject({
+    canSync: false,
+    earlyStatus: 'failed',
+  });
+});
+
 it('requires the exact first recurring settlement before authorizing paid sync', async () => {
   const f = fixture();
   await f.start();
   await f.checkout();
   const q = f.held();
+  f.inspect.mockResolvedValue({ state: 'scheduled' });
+  await f.request('status');
   const payment: Settlement = {
     kind: 'paid',
     accountKey: key,
@@ -340,6 +507,7 @@ it('requires the exact first recurring settlement before authorizing paid sync',
   });
   expect(f.held()).toBeTruthy();
   f.set(end);
+  expect((await (await f.request('status')).json()).canSync).toBe(true);
   await f.settle({ ...payment, kind: 'failure', transactionId: id('txn', 4) });
   expect(await (await f.request('status')).json()).toMatchObject({
     state: 'checking-renewal',
@@ -504,4 +672,20 @@ it('drops old links while a browser is preparing and releases a preflight after 
   expect(f.held()).toBeUndefined();
   expect((await f.checkout()).ok).toBe(true);
   expect(f.create).toHaveBeenCalledOnce();
+});
+
+it('invalidates a concurrently verified checkout on a conflicting provider response', async () => {
+  const f = fixture();
+  await f.start();
+  await f.checkout();
+  f.set(end);
+  const status = async () => (await f.request('status')).json();
+  f.inspect.mockResolvedValue({ state: 'scheduled' });
+  f.inspect.mockImplementationOnce(async () => {
+    expect((await status()).canSync).toBe(true);
+    throw Error('wrong customer');
+  });
+  expect((await status()).canSync).toBe(false);
+  f.inspect.mockRejectedValueOnce(new TemporaryProviderError());
+  expect((await status()).canSync).toBe(false);
 });
