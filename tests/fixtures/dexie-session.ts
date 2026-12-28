@@ -353,6 +353,9 @@ export async function run(which: string) {
                           : 60000
                         : -60000),
                   ).toISOString(),
+            // The idle jump must leave this same trial and transport active.
+            ...(foreground &&
+              verified && { accessUntil: new Date(end).toISOString() }),
             ...(stagingEarly &&
               verified &&
               billingState === 'trial' && {
