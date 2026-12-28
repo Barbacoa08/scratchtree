@@ -116,6 +116,27 @@ figcaption,
   border-block-start: 1px solid var(--barba-color-border);
 }
 
+.app-shell > .download-footer {
+  margin: 0 1rem;
+  padding: 0.875rem 0 0.5rem;
+}
+.footer-row {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 0.5rem 1.5rem;
+}
+.footer-row .footer-links {
+  justify-content: flex-start;
+  column-gap: clamp(0.5rem, 7vw - 0.75rem, 1.25rem);
+}
+.footer-row p {
+  margin: 0 0 0 auto;
+  font-size: clamp(0.8125rem, 3.35vw, 1em);
+  text-align: right;
+  text-wrap: balance;
+}
+
 /* Public information pages share the landing page's restrained visual language. */
 main.policy-page {
   inline-size: min(calc(100% - 2rem), 46rem);

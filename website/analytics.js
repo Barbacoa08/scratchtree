@@ -3,7 +3,7 @@ import { startReports } from './reports.js';
 // Keep the original key so a previous decline always wins over new defaults.
 const key = 'scratchtree.website.privacy.v1';
 const lifetime = 180 * 86400000;
-const defaults = { usage: true, location: true, performance: false };
+const defaults = { usage: true, location: true, performance: true };
 const categories = Object.keys(defaults);
 const off = { usage: false, location: false, performance: false };
 const panel = document.getElementById('analytics');
@@ -56,9 +56,12 @@ function read() {
       prefs[name] = choice.enabled;
       if (name === 'performance') prefs.saved = choice.saved;
     }
-    // Only performance permission expires. A decline never does.
-    const age = Date.now() - prefs.saved;
-    prefs.performance = prefs.performance && age >= 0 && age < lifetime;
+    // New visitors have no grant date. Honor the original lifetime of
+    // explicit performance permissions without ever expiring a decline.
+    if (prefs.performance && prefs.saved !== undefined) {
+      const age = Date.now() - prefs.saved;
+      prefs.performance = age >= 0 && age < lifetime;
+    }
     return prefs;
   } catch {
     return null;
@@ -84,7 +87,7 @@ function refresh() {
   // Keep keyboard focus on Stop sharing when its action completes.
   stop.setAttribute('aria-disabled', String(!failed && !sharing));
   clearTimeout(expiration);
-  if (effective.performance) {
+  if (effective.performance && effective.saved !== undefined) {
     expiration = setTimeout(
       refresh,
       Math.min(86400000, effective.saved + lifetime - Date.now()),

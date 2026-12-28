@@ -184,7 +184,7 @@ async function choosePerformance(page: Page) {
   await page.getByRole('switch', { name: 'Website performance' }).click();
 }
 
-test('first visit has no prompt and sends only separate usage and location records', async ({
+test('first visit has no prompt and reports usage, location, and performance separately', async ({
   page,
 }) => {
   await open(page);
@@ -193,25 +193,57 @@ test('first visit has no prompt and sends only separate usage and location recor
   await expect(preferences(page)).toHaveText('Analytics preferences');
   await expect
     .poll(() => records().sort())
-    .toEqual(['landing.location', 'landing.view']);
+    .toEqual(['landing.load', 'landing.location', 'landing.view']);
   const ids = messages.map(
     (body) => JSON.parse(body.split('\n')[0]).trace.trace_id,
   );
-  expect(new Set(ids).size).toBe(2);
+  expect(new Set(ids).size).toBe(3);
   await preferences(page).click();
-  await expect(page.getByRole('switch', { checked: true })).toHaveCount(2);
-  await expect(
-    page.getByRole('switch', { name: 'Website performance' }),
-  ).not.toBeChecked();
+  await expect(page.getByRole('switch', { checked: true })).toHaveCount(3);
   await expect(stop(page)).toBeInViewport();
   await stop(page).press('Enter');
   await expect(stop(page)).toBeFocused();
   await expect(stop(page)).toBeDisabled();
   await expect(page.getByRole('switch', { checked: true })).toHaveCount(0);
+  const sent = messages.length;
   await page.reload();
   await preferences(page).click();
   await expect(page.getByRole('switch', { checked: true })).toHaveCount(0);
-  expect(records()).toHaveLength(2);
+  expect(records()).toHaveLength(sent);
+});
+
+test('performance can be turned off independently and stays off on return', async ({
+  page,
+}) => {
+  await open(page);
+  await expect.poll(records).toContain('landing.load');
+  await preferences(page).click();
+  const performance = page.getByRole('switch', { name: 'Website performance' });
+  await performance.click();
+  await page.addInitScript(() => {
+    const now = Date.now();
+    Date.now = () => now + 181 * 86400000;
+  });
+  await page.reload();
+  await preferences(page).click();
+  await expect(performance).not.toBeChecked();
+  await expect(page.getByRole('switch', { checked: true })).toHaveCount(2);
+  await page.evaluate(() =>
+    window.dispatchEvent(new ErrorEvent('error', { message: 'CANARY' })),
+  );
+  await expect
+    .poll(() => records().filter((name) => name === 'landing.view'))
+    .toHaveLength(2);
+  expect(records().filter((name) => name === 'landing.load')).toHaveLength(1);
+  expect(records()).not.toContain('Landing page error');
+});
+
+test('old declines still apply after 180 days', async ({ page }) => {
+  await previous(page, false, false, false, 181);
+  await open(page);
+  await preferences(page).click();
+  await expect(page.getByRole('switch', { checked: true })).toHaveCount(0);
+  expect(records()).toEqual([]);
 });
 
 test('old declines still apply, even after the old performance opt-in expires', async ({
@@ -238,6 +270,54 @@ test('changing usage never renews a performance grant', async ({ page }) => {
   await preferences(page).click();
   await expect(page.getByRole('switch', { checked: true })).toHaveCount(0);
   expect(records().filter((name) => name === 'landing.load')).toHaveLength(1);
+});
+
+test('compact footer keeps links left, credit right, and preferences below', async ({
+  page,
+}) => {
+  await open(page);
+  for (const width of [1360, 768, 390, 320]) {
+    await page.setViewportSize({ width, height: 900 });
+    const layout = await page.locator('footer').evaluate((footer) => {
+      const links = Array.from(footer.querySelectorAll('nav a'), (a) =>
+        a.getBoundingClientRect(),
+      );
+      const note = footer.querySelector('p')!;
+      const credit = note.getBoundingClientRect();
+      const text = document.createRange();
+      text.selectNodeContents(note);
+      const lines = Array.from(text.getClientRects());
+      const summary = footer.querySelector('summary')!.getBoundingClientRect();
+      return {
+        left: links[0].left,
+        right: window.innerWidth - lines[lines.length - 1].right,
+        lines: lines.length,
+        top: links[0].top,
+        bottom: links[links.length - 1].bottom,
+        creditTop: credit.top,
+        creditBottom: credit.bottom,
+        summaryTop: summary.top,
+        center: summary.left + summary.width / 2,
+        height: footer.getBoundingClientRect().height,
+        overflow: document.documentElement.scrollWidth - window.innerWidth,
+      };
+    });
+    expect(layout.overflow).toBeLessThanOrEqual(0);
+    expect(layout.left).toBeLessThanOrEqual(48);
+    expect(layout.right).toBeLessThanOrEqual(48);
+    expect(layout.summaryTop).toBeGreaterThanOrEqual(layout.creditBottom - 1);
+    expect(layout.center).toBeCloseTo(width / 2, 0);
+    if (width === 1360) {
+      expect(layout.lines).toBe(1);
+      expect(layout.creditTop).toBeLessThan(layout.bottom);
+      expect(layout.creditBottom).toBeGreaterThan(layout.top);
+      expect(layout.height).toBeLessThan(110);
+    }
+    if (width <= 390) {
+      expect(layout.creditTop).toBeGreaterThanOrEqual(layout.bottom - 1);
+      expect(layout.height).toBeLessThan(150);
+    }
+  }
 });
 
 test('location alone, no association, no repeat after withdrawal or in another tab', async ({
@@ -321,6 +401,7 @@ test('a change in another tab stops reports and updates the controls immediately
   page,
   context,
 }) => {
+  await previous(page, true, true);
   await open(page);
   await preferences(page).click();
   const next = await context.newPage();
@@ -344,6 +425,7 @@ test('a stale switch change cannot undo Stop sharing in another tab', async ({
   page,
   context,
 }) => {
+  await previous(page, true, true);
   await open(page);
   const other = await context.newPage();
   // Hold back storage notifications to model a click already in progress.
@@ -440,7 +522,9 @@ test('without cross-tab locks the site skips location', async ({ page }) => {
   );
   await open(page);
   await preferences(page).click();
-  await expect.poll(records).toEqual(['landing.view']);
+  await expect
+    .poll(() => records().sort())
+    .toEqual(['landing.load', 'landing.view']);
 });
 
 test('blocked storage never grants permission or prevents using the links', async ({
@@ -463,6 +547,7 @@ test('blocked storage never grants permission or prevents using the links', asyn
 test('an unsuccessful withdrawal stops this page and explains the storage failure', async ({
   page,
 }) => {
+  await previous(page, true, true);
   await open(page);
   await expect.poll(() => records().length).toBe(2);
   await page.evaluate(() => {
