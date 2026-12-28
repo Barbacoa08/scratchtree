@@ -1,10 +1,10 @@
 {
-  "version": "0.6.2",
-  "notes": "Sync can stay connected for up to two hours while we confirm a scheduled first payment. Your trial and billing dates stay the same.",
+  "version": "0.6.3",
+  "notes": "Scratchtree now checks for changes to synced notes when you return to the app, even if you switch windows using only the keyboard.",
   "platforms": {
     "darwin-aarch64": {
-      "url": "https://github.com/Barbacoa08/scratchtree/releases/download/v0.6.2/Scratchtree-0.6.2-aarch64.app.tar.gz",
-      "signature": "dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIHRhdXJpIHNlY3JldCBrZXkKUlVUaW83ZFZDaDRveEhmR0oyeFFvMFdzZ0lPNllBbkVKekpOTkJFYTRHNGRqVzZUcjhrb1FSeUV4ay9ncUxjQzViSUwwUjIwRXUyNGl5N3BGVEc4cHFmUk9JeFdaSEdBMkEwPQp0cnVzdGVkIGNvbW1lbnQ6IHRpbWVzdGFtcDoxNzk4MzkxODY2CWZpbGU6U2NyYXRjaHRyZWUtMC42LjItYWFyY2g2NC5hcHAudGFyLmd6CXZlcnNpb246MC42LjIKamVlZGVtUEpWVEY1NGxvQ08raGZLR1loUlVIZy9MNkh2MmV6QXhSVXJnWWNXMUFQZWhndVdqbTkrNzU3RXYwdzJNNmVaY3RtWnV5d09uSUU2cytBQVE9PQo="
+      "url": "https://github.com/Barbacoa08/scratchtree/releases/download/v0.6.3/Scratchtree-0.6.3-aarch64.app.tar.gz",
+      "signature": "dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIHRhdXJpIHNlY3JldCBrZXkKUlVUaW83ZFZDaDRveER1Y0RSWkw2d1B2MlFPb3NnaUwzNE5KZ3kxdnJrWWJtbk9LODlSdWpvYjBhUXhoOW1lS0ZLUkQ1NjBsTkM0VmVVSVNJMU9ibVBXaCtabkNNU2lIZEFvPQp0cnVzdGVkIGNvbW1lbnQ6IHRpbWVzdGFtcDoxNzk4NDI0MzM1CWZpbGU6U2NyYXRjaHRyZWUtMC42LjMtYWFyY2g2NC5hcHAudGFyLmd6CXZlcnNpb246MC42LjMKNXYwZy9qSkNQNVRvVndpeWtTbm9RcDkwcXh0SzhabFFINVhRbFZJcEgyS01pZitMb3pobXkxNWJEeHk3eTd1eVNCMG5DNmovUnA3dGdzcDBzcWdTQVE9PQo="
     }
   }
 }
