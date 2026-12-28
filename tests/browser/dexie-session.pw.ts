@@ -16,6 +16,10 @@ const code = ts.transpileModule(
 for (const scenario of [
   'cold',
   'staging-access',
+  'foreground-focus',
+  'foreground-visible',
+  'foreground-overlap',
+  'foreground-away',
   'staging-early-payment',
   'first-payment-continuity',
   'first-payment-limit',
@@ -74,9 +78,12 @@ for (const scenario of [
   'late-buffer',
 ]) {
   test('persistent session: ' + scenario, async ({ page }) => {
-    if (scenario.startsWith('first-payment-')) {
+    if (
+      scenario.startsWith('first-payment-') ||
+      scenario.startsWith('foreground-')
+    ) {
       await page.clock.install();
-      await page.exposeFunction('advancePaymentClock', (ms: number) =>
+      await page.exposeFunction('advanceClock', (ms: number) =>
         page.clock.fastForward(ms),
       );
     }
