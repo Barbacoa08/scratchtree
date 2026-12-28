@@ -1,0 +1,109 @@
+#analytics[hidden] {
+  display: none;
+}
+#analytics {
+  margin: 0.5rem auto;
+  max-width: 32rem;
+}
+#analytics summary {
+  width: fit-content;
+  margin: auto;
+  padding: 0.75rem 0.25rem;
+  cursor: pointer;
+  color: var(--barba-color-link);
+  text-decoration: underline;
+  text-underline-offset: 0.2em;
+}
+#analytics .preferences {
+  border: 1px solid var(--barba-color-border);
+  background: var(--barba-color-surface);
+  border-radius: 1rem;
+  text-align: left;
+  padding: clamp(1rem, 4vw, 1.5rem);
+  line-height: 1.48;
+}
+#analytics p {
+  margin: 0;
+}
+#analytics .preferences > div {
+  margin-top: 1rem;
+  padding-top: 0.75rem;
+  border-top: 1px solid var(--barba-color-border);
+}
+#analytics label,
+#analytics .preference-actions {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 0.75rem;
+}
+#analytics label {
+  min-height: 2.75rem;
+  font-size: 1rem;
+  font-weight: 600;
+  cursor: pointer;
+}
+#analytics label + p {
+  color: var(--barba-color-text-muted);
+}
+#analytics .preference-actions {
+  flex-wrap: wrap;
+}
+#analytics button {
+  font: inherit;
+  font-weight: 600;
+  color: var(--barba-color-link);
+  background: transparent;
+  border: 1px solid currentColor;
+  border-radius: 0.5rem;
+  min-height: 2.75rem;
+  padding: 0.5rem 0.875rem;
+  cursor: pointer;
+}
+#analytics button[aria-disabled='false']:hover {
+  background: color-mix(in srgb, var(--barba-color-link) 8%, transparent);
+}
+#analytics input {
+  margin: 0;
+  appearance: none;
+  flex: none;
+  width: 2.75rem;
+  height: 1.55rem;
+  border-radius: 2rem;
+  padding: 0.18rem;
+  box-sizing: border-box;
+  cursor: pointer;
+  background: var(--barba-color-text-muted);
+  border: 1px solid transparent;
+}
+#analytics input::before {
+  content: '';
+  display: block;
+  aspect-ratio: 1;
+  height: 100%;
+  background: var(--barba-color-surface);
+  border-radius: 50%;
+}
+#analytics input:checked {
+  background: var(--barba-color-link);
+}
+#analytics input:checked::before {
+  margin-left: auto;
+}
+#analytics :focus-visible {
+  outline: 3px solid var(--barba-color-link);
+  outline-offset: 3px;
+}
+#analytics :disabled,
+#analytics [aria-disabled='true'] {
+  opacity: 0.65;
+  cursor: default;
+}
+#analytics #preference-status:not(:empty) {
+  margin-top: 1rem;
+}
+@media (forced-colors: active) {
+  #analytics input {
+    appearance: auto;
+  }
+}

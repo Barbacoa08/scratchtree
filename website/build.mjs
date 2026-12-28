@@ -82,20 +82,14 @@ html = html.replace(
 );
 html = html
   .replace(
-    '{{consentAssets}}',
+    '{{analyticsAssets}}',
     destination
-      ? '<link rel="stylesheet" href="/consent.css" /><script type="module" src="/consent.js"></script>'
+      ? '<link rel="stylesheet" href="/analytics.css" /><script type="module" src="/analytics.js"></script>'
       : '',
   )
   .replace(
-    '{{websiteConsent}}',
-    destination ? await readFile(new URL('consent.html', here), 'utf8') : '',
-  )
-  .replace(
-    '{{privacyButton}}',
-    destination
-      ? '<button hidden id="revisit" aria-haspopup="dialog">Website privacy</button>'
-      : '',
+    '{{analyticsPreferences}}',
+    destination ? await readFile(new URL('analytics.html', here), 'utf8') : '',
   );
 for (const [key, value] of Object.entries(release))
   html = html.replaceAll(`{{${key}}}`, String(value));
@@ -134,7 +128,7 @@ for (const page of pages) {
   );
 }
 if (destination) {
-  for (const file of ['consent.css', 'consent.js', 'reports.js'])
+  for (const file of ['analytics.css', 'analytics.js', 'reports.js'])
     await cp(new URL(file, here), new URL(file, output));
   await writeFile(
     new URL('destination.js', output),

@@ -122,12 +122,12 @@ const publicDsn =
 it.each(['deploy-preview', 'branch-deploy', 'dev'])(
   'does not publish reporting assets in %s',
   (context) => {
-    expect(build(publicDsn, context)).not.toContain('consent.js');
+    expect(build(publicDsn, context)).not.toContain('analytics.js');
     expect(existsSync(join(output, 'destination.js'))).toBe(false);
   },
 );
 it('keeps the production landing choice independent of policy publication', () => {
-  expect(build(publicDsn)).toContain('consent.js');
+  expect(build(publicDsn)).toContain('analytics.js');
   const policy = readFileSync(join(output, 'privacy/index.html'), 'utf8');
   expect(policy).not.toContain('<script');
 });
