@@ -148,57 +148,198 @@ function records() {
     return span.name;
   });
 }
-const button = (page: Page, name: string) =>
-  page.getByRole('button', { name, exact: true });
+const preferences = (page: Page) => page.locator('footer summary');
+const stop = (page: Page) => page.getByRole('button', { name: 'Stop sharing' });
+const keyName = 'scratchtree.website.privacy.v1';
 async function open(page: Page, url = origin) {
   await page.goto(url + '/?source=CANARY#CANARY');
 }
-async function choose(page: Page, name: string) {
-  await button(page, 'Customize').click();
-  await page.getByRole('switch', { name }).click();
-  await button(page, 'Save choices').click();
+async function previous(
+  page: Page,
+  usage: boolean,
+  location: boolean,
+  performance = false,
+  days = 0,
+) {
+  await page.addInitScript(
+    ({ keyName, usage, location, performance, days }) => {
+      if (localStorage.getItem(keyName) === null)
+        localStorage.setItem(
+          keyName,
+          JSON.stringify({
+            usage,
+            location,
+            performance,
+            saved: Date.now() - days * 86400000,
+          }),
+        );
+    },
+    { keyName, usage, location, performance, days },
+  );
+}
+async function choosePerformance(page: Page) {
+  await previous(page, false, false);
+  await open(page);
+  await preferences(page).click();
+  await page.getByRole('switch', { name: 'Website performance' }).click();
 }
 
-test('nothing before consent, cancelled choices, or decline, including on return', async ({
+test('first visit has no prompt and reports usage, location, and performance separately', async ({
   page,
 }) => {
   await open(page);
-  await button(page, 'Customize').click();
-  await expect(page.getByRole('switch')).toHaveCount(3);
+  await expect(page.getByText('Help improve Scratchtree')).toHaveCount(0);
+  await expect(page.locator('dialog')).toHaveCount(0);
+  await expect(preferences(page)).toHaveText('Analytics preferences');
+  await expect
+    .poll(() => records().sort())
+    .toEqual(['landing.load', 'landing.location', 'landing.view']);
+  const ids = messages.map(
+    (body) => JSON.parse(body.split('\n')[0]).trace.trace_id,
+  );
+  expect(new Set(ids).size).toBe(3);
+  await preferences(page).click();
+  await expect(page.getByRole('switch', { checked: true })).toHaveCount(3);
+  await expect(stop(page)).toBeInViewport();
+  await stop(page).press('Enter');
+  await expect(stop(page)).toBeFocused();
+  await expect(stop(page)).toBeDisabled();
   await expect(page.getByRole('switch', { checked: true })).toHaveCount(0);
-  await page.getByRole('switch').last().click();
-  await page.keyboard.press('Escape');
-  await expect(button(page, 'Customize')).toBeFocused();
-  await button(page, 'Decline all').click();
+  const sent = messages.length;
   await page.reload();
-  await expect(button(page, 'Allow all')).toBeHidden();
-  await button(page, 'Website privacy').click();
+  await preferences(page).click();
   await expect(page.getByRole('switch', { checked: true })).toHaveCount(0);
-  expect(messages).toEqual([]);
+  expect(records()).toHaveLength(sent);
 });
+
+test('performance can be turned off independently and stays off on return', async ({
+  page,
+}) => {
+  await open(page);
+  await expect.poll(records).toContain('landing.load');
+  await preferences(page).click();
+  const performance = page.getByRole('switch', { name: 'Website performance' });
+  await performance.click();
+  await page.addInitScript(() => {
+    const now = Date.now();
+    Date.now = () => now + 181 * 86400000;
+  });
+  await page.reload();
+  await preferences(page).click();
+  await expect(performance).not.toBeChecked();
+  await expect(page.getByRole('switch', { checked: true })).toHaveCount(2);
+  await page.evaluate(() =>
+    window.dispatchEvent(new ErrorEvent('error', { message: 'CANARY' })),
+  );
+  await expect
+    .poll(() => records().filter((name) => name === 'landing.view'))
+    .toHaveLength(2);
+  expect(records().filter((name) => name === 'landing.load')).toHaveLength(1);
+  expect(records()).not.toContain('Landing page error');
+});
+
+test('old declines still apply after 180 days', async ({ page }) => {
+  await previous(page, false, false, false, 181);
+  await open(page);
+  await preferences(page).click();
+  await expect(page.getByRole('switch', { checked: true })).toHaveCount(0);
+  expect(records()).toEqual([]);
+});
+
+test('old declines still apply, even after the old performance opt-in expires', async ({
+  page,
+}) => {
+  await previous(page, false, false, true, 181);
+  await open(page);
+  await preferences(page).click();
+  await expect(page.getByRole('switch', { checked: true })).toHaveCount(0);
+  expect(records()).toEqual([]);
+});
+
+test('changing usage never renews a performance grant', async ({ page }) => {
+  await previous(page, true, false, true, 179);
+  await open(page);
+  await expect.poll(records).toContain('landing.load');
+  await preferences(page).click();
+  await page.getByRole('switch', { name: 'Website usage' }).click();
+  await page.addInitScript(() => {
+    const now = Date.now();
+    Date.now = () => now + 2 * 86400000;
+  });
+  await page.reload();
+  await preferences(page).click();
+  await expect(page.getByRole('switch', { checked: true })).toHaveCount(0);
+  expect(records().filter((name) => name === 'landing.load')).toHaveLength(1);
+});
+
+test('compact footer keeps links left, credit right, and preferences below', async ({
+  page,
+}) => {
+  await open(page);
+  for (const width of [1360, 768, 390, 320]) {
+    await page.setViewportSize({ width, height: 900 });
+    const layout = await page.locator('footer').evaluate((footer) => {
+      const links = Array.from(footer.querySelectorAll('nav a'), (a) =>
+        a.getBoundingClientRect(),
+      );
+      const note = footer.querySelector('p')!;
+      const credit = note.getBoundingClientRect();
+      const text = document.createRange();
+      text.selectNodeContents(note);
+      const lines = Array.from(text.getClientRects());
+      const summary = footer.querySelector('summary')!.getBoundingClientRect();
+      return {
+        left: links[0].left,
+        right: window.innerWidth - lines[lines.length - 1].right,
+        lines: lines.length,
+        top: links[0].top,
+        bottom: links[links.length - 1].bottom,
+        creditTop: credit.top,
+        creditBottom: credit.bottom,
+        summaryTop: summary.top,
+        center: summary.left + summary.width / 2,
+        height: footer.getBoundingClientRect().height,
+        overflow: document.documentElement.scrollWidth - window.innerWidth,
+      };
+    });
+    expect(layout.overflow).toBeLessThanOrEqual(0);
+    expect(layout.left).toBeLessThanOrEqual(48);
+    expect(layout.right).toBeLessThanOrEqual(48);
+    expect(layout.summaryTop).toBeGreaterThanOrEqual(layout.creditBottom - 1);
+    expect(layout.center).toBeCloseTo(width / 2, 0);
+    if (width === 1360) {
+      expect(layout.lines).toBe(1);
+      expect(layout.creditTop).toBeLessThan(layout.bottom);
+      expect(layout.creditBottom).toBeGreaterThan(layout.top);
+      expect(layout.height).toBeLessThan(110);
+    }
+    if (width <= 390) {
+      expect(layout.creditTop).toBeGreaterThanOrEqual(layout.bottom - 1);
+      expect(layout.height).toBeLessThan(150);
+    }
+  }
+});
+
 test('location alone, no association, no repeat after withdrawal or in another tab', async ({
   page,
   context,
 }) => {
+  await previous(page, false, true);
   await open(page);
-  await choose(page, 'Share approximate location');
   await expect.poll(records).toEqual(['landing.location']);
-  await button(page, 'Website privacy').click();
-  await button(page, 'Stop sharing').click();
-  await button(page, 'Website privacy').click();
-  await page.getByRole('switch').last().click();
-  await button(page, 'Save choices').click();
+  await preferences(page).click();
+  await stop(page).click();
+  await page.getByRole('switch', { name: 'Approximate location' }).click();
   const next = await context.newPage();
   await open(next);
-  await expect(button(next, 'Website privacy')).toBeVisible();
   await next.reload();
   expect(records()).toEqual(['landing.location']);
 });
 test('usage counts only one view and the three named links, including middle click', async ({
   page,
 }) => {
+  await previous(page, true, false);
   await open(page, alias);
-  await choose(page, 'Website usage');
   await expect.poll(records).toEqual(['landing.view']);
   await page.evaluate(() => {
     document.addEventListener('click', (event) => {
@@ -227,8 +368,8 @@ test('usage counts only one view and the three named links, including middle cli
   await expect
     .poll(() => records().sort())
     .toEqual(['landing.arch', 'landing.mac', 'landing.view', 'landing.web']);
-  await button(page, 'Website privacy').click();
-  await button(page, 'Stop sharing').click();
+  await preferences(page).click();
+  await stop(page).click();
   await page.evaluate(() =>
     document.querySelector<HTMLAnchorElement>('.download')!.click(),
   );
@@ -238,8 +379,7 @@ test('usage counts only one view and the three named links, including middle cli
 test('performance sends only classified errors and timing, never console or exception text', async ({
   page,
 }) => {
-  await open(page);
-  await choose(page, 'Website performance');
+  await choosePerformance(page);
   await expect.poll(records).toContain('landing.load');
   await page.evaluate(() => {
     console.error('CANARY');
@@ -257,34 +397,97 @@ test('performance sends only classified errors and timing, never console or exce
     ),
   ).toBe(true);
 });
-test('all is revocable across tabs and uses independent records', async ({
+test('a change in another tab stops reports and updates the controls immediately', async ({
   page,
   context,
 }) => {
+  await previous(page, true, true);
   await open(page);
-  await button(page, 'Allow all').click();
-  await expect
-    .poll(records)
-    .toEqual(
-      expect.arrayContaining([
-        'landing.view',
-        'landing.load',
-        'landing.location',
-      ]),
-    );
-  const ids = messages.map(
-    (body) => JSON.parse(body.split('\n')[0]).trace.trace_id,
-  );
-  expect(new Set(ids).size).toBe(ids.length);
+  await preferences(page).click();
   const next = await context.newPage();
   await open(next);
-  await button(page, 'Website privacy').click();
-  await button(next, 'Website privacy').click();
-  await button(next, 'Stop sharing').click();
+  await preferences(next).click();
+  await expect
+    .poll(() => records().sort())
+    .toEqual(['landing.location', 'landing.view', 'landing.view']);
+  await stop(next).click();
   await expect(page.getByRole('switch', { checked: true })).toHaveCount(0);
+  await page.evaluate(() => {
+    const link = document.getElementById('open-mac')!;
+    link.addEventListener('click', (e) => e.preventDefault());
+    link.click();
+  });
   await page.reload();
-  await expect(button(page, 'Allow all')).toBeHidden();
+  expect(records()).toHaveLength(3);
 });
+
+test('a stale switch change cannot undo Stop sharing in another tab', async ({
+  page,
+  context,
+}) => {
+  await previous(page, true, true);
+  await open(page);
+  const other = await context.newPage();
+  // Hold back storage notifications to model a click already in progress.
+  await other.addInitScript(() =>
+    window.addEventListener('storage', (event) =>
+      event.stopImmediatePropagation(),
+    ),
+  );
+  await open(other);
+  await preferences(page).click();
+  await preferences(other).click();
+  await expect.poll(() => records().length).toBe(3);
+  await stop(page).click();
+  await expect(other.getByRole('switch', { checked: true })).toHaveCount(2);
+  await other.getByRole('switch', { name: 'Website performance' }).click();
+  await expect(other.getByRole('switch', { checked: true })).toHaveCount(0);
+  await other.reload();
+  await preferences(other).click();
+  await expect(other.getByRole('switch', { checked: true })).toHaveCount(0);
+  expect(records()).toHaveLength(3);
+});
+
+test('two withdrawals in the same clock tick each clear intervening choices', async ({
+  page,
+  context,
+}) => {
+  const other = await context.newPage();
+  const stale = await context.newPage();
+  for (const tab of [page, other, stale]) {
+    await tab.addInitScript(() => {
+      Date.now = () => 1800000000000;
+    });
+  }
+  for (const tab of [other, stale])
+    await tab.addInitScript(() =>
+      window.addEventListener('storage', (event) =>
+        event.stopImmediatePropagation(),
+      ),
+    );
+  await open(stale);
+  await preferences(stale).click();
+  await open(page);
+  await open(other);
+  await preferences(page).click();
+  await preferences(other).click();
+  await stop(page).click();
+  const usage = page.getByRole('switch', { name: 'Website usage' });
+  await usage.click();
+  await expect(usage).toBeChecked();
+  // A stale switch cannot overwrite the choice saved since the first Stop.
+  await other.getByRole('switch', { name: 'Website usage' }).click();
+  await expect(
+    other.getByRole('switch', { name: 'Website usage' }),
+  ).toBeChecked();
+  await expect(usage).toBeChecked();
+  await stop(stale).click();
+  await expect(usage).not.toBeChecked();
+  await page.reload();
+  await preferences(page).click();
+  await expect(page.getByRole('switch', { checked: true })).toHaveCount(0);
+});
+
 for (const [flag, value] of [
   ['globalPrivacyControl', true],
   ['doNotTrack', '1'],
@@ -292,16 +495,16 @@ for (const [flag, value] of [
   test(
     flag + ' suppresses reporting even with saved preferences',
     async ({ page }) => {
-      await open(page);
-      await choose(page, 'Website usage');
-      await expect.poll(records).toEqual(['landing.view']);
+      await previous(page, true, true, true);
       await page.addInitScript(
         ([name, value]) => Object.defineProperty(navigator, name, { value }),
         [flag, value] as const,
       );
-      await page.reload();
-      await expect(button(page, 'Allow all')).toBeHidden();
-      expect(records()).toEqual(['landing.view']);
+      await open(page);
+      await preferences(page).click();
+      await expect(page.getByRole('switch').first()).toBeDisabled();
+      await expect(page.getByRole('status')).toContainText('browser');
+      expect(records()).toEqual([]);
     },
   );
 }
@@ -309,9 +512,19 @@ test('deploy preview origin is silent even with configured bytes', async ({
   page,
 }) => {
   await open(page, 'https://abc123--scratchtree.netlify.app');
-  await expect(button(page, 'Allow all')).toBeHidden();
-  await expect(button(page, 'Website privacy')).toBeHidden();
+  await expect(preferences(page)).toBeHidden();
   expect(messages).toEqual([]);
+});
+
+test('without cross-tab locks the site skips location', async ({ page }) => {
+  await page.addInitScript(() =>
+    Object.defineProperty(navigator, 'locks', { value: undefined }),
+  );
+  await open(page);
+  await preferences(page).click();
+  await expect
+    .poll(() => records().sort())
+    .toEqual(['landing.load', 'landing.view']);
 });
 
 test('blocked storage never grants permission or prevents using the links', async ({
@@ -325,18 +538,54 @@ test('blocked storage never grants permission or prevents using the links', asyn
     }),
   );
   await open(page);
-  await button(page, 'Allow all').click();
-  await expect(page.getByRole('status')).toContainText('couldn’t save');
-  await button(page, 'Cancel').click();
+  await preferences(page).click();
+  await expect(page.getByRole('status')).toContainText('storage');
   await expect(page.locator('.download')).toHaveCount(3);
   expect(messages).toEqual([]);
 });
 
-test('location can be sampled again after 30 days and consent expires after 180', async ({
+test('an unsuccessful withdrawal stops this page and explains the storage failure', async ({
   page,
 }) => {
+  await previous(page, true, true);
   await open(page);
-  await choose(page, 'Share approximate location');
+  await expect.poll(() => records().length).toBe(2);
+  await page.evaluate(() => {
+    const original = Storage.prototype.setItem;
+    Storage.prototype.setItem = () => {
+      Storage.prototype.setItem = original;
+      throw Error('quota');
+    };
+  });
+  await preferences(page).click();
+  await stop(page).click();
+  await expect(page.getByRole('status')).toContainText('couldn’t save');
+  await expect(page.getByRole('switch', { checked: true })).toHaveCount(0);
+  await page.evaluate(() => {
+    const link = document.getElementById('open-web')!;
+    link.addEventListener('click', (e) => e.preventDefault());
+    link.click();
+  });
+  expect(records()).toHaveLength(2);
+  await stop(page).click();
+  await expect(page.getByRole('status')).toHaveText('Sharing is off.');
+  await page.reload();
+  await preferences(page).click();
+  await expect(page.getByRole('switch', { checked: true })).toHaveCount(0);
+  expect(records()).toHaveLength(2);
+});
+
+test('malformed saved choices do not enable analytics', async ({ page }) => {
+  await page.addInitScript((key) => localStorage.setItem(key, '{}'), keyName);
+  await open(page);
+  await preferences(page).click();
+  await expect(page.getByRole('switch', { checked: true })).toHaveCount(0);
+  expect(records()).toEqual([]);
+});
+
+test('location can be sampled again after 30 days', async ({ page }) => {
+  await previous(page, false, true);
+  await open(page);
   await expect.poll(records).toEqual(['landing.location']);
   await page.addInitScript(() => {
     const now = Date.now();
@@ -344,52 +593,35 @@ test('location can be sampled again after 30 days and consent expires after 180'
   });
   await page.reload();
   await expect.poll(records).toEqual(['landing.location', 'landing.location']);
-  await page.evaluate(() => {
-    const key = 'scratchtree.website.privacy.v1';
-    const prefs = JSON.parse(localStorage.getItem(key)!);
-    localStorage.setItem(
-      key,
-      JSON.stringify({
-        ...prefs,
-        usage: true,
-        saved: Date.now() - 181 * 86400000,
-      }),
-    );
-  });
-  await page.reload();
-  await expect(button(page, 'Allow all')).toBeVisible();
-  expect(records()).toEqual(['landing.location', 'landing.location']);
 });
 
-test('keyboard choices and expanded details fit a narrow screen', async ({
+test('keyboard preferences fit a narrow screen and work without a dialog', async ({
   page,
   browserName,
 }) => {
   await page.setViewportSize({ width: 320, height: 568 });
   await open(page);
-  await button(page, 'Customize').press('Enter');
-  const dialog = page.getByRole('dialog');
-  await expect(dialog.getByRole('heading')).toBeFocused();
-  // macOS WebKit uses Option-Tab to include all controls.
+  await preferences(page).press('Enter');
   await page.keyboard.press(
     browserName === 'webkit' && process.platform === 'darwin'
       ? 'Alt+Tab'
       : 'Tab',
   );
-  await expect(page.getByRole('switch').first()).toBeFocused();
+  const usage = page.getByRole('switch', { name: 'Website usage' });
+  await expect(usage).toBeFocused();
   await page.keyboard.press('Space');
-  await expect(page.getByRole('switch').first()).toBeChecked();
-  await dialog.locator('summary').press('Enter');
+  await expect(usage).not.toBeChecked();
   expect(
-    await dialog.evaluate(
-      (node) =>
-        node.scrollWidth <= node.clientWidth &&
-        document.documentElement.scrollWidth <= innerWidth,
+    await page.evaluate(
+      () => document.documentElement.scrollWidth <= innerWidth,
     ),
   ).toBe(true);
-  await button(page, 'Cancel').press('Enter');
-  await expect(button(page, 'Customize')).toBeFocused();
-  expect(messages).toEqual([]);
+  await page.reload();
+  await preferences(page).press('Enter');
+  await expect(usage).not.toBeChecked();
+  await expect(
+    page.getByRole('switch', { name: 'Approximate location' }),
+  ).toBeChecked();
 });
 
 test('slow response measures only the first eligible duration and excludes interaction details', async ({
@@ -422,8 +654,7 @@ test('slow response measures only the first eligible duration and excludes inter
     }
     Object.defineProperty(window, 'PerformanceObserver', { value: Observer });
   });
-  await open(page);
-  await choose(page, 'Website performance');
+  await choosePerformance(page);
   await expect
     .poll(() => records().sort())
     .toEqual(['landing.load', 'landing.response']);
