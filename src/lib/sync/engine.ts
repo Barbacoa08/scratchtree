@@ -121,6 +121,7 @@ export interface SyncEngineOptions {
   serialize: <T>(work: () => Promise<T>) => Promise<T>;
   onInvalidation: () => void | Promise<void>;
   confirmServer?: boolean;
+  pullOnResume?: () => Promise<void>;
   beforeUpToDate?: (
     epoch: string,
     signal: AbortSignal,
@@ -230,18 +231,46 @@ export class SyncEngine implements SyncPort {
     this.subscriptions.push(() => changes.unsubscribe());
     if (this.options.db.cloudEnabled) {
       if (typeof window !== 'undefined') {
+        // A window can receive both focus and visibility events on return.
+        // Blur or hide cancels a queued pull and permits a new one, even
+        // while an older pull is finishing on the session lifecycle queue.
+        let arrival: object | undefined;
+        const leave = () => {
+          arrival = undefined;
+        };
         const resume = () => {
-          if (inBackground()) return;
+          if (inBackground()) return leave();
           this.resumes++;
+          const pull = this.options.pullOnResume;
+          if (pull && !arrival) {
+            const current = (arrival = {});
+            void this.options
+              .serialize(async () => {
+                if (
+                  this.closed ||
+                  arrival !== current ||
+                  inBackground() ||
+                  navigator.onLine === false
+                )
+                  return;
+                await pull();
+              })
+              .catch(() => {
+                if (!this.closed && arrival === current && !inBackground())
+                  this.checkConnection();
+              });
+          }
           if (this.state.state === 'offline' || this.state.quiet)
             this.schedule();
         };
         const networkChanged = () => this.checkConnection();
+        window.addEventListener('blur', leave);
         window.addEventListener('focus', resume);
         document.addEventListener('visibilitychange', resume);
         window.addEventListener('offline', networkChanged);
         window.addEventListener('online', networkChanged);
         this.subscriptions.push(() => {
+          window.removeEventListener('blur', leave);
           window.removeEventListener('focus', resume);
           document.removeEventListener('visibilitychange', resume);
           window.removeEventListener('offline', networkChanged);

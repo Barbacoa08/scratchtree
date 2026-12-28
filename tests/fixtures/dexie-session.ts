@@ -69,7 +69,10 @@ export async function run(which: string) {
   let afterDeadline = 0;
   const deadlineCheck = latch();
   let scheduled = false;
+  const foreground = which.startsWith('foreground-');
+  let deliver: (() => Promise<void>) | undefined;
   const staging =
+    foreground ||
     stagingEarly ||
     which === 'staging-access' ||
     stagingRestart ||
@@ -195,8 +198,9 @@ export async function run(which: string) {
           for (const t of db.tables) await t.clear();
           for (const listener of authListeners) listener(profileUser);
         },
-        sync: async () => {
+        sync: async ({ purpose }: { purpose: string }) => {
           pulls++;
+          if (purpose === 'pull') await deliver?.();
         },
         options: {
           databaseUrl: opts.cacheOnly ? '' : 'https://example.invalid',
@@ -224,7 +228,7 @@ export async function run(which: string) {
         Object.assign(profileUser, {
           accessToken: 'synthetic-token',
           accessTokenExpiration: new Date(
-            Date.now() + (firstPayment ? 2 * 86400000 : 60000),
+            Date.now() + (firstPayment || foreground ? 2 * 86400000 : 60000),
           ),
         });
       }
@@ -557,6 +561,95 @@ export async function run(which: string) {
       ]);
       stop();
       assert(verified, 'a ready status is required before saying Up to date');
+      if (foreground) {
+        const before = pulls;
+        const advance = (
+          window as Window & {
+            advanceClock?(ms: number): Promise<void>;
+          }
+        ).advanceClock;
+        if (!advance) throw Error('Missing foreground test clock.');
+        await advance(181000);
+        assert(pulls === before, 'no periodic pull during inactivity');
+        const epoch = s.repository.viewEpoch;
+        if (!epoch) throw Error('Missing foreground library.');
+        const received = latch();
+        deliver = async () => {
+          await seedRemote('From another device', epoch);
+          received.release();
+        };
+        const focus = () => window.dispatchEvent(new Event('focus'));
+        const visible = () =>
+          document.dispatchEvent(new Event('visibilitychange'));
+        Object.defineProperty(document, 'hasFocus', {
+          configurable: true,
+          value: () => false,
+        });
+        visible();
+        await new Promise((resolve) => setTimeout(resolve, 30));
+        assert(pulls === before, 'unfocused visibility does not pull');
+        Reflect.deleteProperty(document, 'hasFocus');
+        const blur = () => window.dispatchEvent(new Event('blur'));
+        if (which === 'foreground-away') {
+          const reads = fetches;
+          focus();
+          blur();
+          Object.defineProperty(document, 'hasFocus', {
+            configurable: true,
+            value: () => false,
+          });
+          await new Promise((resolve) => setTimeout(resolve, 100));
+          assert(
+            pulls === before && fetches === reads,
+            'a queued return cancelled by blur starts no network requests',
+          );
+          Reflect.deleteProperty(document, 'hasFocus');
+          return 'ok';
+        }
+        if (which === 'foreground-overlap') {
+          const entered = latch(),
+            release = latch();
+          const latest = deliver;
+          deliver = async () => {
+            entered.release();
+            await release.wait;
+          };
+          focus();
+          await entered.wait;
+          blur();
+          deliver = latest;
+          focus();
+          release.release();
+        } else if (which === 'foreground-focus') focus();
+        else visible();
+        await Promise.race([
+          received.wait,
+          new Promise((_, reject) =>
+            setTimeout(
+              () => reject(Error('No pull on return from idle')),
+              1500,
+            ),
+          ),
+        ]);
+        for (
+          let tries = 0;
+          tries < 100 && !editor.state.snapshot.items.length;
+          tries++
+        )
+          await new Promise((resolve) => setTimeout(resolve, 10));
+        assert(
+          editor.state.snapshot.items[0]?.markdown === 'From another device',
+          'return updates the open editor',
+        );
+        // Browsers can report both events for a single return.
+        visible();
+        await new Promise((resolve) => setTimeout(resolve, 50));
+        assert(
+          pulls === before + (which === 'foreground-overlap' ? 2 : 1),
+          'one pull per foreground return',
+        );
+        return 'ok';
+      }
       await capture('local');
       const epoch = s.repository.viewEpoch;
       assert(
@@ -650,9 +743,9 @@ export async function run(which: string) {
           });
           const advance = (
             window as Window & {
-              advancePaymentClock?(ms: number): Promise<void>;
+              advanceClock?(ms: number): Promise<void>;
             }
-          ).advancePaymentClock;
+          ).advanceClock;
           if (!advance) throw Error('Missing payment test clock.');
           // Wait for the status to be applied before advancing the next timer.
           let applied = 0;
@@ -928,6 +1021,7 @@ export async function run(which: string) {
         state.authenticated && logouts === 0,
         'billing keeps the verified login',
       );
+      window.dispatchEvent(new Event('focus'));
       await edit('Edited while sync is paused.');
       stopPaused();
       assert(
@@ -1436,6 +1530,7 @@ export async function run(which: string) {
       const closing = s.auth.signOut();
       // Allow the asynchronous controller flush to enqueue the sign-out lifecycle turn.
       await new Promise((r) => setTimeout(r, 0));
+      window.dispatchEvent(new Event('focus'));
       const stale = s.sync.retry().catch(() => {});
 
       released();

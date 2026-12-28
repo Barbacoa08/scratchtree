@@ -1330,6 +1330,10 @@ export class PersistentSession {
       this.paused = false;
       this.transportError = null;
     }
+    const account = this.activation.account;
+    const subject = this.automatic
+      ? repo.db.cloud.currentUser.getValue().userId
+      : undefined;
     this.engine = new SyncEngine({
       repository: repo,
       db: repo.db,
@@ -1337,6 +1341,28 @@ export class PersistentSession {
       fetch: this.options.fetch,
       serialize: this.lifecycle,
       confirmServer: this.automatic,
+      pullOnResume:
+        this.automatic && account && subject
+          ? async () => {
+              const user = repo.db.cloud.currentUser.getValue();
+              if (
+                this.closed ||
+                this.repo !== repo ||
+                !this.automatic ||
+                this.activation.mode !== 'attached' ||
+                this.activation.account !== account ||
+                !user.isLoggedIn ||
+                user.userId !== subject ||
+                (this.grantDeadline !== undefined &&
+                  Date.now() >= this.grantDeadline)
+              )
+                return;
+              await this.bound(
+                repo.db.cloud.sync({ purpose: 'pull', wait: true }),
+                'Sync timed out.',
+              );
+            }
+          : undefined,
       beforeUpToDate: this.accountService
         ? (epoch, signal) =>
             this.grant?.state === 'setup'
