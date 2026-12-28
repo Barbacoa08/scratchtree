@@ -85,10 +85,14 @@ it('keeps unconfigured builds static and limits connections to the health projec
   }
 });
 
+const addressScript =
+  '<script defer src="/assets/support-address.js"></script>';
+
 it('builds signed-out information routes with a complete footer', () => {
   const landing = build();
   expect(landing).toContain('inspired by Stashpad Lists');
   expect(existsSync(join(output, 'payments'))).toBe(false);
+  expect(existsSync(join(output, 'assets/support-address.js'))).toBe(true);
   const routes = ['pricing', 'privacy', 'terms', 'refunds', 'support'];
   for (const route of routes) {
     const page = readFileSync(join(output, route, 'index.html'), 'utf8');
@@ -96,7 +100,14 @@ it('builds signed-out information routes with a complete footer', () => {
     expect(page).toContain('<h1>');
     expect(page).not.toContain('Stashpad Lists');
     expect(page).toContain('Scratchtree is provided by barbajoe.tech.');
-    expect(page).not.toMatch(/<script|<form|data-analytics-event/i);
+    expect(page).not.toMatch(
+      /mailto:|support@barbajoe\.tech|<form|data-analytics-event/i,
+    );
+    if (['privacy', 'refunds', 'support'].includes(route)) {
+      expect(page).toContain('support [at] barbajoe [dot] tech');
+      expect(page).toContain(addressScript);
+      expect(page.replace(addressScript, '')).not.toMatch(/<script/i);
+    } else expect(page).not.toMatch(/<script/i);
     for (const destination of routes)
       expect(page).toContain(`href="/${destination}/"`);
   }
@@ -129,7 +140,11 @@ it.each(['deploy-preview', 'branch-deploy', 'dev'])(
 it('keeps the production landing choice independent of policy publication', () => {
   expect(build(publicDsn)).toContain('analytics.js');
   const policy = readFileSync(join(output, 'privacy/index.html'), 'utf8');
-  expect(policy).not.toContain('<script');
+  expect(policy).toContain(addressScript);
+  expect(policy.replace(addressScript, '')).not.toMatch(/<script/i);
+  expect(
+    readFileSync(join(output, 'assets/support-address.js'), 'utf8'),
+  ).not.toMatch(/support@barbajoe\.tech/i);
 });
 it('rejects any other project even on the same ingest host', () => {
   expect(() =>

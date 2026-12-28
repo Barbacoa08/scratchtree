@@ -663,3 +663,29 @@ test('slow response measures only the first eligible duration and excludes inter
   ).items;
   expect(span.end_timestamp - span.start_timestamp).toBeCloseTo(0.136, 3);
 });
+
+for (const javaScriptEnabled of [true, false]) {
+  test.describe(`support address with JavaScript ${javaScriptEnabled ? 'on' : 'off'}`, () => {
+    test.use({ javaScriptEnabled });
+    test('keeps support reachable without reporting', async ({ page }) => {
+      for (const path of ['support', 'privacy', 'refunds']) {
+        await page.goto(`${origin}/${path}/index.html`);
+        if (javaScriptEnabled) {
+          const address = 'support@barbajoe.tech';
+          const link = page.getByRole('link', { name: address, exact: true });
+          await expect(link).toBeVisible();
+          await expect(link).toHaveText(address);
+          await expect(link).toHaveAttribute('href', 'mailto:' + address);
+          await link.focus();
+          await expect(link).toBeFocused();
+        } else {
+          await expect(page.locator('main')).toContainText(
+            'support [at] barbajoe [dot] tech',
+          );
+          await expect(page.locator('a[href^="mailto:"]')).toHaveCount(0);
+        }
+      }
+      expect(messages).toEqual([]);
+    });
+  });
+}

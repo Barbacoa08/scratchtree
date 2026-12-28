@@ -99,6 +99,10 @@ if (values.output === undefined)
   await rm(output, { recursive: true, force: true });
 await mkdir(output);
 await mkdir(new URL('assets/', output));
+await cp(
+  new URL('support-address.js', here),
+  new URL('assets/support-address.js', output),
+);
 await mkdir(new URL('releases/', output));
 await writeFile(new URL('releases/mac.json', output), macUpdateSource);
 await writeFile(new URL('index.html', output), html);

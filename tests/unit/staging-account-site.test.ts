@@ -44,6 +44,7 @@ it('packages policy pages and payment links in the isolated account staging site
       'site.css',
       'barbajoe.css',
       'assets/icon-32.png',
+      'assets/support-address.js',
       'payments/payment.js',
       '_headers',
     ])
