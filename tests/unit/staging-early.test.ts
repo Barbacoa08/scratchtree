@@ -536,6 +536,23 @@ it('requires the exact first recurring settlement before authorizing paid sync',
     canSync: true,
     automaticUpdates: true,
   });
+  expect((await f.service.seatPlan(key))?.decision).toBe('production');
+  const purchase = (await f.store.read('accounts/' + key))!.value.purchase;
+  purchase.renewalFailure = {
+    firstAt: purchase.periodEnd,
+    start: purchase.periodEnd,
+    transactionId: id('txn', 5),
+  };
+  f.set(purchase.periodEnd);
+  expect((await f.service.seatPlan(key))?.decision).toBe('production');
+  f.set(purchase.periodEnd + 7 * 86400000);
+  expect((await f.service.seatPlan(key))?.decision).toBe('hold');
+  Object.assign(purchase, {
+    collectible: false,
+    subscriptionTerminal: true,
+    terminalCutoffEvidence: 'failed-renewal',
+  });
+  expect((await f.service.seatPlan(key))?.decision).toBe('release');
 });
 it('does not commit a late cancellation during the Paddle billing lock', async () => {
   const f = fixture();
@@ -703,4 +720,33 @@ it('invalidates a concurrently verified checkout on a conflicting provider respo
   expect((await status()).canSync).toBe(false);
   f.inspect.mockRejectedValueOnce(new TemporaryProviderError());
   expect((await status()).canSync).toBe(false);
+});
+
+it('requires schedule proof for a production seat and retains a canceled trial', async () => {
+  const f = fixture();
+  await f.start();
+  expect((await f.service.seatPlan(key))?.decision).toBe('evaluation');
+  await f.checkout();
+  expect((await f.service.seatPlan(key))?.decision).toBe('evaluation');
+  f.inspect.mockResolvedValue({ state: 'scheduled' });
+  await f.request('status');
+  expect((await f.service.seatPlan(key))?.decision).toBe('production');
+  f.inspect.mockResolvedValue({ state: 'canceled' });
+  await f.request('status');
+  expect((await f.service.seatPlan(key))?.decision).toBe('evaluation');
+  f.set(end);
+  expect((await f.service.seatPlan(key))?.decision).toBe('release');
+});
+it('holds the seat when collection is ambiguous and refuses a mismatched subject or lifetime account', async () => {
+  const f = await scheduledTrial();
+  f.set(end + 599999);
+  expect((await f.service.seatPlan(key))?.decision).toBe('production');
+  f.set(end + 600000);
+  expect((await f.service.seatPlan(key))?.decision).toBe('hold');
+  const account = (await f.store.read('accounts/' + key))!.value;
+  account.lifetime = true;
+  expect(await f.service.seatPlan(key)).toBeNull();
+  account.lifetime = false;
+  account.seatSubject = 'other';
+  expect(await f.service.seatPlan(key)).toBeNull();
 });

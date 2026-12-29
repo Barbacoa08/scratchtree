@@ -72,3 +72,34 @@ it('resumes after its time budget without starving accounts behind the cursor', 
   expect(result).toBe('complete');
   expect(job.visited).toEqual(keys.map((value) => value.slice(9)));
 });
+it('keeps the billing cursor independent of a slow seat provider', async () => {
+  const job = fixture([path(1), path(2)]);
+  const receipts = new Map<string, { etag: string; value: unknown }>();
+  const store = {
+    async read(k: string) {
+      return receipts.get(k) ?? null;
+    },
+    async write(k: string, value: unknown) {
+      receipts.set(k, { etag: '1', value });
+      return true;
+    },
+  };
+  let time = 0;
+  expect(
+    await refreshDueAccounts(
+      {
+        ...job,
+        store,
+        now: () => time,
+        refresh: async () => {
+          time += 95000;
+          throw Error('timeout');
+        },
+      },
+      'seats',
+    ),
+  ).toBe('partial');
+  expect(await refreshDueAccounts({ ...job, store })).toBe('complete');
+  expect(job.visited).toEqual([key(1), key(2)]);
+  expect(receipts.size).toBe(2);
+});

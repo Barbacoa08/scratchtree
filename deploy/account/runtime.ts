@@ -1,3 +1,4 @@
+import { seatSites, seatChannel } from '../../server/seats/channel';
 import { liveAccount, liveEditor } from '../../src/lib/sync/production';
 import { cloudConfiguration } from '../../src/lib/sync/configuration';
 import {
@@ -38,6 +39,7 @@ const entries = (value: string | undefined) =>
 export type DeployContext = {
   deploy: { context: string; published: boolean };
   site?: { url: string };
+  waitUntil?(work: Promise<unknown>): void;
 };
 function billingEnvironment(env: NodeJS.ProcessEnv) {
   const environment = env.SCRATCHTREE_BILLING_ENVIRONMENT ?? 'sandbox';
@@ -239,7 +241,18 @@ export function createAccountRuntime(env = process.env) {
             console.warn('Scratchtree staging renewal reminder', entry),
         })
       : undefined;
+  const secret = env.SCRATCHTREE_SEAT_SECRET;
+  const seats =
+    secret &&
+    env.URL === seatSites[environment].billing &&
+    /^[a-f0-9]{64}$/.test(secret)
+      ? seatChannel(environment, secret)
+      : undefined;
+  const changed = new Set<string>();
   const handle = createAccountService({
+    seatChanged(key) {
+      changed.add(key);
+    },
     environment,
     store,
     origins,
@@ -257,12 +270,30 @@ export function createAccountRuntime(env = process.env) {
     paymentHandoff: payment?.issue,
     earlyHandoff: payment?.issueEarly,
   });
+  async function* list(prefix: string) {
+    for await (const page of blobs.list({ prefix, paginate: true }))
+      yield page.blobs;
+  }
   return {
     handle,
+    // Only dispatch after the request's final account write. A payment callback
+    // may take several steps to move from setup to a verified schedule.
+    finishSeats(context: DeployContext) {
+      if (!seats || !context.waitUntil) return;
+      for (const key of changed)
+        context.waitUntil(
+          seats
+            .wake(key)
+            .catch(() => console.warn('Scratchtree seat retry pending.')),
+        );
+    },
+    seatPlan: seats
+      ? (request: Request) => seats.answer(request, handle.seatPlan)
+      : undefined,
     payment,
     reconcile: billing
       ? async () => {
-          const [events, accounts] = await Promise.allSettled([
+          const [events, accounts, seatSweep] = await Promise.allSettled([
             reconcileBillingEvents({
               store,
               listEvents: billing.listEvents,
@@ -270,12 +301,24 @@ export function createAccountRuntime(env = process.env) {
             }),
             refreshDueAccounts({
               store,
-              async *list(prefix) {
-                for await (const page of blobs.list({ prefix, paginate: true }))
-                  yield page.blobs;
-              },
+              list,
               refresh: handle.refreshDueAccount,
             }),
+            seats
+              ? refreshDueAccounts(
+                  {
+                    store,
+                    list,
+                    async refresh(key) {
+                      const plan = await handle.seatPlan(key);
+                      if (plan && plan.decision !== 'hold')
+                        await seats.wake(key);
+                      return 'skipped';
+                    },
+                  },
+                  'seats',
+                )
+              : 'disabled',
           ]);
           const reminderStatus = live
             ? 'off'
@@ -284,7 +327,10 @@ export function createAccountRuntime(env = process.env) {
             throw Error(
               `Billing reconciliation could not finish. Reminders ${reminderStatus}.`,
             );
-          return `events ${events.value}, accounts ${accounts.value}, reminders ${reminderStatus}`;
+          const seatStatus =
+            seatSweep.status === 'fulfilled' ? seatSweep.value : 'pending';
+          const summary = `events ${events.value}, accounts ${accounts.value}, reminders ${reminderStatus}`;
+          return seats ? summary + ', seats ' + seatStatus : summary;
         }
       : undefined,
   };

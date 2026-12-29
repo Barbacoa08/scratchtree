@@ -20,6 +20,10 @@ On the first live rollout, confirm no unresolved prelaunch dispatches. In Sandbo
 
 The account build requires only the selected public Paddle.js token in `SCRATCHTREE_PADDLE_LIVE_CLIENT_TOKEN` or `SCRATCHTREE_PADDLE_SANDBOX_CLIENT_TOKEN`. Pass it to the build or packaging command separately from runtime secrets. Only this public token belongs in `pay/index.html`. The live page rejects other origins, including preview hosts. Inspect the output and verify the published proxy, CSP, secure session, no-store policy, and origin checks. Test valid and malformed links, sign-up, trial preservation, checkout, payment updates, and recovery before opening sales. Verify that provider-generated links reach the intended product. If a shared setting would need to change, stop for an owner decision.
 
+### Seat reconciliation
+
+The [separate seat worker](../seats/README.md) checks the current account decision after verified changes and during the hourly sweep. Only the two paired services share the protected `SCRATCHTREE_SEAT_SECRET`. Keep database management credentials off this site. The internal `POST /api/account/seat-plan` endpoint accepts a single account hash with service authorization. It returns no decision for unknown, independently enrolled legacy, or complimentary accounts. New non-lifetime accounts retain the verified Dexie subject privately to bind seat decisions.
+
 ## Sandbox configuration
 
 Use a dedicated Netlify site with the repository root as the base and `deploy/account` as the package directory. This service runs only on the published deployment of the staging site and rejects Scratchtree’s existing private Dexie database. It uses user-scoped Dexie tokens, a site-local strongly consistent Netlify Blobs store, and Paddle Sandbox. Keep private provider credentials in protected function settings. The public Paddle.js token is also required at build time. For manual deployment, supply that public value to the local build and the staging functions separately.

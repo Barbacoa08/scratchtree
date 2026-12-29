@@ -1,6 +1,5 @@
 import { isAccountKey, type StrongStore } from './service';
 
-const checkpoint = 'jobs/billing-due-accounts-v1';
 const prefixSize = 32;
 
 interface Cursor {
@@ -43,7 +42,11 @@ async function batch(job: Sweep, prefix: string) {
   return [...keys].sort();
 }
 
-export async function refreshDueAccounts(job: Sweep) {
+export async function refreshDueAccounts(
+  job: Sweep,
+  purpose: 'billing' | 'seats' = 'billing',
+) {
+  const checkpoint = 'jobs/' + purpose + '-due-accounts-v1';
   const now = job.now ?? Date.now;
   const deadline = now() + 90_000;
   const saved = await job.store.read(checkpoint);
