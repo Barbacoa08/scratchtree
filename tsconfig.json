@@ -1,6 +1,12 @@
 {
   "extends": "$app/tsconfig",
-  "include": ["src", "tests", "deploy/account/**/*.ts", "*"],
+  "include": [
+    "src",
+    "tests",
+    "deploy/account/**/*.ts",
+    "deploy/seats/**/*.ts",
+    "*"
+  ],
   "compilerOptions": {
     "strict": true,
     "esModuleInterop": true,

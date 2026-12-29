@@ -1,3 +1,4 @@
+import type { SeatPlan } from '../seats/lifecycle';
 import type { BillingEnvironment } from './environment';
 import {
   cancellationLead,
@@ -98,6 +99,7 @@ interface PaidPeriod {
   revokedAt?: number;
 }
 interface Account {
+  seatSubject?: string;
   version: number;
   setupUntil: number;
   setupRetryUntil?: number;
@@ -200,6 +202,7 @@ export interface EarlyIntent {
   version: number;
 }
 interface AccountOptions {
+  seatChanged?(key: string): void;
   environment?: BillingEnvironment;
   earlyHandoff?: (intent: EarlyIntent) => Promise<string>;
   store: StrongStore;
@@ -386,7 +389,7 @@ function scheduleBinding(key: string, q: Reservation) {
     .digest('hex');
 }
 
-function firstPaymentDeadline(account: Account, key: string, now: number) {
+function verifiedScheduleEnd(account: Account, key: string) {
   const q = account.reservation;
   const early = q?.early;
   if (
@@ -400,12 +403,17 @@ function firstPaymentDeadline(account: Account, key: string, now: number) {
     !account.trial ||
     account.trial.startedAt >= early.end ||
     trialEnd(account) !== early.end ||
-    now < early.end - cancellationLead ||
-    now >= early.end + firstPaymentAllowance(trialTerm(account)) ||
     early.verifiedSchedule !== scheduleBinding(key, q)
   )
     return;
-  return early.end + firstPaymentAllowance(trialTerm(account));
+  return early.end;
+}
+
+function firstPaymentDeadline(account: Account, key: string, now: number) {
+  const end = verifiedScheduleEnd(account, key);
+  if (!end || now < end - cancellationLead) return;
+  const deadline = end + firstPaymentAllowance(trialTerm(account));
+  if (now < deadline) return deadline;
 }
 
 function accessStatus(
@@ -1024,6 +1032,40 @@ export function createAccountService(options: AccountOptions) {
   const save = (key: string, account: Account, tag: string | null) =>
     options.store.write(`accounts/${key}`, account, tag);
 
+  // The worker can request only a fresh decision for an existing account.
+  // Neither a checkout return nor a client-supplied subject establishes one.
+  async function seatPlan(key: string): Promise<SeatPlan | null> {
+    if (!isAccountKey(key)) return null;
+    const account = (await load(key))?.account;
+    const subject = account?.seatSubject;
+    if (
+      !account ||
+      !subject ||
+      account.lifetime ||
+      subject === options.lifetimeSubject ||
+      accountKey(options.databaseUrl, subject, options.environment) !== key
+    )
+      return null;
+    const time = now();
+    const { state } = access(account, time);
+    if (
+      state === 'paid' ||
+      state === 'grace' ||
+      (state === 'trial' && verifiedScheduleEnd(account, key)) ||
+      firstPaymentDeadline(account, key, time)
+    )
+      return { subject, decision: 'production' };
+    if (state === 'trial' || state === 'setup')
+      return { subject, decision: 'evaluation' };
+    if (
+      state !== 'expired' ||
+      account.reservation ||
+      (account.purchase && !ended(account.purchase))
+    )
+      return { subject, decision: 'hold' };
+    return { subject, decision: 'release' };
+  }
+
   /** Re-read after CAS loss so a later device never overwrites an acknowledged decision. */
   async function update(
     key: string,
@@ -1034,8 +1076,11 @@ export function createAccountService(options: AccountOptions) {
       const changed = next(row?.account);
       if (!changed) return { account: row?.account, wrote: false };
       const account = { ...changed, version: (row?.account.version ?? 0) + 1 };
-      if (await save(key, account, row?.tag ?? null))
+      if (await save(key, account, row?.tag ?? null)) {
+        if (account.seatSubject && !account.lifetime)
+          options.seatChanged?.(key);
         return { account, wrote: true };
+      }
     }
     throw new RequestError(503, 'The account is busy. Try again.');
   }
@@ -1830,6 +1875,7 @@ export function createAccountService(options: AccountOptions) {
               'This account is not enrolled for Scratchtree sync.',
             );
           return {
+            seatSubject: lifetime ? undefined : identity.subject,
             setupUntil: now() + setupDuration,
             lifetime,
             reminderEmail,
@@ -1837,6 +1883,12 @@ export function createAccountService(options: AccountOptions) {
           };
         });
         let account = result.account!;
+        if (
+          account.seatSubject &&
+          !account.lifetime &&
+          ['setup', 'trial'].includes(access(account, now()).state)
+        )
+          options.seatChanged?.(key);
         if (account.reservation?.early) {
           try {
             account = await refreshEarly(key, account);
@@ -1995,6 +2047,7 @@ export function createAccountService(options: AccountOptions) {
     }
   };
   return Object.assign(handle, {
+    seatPlan,
     processEvent,
     refreshDueAccount,
     pendingDeadline,

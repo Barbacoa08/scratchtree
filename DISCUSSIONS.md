@@ -56,6 +56,8 @@ Use the approved Scratchtree domain for payments. The browser checkout at `/paym
 
 For a verified scheduled subscription, keep sync available while the first charge is being confirmed, for at most 10 minutes from its original due time on new trials. Older trials keep their two-hour window. A failed first charge ends this allowance immediately. The allowance never moves the trial or billing dates, extends recovery, or grants paid updates. While collection is unresolved, keep payment management available and hold duplicate purchases. Allow seven days from the first failed renewal in a billing period and 180 days to recover the cloud copy after coverage ends. Keep the sole private alpha account's lifetime grant independent of billing.
 
+Use available Dexie evaluation days for new accounts. A trusted scheduled first payment, verified paid coverage, or renewal grace qualifies for a production seat. Bridge exhausted evaluation time during eligible setup or a promised trial. Keep access through a canceled trial. Only return a seat after coverage clearly ends and Scratchtree can prove it assigned that seat. Preserve the recorded evaluation balance and independently managed accounts. [Seat operations](deploy/seats/README.md) are isolated from billing and note synchronization.
+
 ### Agreed sync account screens
 
 1. **Sign-in.** Show a numbered two-step sequence for email and code. Show only the current field. Put Change email at the left of the verification footer, styled like Cancel.
