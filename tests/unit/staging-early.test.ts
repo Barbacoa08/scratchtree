@@ -17,7 +17,7 @@ import {
 const origin = 'https://editor.example.org',
   subject = 'buyer@example.org',
   key = accountKey(origin, subject);
-const end = Date.parse('2027-02-01T16:00:00Z');
+const end = Date.parse('2027-01-15T16:00:00Z');
 const id = (prefix: string, n = 1) => prefix + '_' + String(n).repeat(26);
 const catalog: Catalog = Object.fromEntries(
   Object.entries(offers).map(([name, terms], i) => [
@@ -344,7 +344,7 @@ function eventFor(
     subscriptionId: q.early.subscriptionId,
     customerId: q.customerId,
     periodStart: kind === 'failure' ? end : 0,
-    periodEnd: kind === 'failure' ? end + 28 * 86400000 : 0,
+    periodEnd: kind === 'failure' ? end + 31 * 86400000 : 0,
     occurredAt: end,
     collectible: false,
     subscriptionTerminal: kind === 'subscription',
@@ -395,9 +395,16 @@ it.each(['failed', 'unverified', 'canceled'] as const)(
   },
 );
 
-async function scheduledTrial() {
+async function scheduledTrial(term = '14-days') {
   const f = fixture();
   await f.start();
+  if (term !== '14-days') {
+    const row = (await f.store.read('accounts/' + key))!;
+    const trial = row.value.trial;
+    delete trial.term;
+    trial.startedAt = end - (term === 'month' ? 31 : 30) * 86400000;
+    if (term === '30-days') delete trial.endsAt;
+  }
   await f.checkout();
   const status = async () => (await f.request('status')).json();
   f.inspect.mockResolvedValue({ state: 'scheduled' });
@@ -405,39 +412,47 @@ async function scheduledTrial() {
   return { ...f, status };
 }
 
-it('keeps sync only for the two hours anchored to a verified first charge', async () => {
-  const f = await scheduledTrial();
-  const until = new Date(end + 7200000).toISOString();
-  expect((await f.status()).firstPaymentSyncUntil).toBeUndefined();
-  f.set(end - 60000);
-  expect(await f.status()).toMatchObject({
-    state: 'trial',
-    accessUntil: quote().firstChargeAt,
-    firstPaymentSyncUntil: until,
-  });
-  f.inspect.mockResolvedValue({ state: 'collecting' });
-  for (const now of [end, end + 60000, end + 7199999]) {
-    f.set(now);
+it.each([
+  ['14-days', 600000],
+  ['month', 7200000],
+  ['30-days', 7200000],
+] as const)(
+  'anchors the %s allowance to the verified first charge',
+  async (term, allowance) => {
+    const f = await scheduledTrial(term);
+    const until = new Date(end + allowance).toISOString();
+    expect((await f.status()).firstPaymentSyncUntil).toBeUndefined();
+    f.set(end - 60000);
     expect(await f.status()).toMatchObject({
-      state: 'checking-renewal',
-      earlyStatus: 'collecting',
-      canSync: true,
-      accessUntil: until,
-      automaticUpdates: false,
-      canCheckout: false,
-      trialEndsAt: quote().firstChargeAt,
-      retainUntil: null,
+      state: 'trial',
+      trialTerm: term,
+      accessUntil: quote().firstChargeAt,
+      firstPaymentSyncUntil: until,
     });
-  }
-  f.set(end + 7200000);
-  expect(await f.status()).toMatchObject({
-    canSync: false,
-    accessUntil: quote().firstChargeAt,
-    canCheckout: false,
-  });
-  f.set(end + 7200001);
-  expect((await f.status()).canSync).toBe(false);
-});
+    f.inspect.mockResolvedValue({ state: 'collecting' });
+    for (const now of [end, end + 60000, end + allowance - 1]) {
+      f.set(now);
+      expect(await f.status()).toMatchObject({
+        state: 'checking-renewal',
+        earlyStatus: 'collecting',
+        canSync: true,
+        accessUntil: until,
+        automaticUpdates: false,
+        canCheckout: false,
+        trialEndsAt: quote().firstChargeAt,
+        retainUntil: null,
+      });
+    }
+    f.set(end + allowance);
+    expect(await f.status()).toMatchObject({
+      canSync: false,
+      accessUntil: quote().firstChargeAt,
+      canCheckout: false,
+    });
+    f.set(end + allowance + 1);
+    expect((await f.status()).canSync).toBe(false);
+  },
+);
 
 it('rejects unverified collection, cancellation, and a changed schedule', async () => {
   const pending = fixture();
@@ -491,13 +506,13 @@ it('requires the exact first recurring settlement before authorizing paid sync',
     subscriptionId: id('sub'),
     customerId: id('ctm'),
     periodStart: end,
-    periodEnd: end + 28 * 86400000,
+    periodEnd: end + 31 * 86400000,
     occurredAt: end,
     collectible: true,
     confirmedRecurringTerm: true,
     subscriptionBillingPeriod: {
       periodStart: end,
-      periodEnd: end + 28 * 86400000,
+      periodEnd: end + 31 * 86400000,
     },
   };
   await f.settle({
@@ -517,7 +532,7 @@ it('requires the exact first recurring settlement before authorizing paid sync',
   await f.settle(payment);
   expect(await (await f.request('status')).json()).toMatchObject({
     state: 'paid',
-    renewsAt: '2027-03-01T16:00:00.000Z',
+    renewsAt: '2027-02-15T16:00:00.000Z',
     canSync: true,
     automaticUpdates: true,
   });

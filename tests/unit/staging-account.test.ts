@@ -259,7 +259,21 @@ it('accepts only a fixed first-payment window without paid benefits', async () =
       Response.json({ ...scheduled, ...patch }),
     ).status(identity);
   await expect(status({})).resolves.toMatchObject(scheduled);
+  const shorter = '2026-12-02T21:10:00.000Z';
+  await expect(
+    status({
+      trialTerm: '14-days',
+      accessUntil: shorter,
+      firstPaymentSyncUntil: shorter,
+    }),
+  ).resolves.toMatchObject({ canSync: true });
   for (const patch of [
+    { trialTerm: '14-days' },
+    {
+      trialTerm: 'month',
+      accessUntil: shorter,
+      firstPaymentSyncUntil: shorter,
+    },
     { firstPaymentSyncUntil: undefined },
     { firstPaymentSyncUntil: '2026-12-02T23:01:00.000Z' },
     { serverTime: limit },

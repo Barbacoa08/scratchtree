@@ -1,4 +1,8 @@
-import { cancellationLead, firstPaymentAllowance } from './checkout-policy';
+import {
+  cancellationLead,
+  firstPaymentAllowance,
+  type TrialTerm,
+} from './checkout-policy';
 import { liveAccount, liveCheckout } from './production';
 const states = [
   'setup',
@@ -82,7 +86,7 @@ export interface StagingGrant {
   firstPaymentSyncUntil?: string;
   renewalStatus?: 'renewing' | 'ending' | 'unknown';
   cloudCopy?: 'unavailable' | 'unknown';
-  trialTerm?: 'month' | '30-days';
+  trialTerm?: TrialTerm;
   renewsAt?: string | null;
   paymentFailedAt?: string | null;
   offer?: StagingOffer | null;
@@ -139,7 +143,7 @@ function validPaymentWindow(grant: Partial<StagingGrant>) {
   const now = Date.parse(grant.serverTime);
   const limit = Date.parse(grant.firstPaymentSyncUntil);
   return (
-    limit === end + firstPaymentAllowance &&
+    limit === end + firstPaymentAllowance(grant.trialTerm) &&
     now >= end - cancellationLead &&
     now < limit &&
     (now < end
@@ -177,7 +181,7 @@ function validGrant(value: unknown, subject: string): value is StagingGrant {
     (grant.cloudCopy === undefined ||
       ['unavailable', 'unknown'].includes(grant.cloudCopy)) &&
     (grant.trialTerm === undefined ||
-      ['month', '30-days'].includes(grant.trialTerm)) &&
+      ['14-days', 'month', '30-days'].includes(grant.trialTerm)) &&
     (grant.offer == null ||
       stagingOffers.some(({ id }) => id === grant.offer)) &&
     (grant.earlyId === undefined ||
