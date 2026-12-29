@@ -359,6 +359,7 @@ export async function run(which: string) {
             ...(stagingEarly &&
               verified &&
               billingState === 'trial' && {
+                trialTerm: '14-days',
                 trialEndsAt: new Date(end).toISOString(),
                 accessUntil: new Date(end).toISOString(),
                 canSubscribeEarly: !scheduled,
@@ -374,13 +375,13 @@ export async function run(which: string) {
                   ...(due && { state: 'checking-renewal', canSync: false }),
                   ...(continuity &&
                     now >= end - 1800000 &&
-                    now < end + 7200000 && {
+                    now < end + 600000 && {
                       canSync: true,
                       firstPaymentSyncUntil: new Date(
-                        end + 7200000,
+                        end + 600000,
                       ).toISOString(),
                       ...(due && {
-                        accessUntil: new Date(end + 7200000).toISOString(),
+                        accessUntil: new Date(end + 600000).toISOString(),
                         earlyStatus: 'collecting',
                       }),
                     }),
@@ -820,7 +821,7 @@ export async function run(which: string) {
               which === 'first-payment-limit' ||
               which === 'first-payment-interrupted'
             ) {
-              await advance(which === 'first-payment-limit' ? 7200000 : 10500);
+              await advance(which === 'first-payment-limit' ? 600000 : 10500);
               await until(
                 () => transportModes.at(-1) === false,
                 'sync did not stop at limit',

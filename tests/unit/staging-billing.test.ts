@@ -167,12 +167,16 @@ async function fixture({
         quote,
         () => time,
       ),
-    removeTrialDeadline: async () => {
+    restorePreviousTrial: async (endsAt?: number) => {
       const key = `accounts/${accountKey(databaseUrl, subject)}`;
       const row = (await backing.read(key))!;
-      const account = row.value as { trial: { endsAt?: number } };
-      expect(account.trial.endsAt).toBe(start + 31 * day);
-      delete account.trial.endsAt;
+      const account = row.value as {
+        trial: { endsAt?: number; term?: string };
+      };
+      expect(account.trial.endsAt).toBe(start + 14 * day);
+      delete account.trial.term;
+      if (endsAt === undefined) delete account.trial.endsAt;
+      else account.trial.endsAt = endsAt;
       await backing.write(key, account, row.etag);
     },
     markLegacyTerminal: async () => {
@@ -272,12 +276,12 @@ async function expiredTrialFixture(
   const f = await fixture({
     providerFails,
     lostWithoutMatch,
-    initialTime: start - 29 * day,
+    initialTime: start - 13 * day,
   });
   await f.request('status');
   f.ready();
   await f.request('ready', f.readyRequest);
-  f.shift(30 * day);
+  f.shift(14 * day);
   return f;
 }
 
@@ -318,7 +322,7 @@ it('keeps one setup deadline and refuses to restart an abandoned trial', async (
   });
 });
 
-it('starts one calendar-month trial after the exact epoch is ready across concurrent requests', async () => {
+it('starts one 14-day trial after the exact epoch is ready across concurrent requests', async () => {
   const f = await fixture();
   await f.request('status');
   expect((await f.request('ready', f.readyRequest)).status).toBe(409);
@@ -334,19 +338,20 @@ it('starts one calendar-month trial after the exact epoch is ready across concur
     expect(await status(response)).toMatchObject({
       version: 2,
       state: 'trial',
-      accessUntil: '2027-01-02T23:59:00.000Z',
+      trialTerm: '14-days',
+      accessUntil: '2026-12-16T23:59:00.000Z',
       automaticUpdates: false,
     });
   }
-  f.shift(31 * day - 1000);
+  f.shift(14 * day - 1000);
   expect(await status(await f.request('ready', f.readyRequest))).toMatchObject({
     state: 'trial',
-    trialEndsAt: '2027-01-02T23:59:00.000Z',
+    trialEndsAt: '2026-12-16T23:59:00.000Z',
   });
   f.shift(1000);
   expect(await status(await f.request('status'))).toMatchObject({
     state: 'expired',
-    retainUntil: '2027-07-01T23:59:00.000Z',
+    retainUntil: '2027-06-14T23:59:00.000Z',
   });
 });
 
@@ -441,7 +446,7 @@ it('sends a reminder only from the scheduled check of the same verified unpaid c
   let confirmation = false;
   let renewBeforeDispatch: (() => Promise<void>) | undefined;
   const f = await fixture({
-    initialTime: start - 29 * day,
+    initialTime: start - 13 * day,
     reminders: {
       accountKey: key,
       kind: 'renewal-failed',
@@ -471,7 +476,7 @@ it('sends a reminder only from the scheduled check of the same verified unpaid c
   await f.request('status');
   f.ready();
   await f.request('ready', f.readyRequest);
-  f.shift(30 * day);
+  f.shift(14 * day);
   await status(await f.request('checkout', { offer: 'standard-monthly' }));
   await f.settle('paid');
   f.shift(31 * day);
@@ -734,14 +739,14 @@ it('starts the original one-time trial when readiness succeeds during an explici
   f.ready();
   expect(await status(await f.request('ready', f.readyRequest))).toMatchObject({
     state: 'trial',
-    accessUntil: '2027-01-03T23:59:00.000Z',
+    accessUntil: '2026-12-17T23:59:00.000Z',
   });
-  f.shift(31 * day);
+  f.shift(14 * day);
   expect((await f.request('setup')).status).toBe(409);
   expect(await status(await f.request('status'))).toMatchObject({
     canResumeSetup: false,
     canCheckout: true,
-    retainUntil: '2027-07-02T23:59:00.000Z',
+    retainUntil: '2027-06-15T23:59:00.000Z',
   });
 });
 
@@ -1401,7 +1406,7 @@ it('keeps a previously issued 30-day promise on readiness retries', async () => 
   await f.request('status');
   f.ready();
   await f.request('ready', f.readyRequest);
-  await f.removeTrialDeadline();
+  await f.restorePreviousTrial();
   expect(await status(await f.request('ready', f.readyRequest))).toMatchObject({
     trialEndsAt: '2027-01-01T23:59:00.000Z',
   });
@@ -1520,5 +1525,19 @@ it('does not discard a genuine settlement that wins the provider cancellation ra
   expect(await status(await f.request('status'))).toMatchObject({
     state: 'paid',
     canCheckout: false,
+  });
+});
+
+it('keeps a stored calendar-month deadline through retries', async () => {
+  const f = await fixture();
+  await f.request('status');
+  f.ready();
+  await f.request('ready', f.readyRequest);
+  await f.restorePreviousTrial(start + 31 * day);
+  f.shift(15 * day);
+  expect(await status(await f.request('ready', f.readyRequest))).toMatchObject({
+    trialTerm: 'month',
+    state: 'trial',
+    trialEndsAt: '2027-01-02T23:59:00.000Z',
   });
 });

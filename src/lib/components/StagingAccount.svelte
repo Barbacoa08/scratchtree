@@ -1,6 +1,7 @@
 <script lang="ts">
   import { onMount, tick } from 'svelte';
   import {
+    firstPaymentAllowance,
     setupLead,
     cancellationLead,
     cancelBefore,
@@ -441,9 +442,11 @@
           >
           <div>
             <h3>
-              {#if view.kind === 'trial'}{grant.trialTerm === '30-days'
-                  ? '30-day'
-                  : 'One-month'} free trial
+              {#if view.kind === 'trial'}{grant.trialTerm === '14-days'
+                  ? '14-day'
+                  : grant.trialTerm === '30-days'
+                    ? '30-day'
+                    : 'One-month'} free trial
               {:else if view.plan}{view.plan.name} plan
               {:else if view.kind === 'setup'}Sync setup
               {:else if view.kind === 'lifetime'}Complimentary sync
@@ -535,9 +538,11 @@
             </p>
           {:else if grant.firstPaymentSyncUntil && view.date === grant.firstPaymentSyncUntil}
             <p>
-              Sync can continue for up to two hours while we confirm your first
-              payment. If payment fails or is still unconfirmed by the time
-              shown, sync pauses. You can keep editing locally.
+              Sync can continue for up to {firstPaymentAllowance(
+                grant.trialTerm,
+              ) / 60_000} minutes while we confirm your first payment. If payment
+              fails or is still unconfirmed by the time shown, sync pauses. You can
+              keep editing locally.
             </p>
           {:else if checkingFirstPayment(grant) || grant.firstPaymentSyncUntil}
             <p>

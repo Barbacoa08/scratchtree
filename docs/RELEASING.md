@@ -372,6 +372,8 @@ The free editor has its own Netlify production project, `scratchtree-web`, at [a
 
 ### Production sync builds and rollback
 
+For the 0.7.0 transition, ship the compatible web and Mac readers before the account service starts issuing 14-day trials. Verify the original and new payment windows. Publish and verify the new public terms and pricing before deploying the account service, so no signup receives a shorter trial than advertised. Allow any longer terms granted during deployment to run their course. Older Mac versions and cached web editors cannot validate the new term. On the web, choose **Check for updates** and **Apply update**. On Mac, use the current version. Use **Check for Updates…** or download the current installer before starting sync. After issuing new terms, use only rollback builds that understand them. Keep the one-month cardless Paddle catalog templates and verify that the per-subscription checkout dates match the stored trial deadline.
+
 Use the production profile for both the direct Mac build and the web editor. It pins the existing database and the isolated Scratchtree account service and includes registration. Clear staging variables, keep Sandbox settings out of production, and use the same approved diagnostics settings throughout the build. Never put provider credentials in a client build. Verify database capacity, admission policy, and the live account service before distribution.
 
 For the direct Mac build, use `node scripts/diagnostics-native.mjs --sync` as shown above. Keep the signing, updater, and notarization checks. Leave the Arch command unchanged.

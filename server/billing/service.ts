@@ -7,7 +7,7 @@ import {
   cancelBefore,
 } from '../../src/lib/sync/checkout-policy';
 import { type EarlyBilling, type EarlyReservation } from './early';
-import { calendarTrialEnd } from './trial';
+import { newTrial } from './trial';
 import {
   createHash,
   createHmac,
@@ -103,6 +103,7 @@ interface Account {
   setupRetryUntil?: number;
   addressSetupUntil?: number;
   trial?: {
+    term?: '14-days';
     startedAt: number;
     endsAt?: number;
     libraryId: string;
@@ -249,6 +250,10 @@ const setupOnly = (account: Account) =>
   !account.purchase &&
   !account.lifetime &&
   !account.reservation;
+function trialTerm({ trial }: Account) {
+  if (!trial) return undefined;
+  return trial.term ?? (trial.endsAt === undefined ? '30-days' : 'month');
+}
 const trialEnd = (account: Account) =>
   account.trial
     ? (account.trial.endsAt ?? account.trial.startedAt + legacyTrialDuration)
@@ -396,11 +401,11 @@ function firstPaymentDeadline(account: Account, key: string, now: number) {
     account.trial.startedAt >= early.end ||
     trialEnd(account) !== early.end ||
     now < early.end - cancellationLead ||
-    now >= early.end + firstPaymentAllowance ||
+    now >= early.end + firstPaymentAllowance(trialTerm(account)) ||
     early.verifiedSchedule !== scheduleBinding(key, q)
   )
     return;
-  return early.end + firstPaymentAllowance;
+  return early.end + firstPaymentAllowance(trialTerm(account));
 }
 
 function accessStatus(
@@ -484,11 +489,8 @@ function accessStatus(
     subscriptionCollectible: purchase?.collectible === true,
     renewalStatus,
     renewsAt: iso(renewalStatus === 'renewing' ? deadline : null),
-    trialTerm: account.trial
-      ? account.trial.endsAt === undefined
-        ? '30-days'
-        : 'month'
-      : undefined,
+    // An older client can still use a paid or expired account after a new trial.
+    trialTerm: state === 'trial' || continuing ? trialTerm(account) : undefined,
     paymentFailedAt: iso(purchase?.renewalFailure?.firstAt ?? null),
     canSync:
       continuing || (state !== 'expired' && state !== 'checking-renewal'),
@@ -1977,8 +1979,7 @@ export function createAccountService(options: AccountOptions) {
         return {
           ...account,
           trial: {
-            startedAt,
-            endsAt: calendarTrialEnd(startedAt),
+            ...newTrial(startedAt),
             libraryId,
             epoch,
           },

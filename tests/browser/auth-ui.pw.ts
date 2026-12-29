@@ -1073,10 +1073,11 @@ test('a card-free trial shows prices without authorizing an immediate payment', 
     canSync: true,
     accessUntil: '2027-01-02T12:00:00Z',
     trialEndsAt: '2027-01-02T12:00:00Z',
+    trialTerm: '14-days',
     canManage: false,
     canCheckout: false,
   });
-  await expect(dialog.getByText('One-month free trial')).toBeVisible();
+  await expect(dialog.getByText('14-day free trial')).toBeVisible();
   await expect(
     dialog.getByText(/won’t be charged automatically/),
   ).toBeVisible();
@@ -1306,7 +1307,7 @@ test('first payment keeps sync available only through the verified deadline', as
   page,
 }) => {
   const start = Date.now();
-  const until = new Date(start + 7200000).toISOString();
+  const until = new Date(start + 600000).toISOString();
   const dialog = await accountDialog(page, {
     state: 'checking-renewal',
     canSync: true,
@@ -1318,11 +1319,12 @@ test('first payment keeps sync available only through the verified deadline', as
     serverTime: new Date(start).toISOString(),
     trialEndsAt: new Date(start).toISOString(),
     accessUntil: until,
+    trialTerm: '14-days',
     firstPaymentSyncUntil: until,
   });
   await expect(dialog.getByText('Checking first payment')).toBeVisible();
   await expect(
-    dialog.getByText(/Sync can continue for up to two hours/),
+    dialog.getByText(/Sync can continue for up to 10 minutes/),
   ).toBeVisible();
   await expect(dialog.getByText(/resume automatically/)).toHaveCount(0);
   await expect(dialog.getByText(/Sync access through/)).toBeVisible();
