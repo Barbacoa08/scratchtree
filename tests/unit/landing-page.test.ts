@@ -116,7 +116,26 @@ it('builds signed-out information routes with a complete footer', () => {
     expect(pricing).toContain(price);
   expect(pricing).toContain('href="https://app.scratchtree.barbajoe.tech/"');
   const text = pricing.replace(/<[^>]*>/g, '').replace(/\s+/g, ' ');
-  expect(text).toContain('Try sync free for one month.');
+  expect(text).toContain('Try sync free for 14 days.');
+  for (const route of ['pricing', 'terms']) {
+    const policy = readFileSync(join(output, route, 'index.html'), 'utf8')
+      .replace(/<[^>]*>/g, '')
+      .replace(/\s+/g, ' ');
+    expect(policy).toContain('336 hours after it starts');
+    expect(policy).toContain('up to 10 minutes from the scheduled time');
+    expect(policy).toContain('two-hour confirmation window');
+    expect(policy).toContain('seven days of continued sync');
+    expect(policy).toContain('180 days after sync access ends');
+    expect(policy).not.toMatch(/free month|up to two hours/i);
+  }
+  for (const route of ['pricing', 'terms', 'privacy']) {
+    expect(
+      readFileSync(join(output, route, 'index.html'), 'utf8').replace(
+        /\s+/g,
+        ' ',
+      ),
+    ).toContain('the 180 days start at your original trial deadline');
+  }
   expect(text).toContain('No card required.');
   expect(text).toContain('Arch Preview supports local notes only.');
   expect(text).toContain('If you subscribe early, you keep your full trial.');

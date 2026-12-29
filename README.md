@@ -2,7 +2,7 @@
 
 Scratchtree is a local-first Markdown notes app for developers. Capture a thought without leaving the keyboard, write Markdown with its syntax still visible, and keep code snippets, lists, and related notes together in note trees.
 
-Scratchtree supports Apple Silicon Macs in early alpha and offers an experimental Arch Linux x86_64 Preview. Keep notes locally for free, or try Scratchtree Sync for one month without a card. One subscription syncs your notes between the direct-download Mac app and the [web editor](https://app.scratchtree.barbajoe.tech/). The Arch Preview scope is signed-out local use with disposable notes.
+Scratchtree supports Apple Silicon Macs in early alpha and offers an experimental Arch Linux x86_64 Preview. Keep notes locally for free, or try Scratchtree Sync for 14 days without a card. One subscription syncs your notes between the direct-download Mac app and the [web editor](https://app.scratchtree.barbajoe.tech/). The Arch Preview scope is signed-out local use with disposable notes.
 
 Try the [free web editor](#web-editor) or get the [current desktop downloads](#download-and-install) from the [Scratchtree website](https://scratchtree.barbajoe.tech).
 
@@ -39,9 +39,9 @@ Use **Export backup**, then **Download backup**, to keep a separate BackupV8 fil
 
 **Scratchtree alpha:** the application has its own name, native identity, note-tree terminology, and backup format. The Mac app keeps running when its window closes and returns through Command+Tab or the Dock.
 
-**Alpha compatibility:** version 0.6.3 uses persistent Dexie IndexedDB, BackupV8, and the release identity introduced in 0.2.0. Updating from 0.2.0 through 0.6.2 retains that identity and format. Earlier profiles are separate and the app never opens them automatically. Follow the [alpha.5 transfer procedure](#transfer-from-alpha5) before upgrading from the local-only alpha.5. Breaking changes are expected during alpha.
+**Alpha compatibility:** version 0.7.0 uses persistent Dexie IndexedDB, BackupV8, and the release identity introduced in 0.2.0. Updating from 0.2.0 through 0.6.3 retains that identity and format. Earlier profiles are separate and the app never opens them automatically. Follow the [alpha.5 transfer procedure](#transfer-from-alpha5) before upgrading from the local-only alpha.5. Breaking changes are expected during alpha.
 
-[Download Scratchtree v0.6.3 for Apple Silicon](https://github.com/Barbacoa08/scratchtree/releases/download/v0.6.3/Scratchtree_0.6.3_aarch64.dmg) · [SHA-256 checksum](https://github.com/Barbacoa08/scratchtree/releases/download/v0.6.3/SHA256SUMS.txt) · [Release notes](https://github.com/Barbacoa08/scratchtree/releases/tag/v0.6.3)
+[Download Scratchtree v0.7.0 for Apple Silicon](https://github.com/Barbacoa08/scratchtree/releases/download/v0.7.0/Scratchtree_0.7.0_aarch64.dmg) · [SHA-256 checksum](https://github.com/Barbacoa08/scratchtree/releases/download/v0.7.0/SHA256SUMS.txt) · [Release notes](https://github.com/Barbacoa08/scratchtree/releases/tag/v0.7.0)
 
 1. Export a backup before updating, and quit older app copies.
 2. Open the downloaded DMG. If Finder does not open the mounted Scratchtree volume, select it under **Locations**. Drag Scratchtree to Applications, or use Command+C to copy Scratchtree from the mounted volume, open Applications with Shift+Command+A, and paste with Command+V. Replace the existing app if prompted. Your app data is stored separately from the app.
@@ -54,7 +54,7 @@ _Scratchtree 0.3.4 installer in Finder._
 Save the checksum file beside the DMG and verify the Mac entry in that folder.
 
 ```sh
-dmg='Scratchtree_0.6.3_aarch64.dmg'
+dmg='Scratchtree_0.7.0_aarch64.dmg'
 checksum=$(awk -v dmg="$dmg" '$2 == dmg { print }' SHA256SUMS.txt) &&
   test -n "$checksum" &&
   printf '%s\n' "$checksum" | shasum -a 256 -c -
@@ -62,11 +62,11 @@ checksum=$(awk -v dmg="$dmg" '$2 == dmg { print }' SHA256SUMS.txt) &&
 
 Scratchtree 0.3.2 introduced in-app updates for Mac. If you are on 0.3.1 or earlier, use the current DMG to update. In builds with **Scratchtree → Check for Updates…**, anyone can check manually. In local-only mode, Scratchtree contacts the update server only when you request a check. A newer release appears as **Update available** in the sidebar. The update check sends no notes or account data, and you choose when to install.
 
-If you use 0.4.8 without automatic checks set up, choose **Check for Updates…** or install the DMG once to get 0.6.3. In 0.6.3, automatic checks require sync to be on and paid or lifetime access to be verified. During a trial, use **Check for Updates…** to check manually. Signing out stops automatic checks. Closing and reopening the window keeps the same workspace running.
+If you use 0.4.8 without automatic checks set up, choose **Check for Updates…** or install the DMG once to get 0.7.0. In 0.7.0, automatic checks require sync to be on and paid or lifetime access to be verified. During a trial, use **Check for Updates…** to check manually. Signing out stops automatic checks. Closing and reopening the window keeps the same workspace running.
 
 ### Arch Linux x86_64 Preview
 
-[Download Scratchtree v0.6.3 for Arch Linux x86_64](https://github.com/Barbacoa08/scratchtree/releases/download/v0.6.3/scratchtree-preview-0.6.3-1-x86_64.pkg.tar.zst) · [Installation and checksum verification](docs/ARCH-PREVIEW.md) · [Set up updates through pacman](docs/ARCH-PREVIEW.md#signed-repository-setup). The app uses Ctrl for the Command shortcuts described below. Closing the Linux window saves pending work and exits when the save succeeds.
+[Download Scratchtree v0.7.0 for Arch Linux x86_64](https://github.com/Barbacoa08/scratchtree/releases/download/v0.7.0/scratchtree-preview-0.7.0-1-x86_64.pkg.tar.zst) · [Installation and checksum verification](docs/ARCH-PREVIEW.md) · [Set up updates through pacman](docs/ARCH-PREVIEW.md#signed-repository-setup). The app uses Ctrl for the Command shortcuts described below. Closing the Linux window saves pending work and exits when the save succeeds.
 
 The native smoke test covers local editing and persistence under virtual X11 with Arch WebKitGTK. Separate CI runs use disposable signing keys to verify released-package upgrades and confirm that local notes and drafts survive. Linux Wayland, native backup dialogs, and account synchronization remain outside the current test coverage. [Arch CI coverage](docs/ARCH-PREVIEW.md#what-ci-verifies)
 
@@ -75,7 +75,7 @@ The native smoke test covers local editing and persistence under virtual X11 wit
 The BackupV7 converter is a separate maintainer-assisted tool, not part of the app or a public download. Arrange a private conversion with the maintainer before importing an alpha.5 backup. Do not attach notes or backups to public GitHub issues. Keep using the previous installer until the transfer is arranged.
 
 1. Export a BackupV7 from the old app. Keep each Mac’s export unchanged and retain the [alpha.5 recovery installer](https://github.com/Barbacoa08/scratchtree/releases/tag/v0.1.0-alpha.5). Convert a copy through the private transfer process and validate the resulting BackupV8 before importing it.
-2. Open 0.6.3 and sign in to the account that should own the notes. Signing in alone does not transfer the older local library.
+2. Open 0.7.0 and sign in to the account that should own the notes. Signing in alone does not transfer the older local library.
 3. Choose **Restore backup**, select the converted BackupV8, review the counts, and confirm only when ready. **Restore replaces the current library. While signed in, it replaces the shared library across all synced devices, including the web editor.** It does not merge the backup into existing notes.
 4. Wait for **Up to date**, check the notes, and export a fresh BackupV8. Keep the original export and recovery installer until both the transfer and the second-Mac copy are verified. Drafts, ordered deletion IDs, and recovery import only on this Mac. Workspace Undo and Redo start empty.
 
@@ -176,7 +176,7 @@ The default local-only web build opens the plain local Repository, with one writ
 
 ## Accounts and synchronization
 
-In the web editor or the direct-download Mac app, choose **Sign in / sign up** at the bottom of the sidebar. In **Sign in to sync**, enter your email address and select **Send code**. Enter the emailed code and select **Verify code**. **Change email** takes you back to the address and clears the old code. Your free month begins when your synced notes are ready. You can subscribe early and keep the full trial. See [pricing and recovery](https://scratchtree.barbajoe.tech/pricing/) for the four plans, cancellation deadlines, and cloud retention.
+In the web editor or the direct-download Mac app, choose **Sign in / sign up** at the bottom of the sidebar. In **Sign in to sync**, enter your email address and select **Send code**. Enter the emailed code and select **Verify code**. **Change email** takes you back to the address and clears the old code. Your 14-day free trial begins when your synced notes are ready. You can subscribe early and keep the full trial. See [pricing and recovery](https://scratchtree.barbajoe.tech/pricing/) for the four plans, cancellation deadlines, and cloud retention.
 
 Signing out keeps notes on that device and stops syncing. A signed-out cold start opens only the local store. If code verification or initial sync takes five seconds, Close becomes available so you can return to local work. Closing pending verification cancels that attempt and prevents a late response from opening the online library. A submitted library change may still finish after the dialog closes, and the recovery message explains that distinction.
 

@@ -1,10 +1,10 @@
 {
-  "version": "0.6.3",
-  "notes": "Scratchtree now checks for changes to synced notes when you return to the app, even if you switch windows using only the keyboard.",
+  "version": "0.7.0",
+  "notes": "This update supports 14-day sync trials. If you already started a trial, your deadline stays the same.",
   "platforms": {
     "darwin-aarch64": {
-      "url": "https://github.com/Barbacoa08/scratchtree/releases/download/v0.6.3/Scratchtree-0.6.3-aarch64.app.tar.gz",
-      "signature": "dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIHRhdXJpIHNlY3JldCBrZXkKUlVUaW83ZFZDaDRveER1Y0RSWkw2d1B2MlFPb3NnaUwzNE5KZ3kxdnJrWWJtbk9LODlSdWpvYjBhUXhoOW1lS0ZLUkQ1NjBsTkM0VmVVSVNJMU9ibVBXaCtabkNNU2lIZEFvPQp0cnVzdGVkIGNvbW1lbnQ6IHRpbWVzdGFtcDoxNzk4NDI0MzM1CWZpbGU6U2NyYXRjaHRyZWUtMC42LjMtYWFyY2g2NC5hcHAudGFyLmd6CXZlcnNpb246MC42LjMKNXYwZy9qSkNQNVRvVndpeWtTbm9RcDkwcXh0SzhabFFINVhRbFZJcEgyS01pZitMb3pobXkxNWJEeHk3eTd1eVNCMG5DNmovUnA3dGdzcDBzcWdTQVE9PQo="
+      "url": "https://github.com/Barbacoa08/scratchtree/releases/download/v0.7.0/Scratchtree-0.7.0-aarch64.app.tar.gz",
+      "signature": "dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIHRhdXJpIHNlY3JldCBrZXkKUlVUaW83ZFZDaDRveEdSL014NWFOL2VYcE1EOTZxcEhmc05laTZMRmZMdHArTXJxTGxGNE50K0VKS0dkTDFaZXJ2ZkU2aUF4cE5sbWNJTDFMUzhMMjV6VmtWMmNpUVQ1cndjPQp0cnVzdGVkIGNvbW1lbnQ6IHRpbWVzdGFtcDoxNzk4NTEwNDY5CWZpbGU6U2NyYXRjaHRyZWUtMC43LjAtYWFyY2g2NC5hcHAudGFyLmd6CXZlcnNpb246MC43LjAKMnk5RTJ6YzNlTGhUamNoRWU4UFlxR3Z4WE1QaXU2RDhjN2RST0hRYjVLYnVMZU1jTFdhb0JnRStHeUdzYzQ1NW04blFINUFwMEsyaVRteHlnRldLQkE9PQo="
     }
   }
 }
