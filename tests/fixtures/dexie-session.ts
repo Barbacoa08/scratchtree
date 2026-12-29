@@ -566,6 +566,24 @@ export async function run(which: string) {
       stop();
       assert(verified, 'a ready status is required before saying Up to date');
       if (foreground) {
+        // Up to date is published before the startup confirmation queue drains.
+        // Keep the synthetic idle clock from interrupting that unrelated work.
+        const pollDeadline = performance.now() + 2500;
+        for (;;) {
+          await s['lifecycle'](async () => {});
+          const engine = s['engine'];
+          if (!engine['scheduled'] && !engine['active'] && !engine['rerun']) {
+            assert(
+              engine['state'].state === 'up-to-date',
+              'the idle scenario begins with confirmed shared notes',
+            );
+            break;
+          }
+          // The enclosing test and confirmation deadlines also bound the barrier.
+          if (performance.now() >= pollDeadline)
+            throw Error('Initial confirmation did not settle.');
+          await new Promise((resolve) => setTimeout(resolve, 10));
+        }
         const before = pulls;
         const advance = (
           window as Window & {
