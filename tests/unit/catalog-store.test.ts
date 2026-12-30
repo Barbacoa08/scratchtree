@@ -403,3 +403,53 @@ it('a failed cleanup does not revoke an accepted write or block receipt replay',
     db.prepare('SELECT count(*) AS count FROM catalog_garbage').get()?.count,
   ).toBe(0);
 });
+
+it('stops reading payloads at the first invalid record without materializing the wire', async () => {
+  const { db, store } = open();
+  const port = store.forAccount(account);
+  const { proposal, parts } = await manifest(new Uint8Array(3 * CHUNK_BYTES));
+  await port.prepare(proposal);
+  await port.put(proposal, 0, parts[0]);
+  let reads = 0;
+  const prepare = db.prepare.bind(db);
+  const spy = vi.spyOn(db, 'prepare').mockImplementation((sql) => {
+    if (/SELECT body FROM catalog_chunks/.test(sql)) reads++;
+    return prepare(sql);
+  });
+  try {
+    await expect(port.publish(proposal)).rejects.toThrow();
+    expect(reads).toBe(1);
+  } finally {
+    spy.mockRestore();
+  }
+});
+
+it('keeps verified parts across a storage failure reading the second block', async () => {
+  const { db, store } = open();
+  const port = store.forAccount(account);
+  const { proposal, parts } = await manifest({
+    items: Array.from({ length: 3 }, (_, position) =>
+      item({ position, id: uuid(), markdown: 'x'.repeat(800000) }),
+    ),
+    purges: [],
+  });
+  expect(await port.prepare(proposal)).toEqual([0, 1]);
+  for (const [i, part] of parts.entries()) await port.put(proposal, i, part);
+  let reads = 0;
+  const prepare = db.prepare.bind(db);
+  const spy = vi.spyOn(db, 'prepare').mockImplementation((sql) => {
+    if (/SELECT body FROM catalog_chunks/.test(sql) && ++reads === 2)
+      throw Error('Synthetic read failure');
+    return prepare(sql);
+  });
+  try {
+    await expect(port.publish(proposal)).rejects.toThrow();
+  } finally {
+    spy.mockRestore();
+  }
+  expect(await port.prepare(proposal)).toEqual([]);
+  expect(await port.publish(proposal)).toMatchObject({
+    status: 'accepted',
+    head: { bytes: 2400000 },
+  });
+});

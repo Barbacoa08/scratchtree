@@ -1,12 +1,11 @@
 import { createHash, randomUUID } from 'node:crypto';
 import type { DatabaseSync } from 'node:sqlite';
-import { utf8Bytes } from '../../src/lib/domain/utf8';
+import { validatePublication } from './validate';
 import {
   ALLOWANCE,
   CHUNK_BYTES,
   MAX_WIRE_BYTES,
   chunkDigest,
-  decodeShared,
   validCatalogAccount,
   validateHead,
   validateProposal,
@@ -69,12 +68,14 @@ CREATE TABLE IF NOT EXISTS catalog_garbage (
 ) STRICT;
 `;
 
+class PayloadReadError extends Error {}
+
 type Binding = { proposal: Proposal; manifest: string; fingerprint: string };
 type Stage = { manifest: string; lease: string; expires: number };
 type Proof = { items: string[]; purges: SharedCatalog['purges'] };
 type ProofRead = {
   status: 'validate';
-  wire: Uint8Array;
+  first: Uint8Array;
   previous: string | undefined;
   lease: string;
 };
@@ -98,9 +99,9 @@ function chunkLength(proposal: Proposal, index: number) {
   return Math.min(CHUNK_BYTES, proposal.size - index * CHUNK_BYTES);
 }
 
-function nextProof(data: SharedCatalog, previous: string | undefined): string {
+function nextProof(data: Proof, previous: string | undefined): string {
   const { items, purges } = data;
-  const current: Proof = { items: items.map((item) => item.id), purges };
+  const current: Proof = { items, purges };
   if (previous !== undefined) {
     const prior = JSON.parse(previous) as Proof;
     const surviving = new Set(current.items);
@@ -388,7 +389,7 @@ export class CatalogStore {
   private publication(binding: Binding): PublishResult | ProofRead {
     return this.transaction('BEGIN', () => {
       const { proposal } = binding;
-      const { account, chunks, size } = proposal;
+      const { account, size } = proposal;
       const receipt = this.replay(binding);
       if (receipt) return { status: 'accepted', head: receipt };
       const head = this.current(account);
@@ -404,11 +405,12 @@ export class CatalogStore {
       const previous = this.db
         .prepare('SELECT proof FROM catalog_heads WHERE account = ?')
         .get(account)?.proof as string | undefined;
-      const wire = new Uint8Array(size);
-      for (const index of chunks.keys()) {
-        wire.set(this.readChunk(proposal, index), index * CHUNK_BYTES);
-      }
-      return { status: 'validate', wire, previous, lease };
+      return {
+        status: 'validate',
+        first: this.readChunk(proposal, 0),
+        previous,
+        lease,
+      };
     });
   }
 
@@ -416,12 +418,32 @@ export class CatalogStore {
     const pending = this.publication(binding);
     if (pending.status !== 'validate') return pending;
     this.activePublishes++;
-    this.activeWireBytes += pending.wire.length;
+    this.activeWireBytes += binding.proposal.size;
     try {
       return await this.validateAndCommit(binding, pending);
     } finally {
       this.activePublishes--;
-      this.activeWireBytes -= pending.wire.length;
+      this.activeWireBytes -= binding.proposal.size;
+    }
+  }
+
+  // Digest addresses are immutable. Read one block at a time outside the
+  // write transaction. A concurrent expiry or publication must still pass
+  // the exact lease and revision check before any pointer can change.
+  private *payload(proposal: Proposal, first: Uint8Array) {
+    yield first;
+    for (let i = 1; i < proposal.chunks.length; i++) {
+      let block: Uint8Array;
+      try {
+        block = this.readChunk(proposal, i);
+      } catch (cause) {
+        throw new PayloadReadError('Cannot read the staged block.', { cause });
+      }
+      if (
+        createHash('sha256').update(block).digest('hex') !== proposal.chunks[i]
+      )
+        throw Error('Stored catalog chunk digest differs.');
+      yield block;
     }
   }
 
@@ -431,30 +453,30 @@ export class CatalogStore {
   ): Promise<PublishResult> {
     const { proposal, manifest, fingerprint } = binding;
     const { account, id, library, base, chunks } = proposal;
-    const { wire, previous, lease } = pending;
-
-    // Release the read snapshot before hashing or decoding large source.
-    for (const [index, digest] of chunks.entries()) {
-      const offset = index * CHUNK_BYTES;
-      if (
-        (await chunkDigest(
-          wire.subarray(offset, offset + chunkLength(proposal, index)),
-        )) !== digest
-      )
-        throw Error('Stored catalog chunk digest differs.');
-    }
+    const { first, previous, lease } = pending;
+    if ((await chunkDigest(first)) !== chunks[0])
+      throw Error('Stored catalog chunk digest differs.');
     let bytes: number;
     let proof: string | undefined;
     try {
-      const data = decodeShared(wire, library);
-      bytes = data.items.reduce(
-        (size, item) => size + utf8Bytes(item.markdown),
-        0,
-      );
+      const data = validatePublication(this.payload(proposal, first), library);
+      bytes = data.bytes;
       if (bytes <= ALLOWANCE) proof = nextProof(data, previous);
     } catch (error) {
       // Invalid bytes cannot be repaired by retrying an immutable upload.
-      this.transaction('BEGIN IMMEDIATE', () => this.discard(proposal, lease));
+      const race = this.transaction<PublishResult | undefined>(
+        'BEGIN IMMEDIATE',
+        () => {
+          const receipt = this.replay(binding);
+          if (receipt) return { status: 'accepted', head: receipt };
+          const head = this.current(account);
+          if (!this.matchesBase(head, proposal))
+            return { status: 'stale', head };
+          if (!(error instanceof PayloadReadError))
+            this.discard(proposal, lease);
+        },
+      );
+      if (race) return race;
       this.maintenance(account);
       throw error;
     }

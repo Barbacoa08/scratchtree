@@ -107,7 +107,10 @@ function decodeCommand(
 interface CatalogHandlerOptions {
   origin: string;
   /** The trusted adapter verifies the bearer and current sync access. */
-  authenticate: (token: string) => string | null | Promise<string | null>;
+  authenticate: (
+    token: string,
+    signal: AbortSignal,
+  ) => string | null | Promise<string | null>;
   port: (account: string) => CatalogPort;
 }
 
@@ -188,7 +191,9 @@ export function createCatalogHandler({
     ]);
     let account: string | null;
     try {
-      account = await awaitCatalogSignal(signal, () => authenticate(token));
+      account = await awaitCatalogSignal(signal, () =>
+        authenticate(token, signal),
+      );
     } catch {
       return fail(signal.aborted ? 408 : 503);
     }
