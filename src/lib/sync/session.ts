@@ -1613,7 +1613,15 @@ export class PersistentSession {
           remote?.cacheSource ??
           (await db.transaction('r', cacheTables(db), async (tx) => {
             if (await db.libraries.get(account)) throw new CacheChanged();
-            return cacheSource(db, tx, account);
+            // A first pull can bring shared rows before their active pointer.
+            // Keep the original library until a retry can identify the peer's
+            // library and request merge consent, or recovery archives the copy.
+            const copy = await inspectCache(db, tx, account);
+            if (copy.partialPull)
+              throw Error(
+                'The synced library is incomplete. Your local notes are unchanged. Retry sync in a moment.',
+              );
+            return copy.source;
           }));
         // A newly pulled account should contain shared data only. Never
         // overwrite a previously active editor's unresolved local branches.

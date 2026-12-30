@@ -116,3 +116,31 @@ test('a healthy session with Details closed retains the archival confirmation an
   await expect(message).toBeVisible();
   await expect(message).toBeFocused();
 });
+
+test('a partial sign-in keeps local notes active and explains the separate saved copy', async ({
+  page,
+}) => {
+  await page.goto('/?fixture&authFixture');
+  await expect(page.getByText('Local only', { exact: true })).toBeVisible();
+  await page.evaluate(() =>
+    (window as any).authUiFixture.setSync({
+      copyConflict: true,
+      detachedCopy: true,
+      state: 'local-only',
+    }),
+  );
+  const button = page.getByRole('button', { name: 'Export both copies' });
+  await expect(button).toBeVisible();
+  await expect(
+    page.getByText(/Another window saved local changes/),
+  ).toHaveCount(0);
+  await expect(page.getByText(/saved sync copy need review/)).toBeVisible();
+  await button.press('Enter');
+  await expect(
+    page.getByText(/Archiving keeps your local notes active/),
+  ).toBeVisible();
+  await expect(page.getByText(/Changes from the other window/)).toHaveCount(0);
+  await expect(
+    page.getByRole('link', { name: 'Download both copies' }),
+  ).toBeFocused();
+});

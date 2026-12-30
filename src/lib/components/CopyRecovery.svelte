@@ -87,9 +87,10 @@
     {#if !archives}
       <h3>Two saved copies</h3>
       <p>
-        Another window saved local changes. Close it, then export both copies.
-        The recovery file includes private notes and unfinished work. Keep it
-        safe. Restore backup cannot open this file.
+        Your local notes and the saved sync copy need review. Close any other
+        Scratchtree windows, then export both copies. The recovery file includes
+        private notes and unfinished work. Keep it safe. Restore backup cannot
+        open this file.
       </p>
     {/if}
     <button bind:this={prepareButton} aria-disabled={busy} onclick={prepare}
@@ -113,8 +114,8 @@
         {#if value.detachedCopy}Archiving keeps your local notes active and
           saves both copies on this device. Signing in again can then clear the
           reviewed sync cache.{:else}Archiving keeps the account copy active and
-          saves both versions on this device.{/if} Changes from the other window stay
-        separate. You can export both versions again from Sync details.
+          saves both versions on this device.{/if} The copies stay separate. You can
+        export both versions again from Sync details.
       </p>
       <label
         ><input

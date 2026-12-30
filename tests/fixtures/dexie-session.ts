@@ -549,6 +549,97 @@ export async function run(which: string) {
   };
   try {
     await load();
+    if (which.startsWith('unpublished-')) {
+      const original = 'Original local source';
+      const incoming = 'Only copy from peer';
+      const epoch = crypto.randomUUID();
+      await capture(original);
+      const localEpoch = (await local.libraries.get('local'))!.epoch;
+      deliver = async () => {
+        deliver = undefined;
+        await seedRemote(incoming, epoch, other);
+        await remote.libraries.delete(libraryId);
+        const row = (await remote.notes.get([epoch, other]))!;
+        const tagged = { ...row, owner: who, realmId: who };
+        await remote.notes.put(tagged);
+      };
+      await sign();
+      assert(
+        state.phase === 'syncing' &&
+          !!state.error &&
+          !state.join &&
+          !automaticCache,
+        'a partial remote library must not start a new first upload',
+      );
+      await s.auth.retrySync();
+      await s.repository.exportBackup();
+      const current = JSON.parse(exported).library.items;
+      assert(
+        current.length === 1 &&
+          current[0].markdown === original &&
+          current[0].id === id &&
+          (await local.libraries.get('local'))?.epoch === localEpoch &&
+          !(await remote.libraries.count()) &&
+          (await remote.notes.count()) === 1 &&
+          (await remote.notes.get([epoch, other]))?.markdown === incoming &&
+          !automaticCache &&
+          !logouts,
+        'retry changed the active local library or the unpublished rows',
+      );
+      if (which === 'unpublished-retry') {
+        await remote.libraries.add({ id: libraryId, epoch });
+        await s.auth.retrySync();
+        assert(
+          state.join?.cloudNotes === 1 &&
+            state.join.localNotes === 1 &&
+            !automaticCache,
+          'completed pull requires merge consent before activation',
+        );
+        await s.auth.mergeNotes();
+        assert(
+          state.phase === 'signed-in' &&
+            JSON.parse(safety).library.items[0].markdown === original &&
+            (await remote.libraries.get(libraryId))?.epoch === epoch &&
+            (await remote.notes.get([epoch, id]))?.markdown === original &&
+            (await remote.notes.get([epoch, other]))?.markdown === incoming,
+          'merge must retain both copies and preserve the published epoch',
+        );
+      } else {
+        await s.auth.signOut();
+        assert(
+          !logouts &&
+            syncStatus().copyConflict &&
+            (await remote.notes.get([epoch, other]))?.markdown === incoming,
+          'cancel discarded unpublished work',
+        );
+        const review = (await s.sync.prepareCopyRecovery!(false))!;
+        assert(
+          JSON.parse(exported).current.notes[0].markdown === incoming,
+          'unpublished row missing from reviewed export',
+        );
+        await review.archive();
+        s.close();
+        const earlier = constructs;
+        s = await open();
+        observe();
+        await load();
+        await s.repository.exportBackup();
+        assert(
+          earlier === constructs &&
+            JSON.parse(exported).library.items[0].markdown === original,
+          'cancelled rejoin changed local notes or opened transport',
+        );
+        await sign();
+        await s.sync.exportCopyArchives!(false);
+        assert(
+          logouts === 1 &&
+            JSON.parse(exported).copies[0].current.notes[0].markdown ===
+              incoming,
+          'reviewed rows missing after retry',
+        );
+      }
+      return 'ok';
+    }
     if (largeSeed) {
       const items = Array.from({ length: 512 }, (_, position) => ({
         id: position === 0 ? id : crypto.randomUUID(),

@@ -14,6 +14,8 @@ const code = ts.transpileModule(
   },
 ).outputText;
 for (const scenario of [
+  'window-unpublished-retry',
+  'window-unpublished-cancel',
   'window-large-seed',
   'window-large-seed-empty',
   'window-capture',
