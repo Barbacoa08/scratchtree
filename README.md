@@ -31,7 +31,7 @@ Open a child tree, then use Back and Forward to revisit both locations. The anim
 
 The [web editor](https://app.scratchtree.barbajoe.tech/) runs in a regular Chrome or Safari tab on Apple Silicon Macs. Use it to write and organize Markdown notes or try Scratchtree before downloading the Mac app. The free editor stores notes and drafts in this browser profile. After **Ready to reopen offline** appears, you can return to the same address without internet access.
 
-Use **Export backup**, then **Download backup**, to keep a separate BackupV8 file. **Restore backup** previews the file before replacing your notes. While signed in, restoring a backup replaces the shared library across all synced devices, including the web editor. A restore that exceeds the journal or combined recovery limit leaves the existing notes in place. Clearing browser site data can remove the notes and cached app files. **Check for updates** explicitly connects to the app site. An update saves current edits before switching versions.
+Use **Export backup**, then **Download backup**, to keep a separate BackupV8 file. **Restore backup** previews the file before replacing your notes. While signed in, restoring a backup replaces the shared library across all synced devices, including the web editor. An empty local library that has never synced and has no pending changes can restore a backup up to the full 10 MiB limit. If a restore exceeds the space available for recovery or pending sync work, your existing notes stay in place. Clearing browser site data can remove the notes and cached app files. **Check for updates** explicitly connects to the app site. An update saves current edits before switching versions.
 
 ## Download and install
 

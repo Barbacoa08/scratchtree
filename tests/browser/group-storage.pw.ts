@@ -84,56 +84,161 @@ test('group writes survive reopen, detach, full replacement, and a remote purge'
   );
 });
 
-test('exports an existing library at the exact version 8 byte limit', async ({
+test('exports and restores an exact-limit V8 backup into an empty local library', async ({
   page,
 }) => {
   await page.goto('/?fixture');
-  const size = await page.evaluate(async () => {
+  test.setTimeout(60_000);
+  const result = await page.evaluate(async () => {
     const dbPath = '/src/lib/sync/database.ts',
       repoPath = '/src/lib/sync/repository.ts',
-      repPath = '/src/lib/sync/representation.ts',
+      itemsPath = '/src/lib/domain/items.ts',
       backupPath = '/src/lib/sync/backup.ts';
     const { ScratchtreeDatabase } = await import(dbPath),
       { DexieRepository } = await import(repoPath),
-      { toSharedItem } = await import(repPath),
-      { encodeCloudBackup } = await import(backupPath);
-    let size = 0;
-    const db = new ScratchtreeDatabase({ name: crypto.randomUUID() });
-    const repo = new DexieRepository(db, {
-      chooseWrite: async (text: string) => {
-        size = new TextEncoder().encode(text).length;
-        return 'saved';
-      },
-    });
-    await repo.loadWorkspace();
-    const epoch = await repo.getEpoch();
+      { captureMoveProof } = await import(itemsPath),
+      { encodeCloudBackup, LibraryCapacityError } = await import(backupPath);
     const items = Array.from({ length: 10 }, (_, position) => ({
       id: crypto.randomUUID(),
       kind: 'note',
       parentId: null,
-      position,
-      deletedAt: null,
+      position: position === 9 ? 0 : position,
+      deletedAt: position === 9 ? Date.now() : null,
       restoreParentId: null,
-      restoreIndex: null,
+      restoreIndex: position === 9 ? 9 : null,
       createdAt: 0,
       updatedAt: 0,
       done: false,
       color: null,
       markdown: 'x'.repeat(position === 9 ? 0 : 1024 * 1024),
     }));
-    const base = encodeCloudBackup({
-      library: { items, purgedIds: [] },
-      device: { drafts: [], undoDeleteIds: [], recovery: [] },
-    });
+    const groups = [
+      { id: 'favorites', name: 'Favorites', itemIds: [items[1].id] },
+    ];
+    const purgedIds = [crypto.randomUUID()];
+    const device = {
+      drafts: [{ key: 'compose', markdown: '保留', revision: 2, updatedAt: 1 }],
+      undoDeleteIds: [items[9].id],
+      recovery: [
+        {
+          kind: 'source',
+          id: crypto.randomUUID(),
+          itemId: items[0].id,
+          reason: 'rejected',
+          originEpoch: crypto.randomUUID(),
+          recordedAt: 2,
+          markdown: 'retained',
+        },
+      ],
+    };
+    const contents = { library: { items, groups, purgedIds }, device };
+    const base = encodeCloudBackup(contents);
     items[9].markdown = 'x'.repeat(
       10 * 1024 * 1024 - new TextEncoder().encode(base).length,
     );
-    await db.notes.bulkAdd(items.map((item) => toSharedItem(item, epoch)));
+    let saved = encodeCloudBackup(contents);
+    const db = new ScratchtreeDatabase({ name: crypto.randomUUID() });
+    const repo = new DexieRepository(
+      db,
+      {
+        chooseRead: async () => saved,
+        writeSafety: async () => {},
+        chooseWrite: async (text: string) => {
+          saved = text;
+          return 'saved';
+        },
+      },
+      undefined,
+      true,
+    );
+    await repo.loadWorkspace();
+    const source = await repo.previewRestore();
+    await repo.confirmRestore(source.token, true);
+    saved = '';
     await repo.exportBackup();
     await db.delete();
-    return size;
+    const name = crypto.randomUUID();
+    const dest = new ScratchtreeDatabase({ name });
+    let safety = '';
+    const files = {
+      chooseRead: async () => saved,
+      writeSafety: async (text: string) => {
+        safety = text;
+      },
+    };
+    const local = new DexieRepository(dest, files, undefined, true);
+    await local.loadWorkspace();
+    const preview = await local.previewRestore();
+    const restored = await local.confirmRestore(preview.token, true);
+    const live = items.slice(0, 9).map((item) => item.id);
+    const move = captureMoveProof(restored, {
+      operationId: crypto.randomUUID(),
+      ids: [live[0]],
+      from: { scope: 'live', itemId: null },
+      to: { scope: 'trash', itemId: null },
+      beforeFrom: live,
+      beforeTo: [items[9].id],
+      afterFrom: live.slice(1),
+      afterTo: [items[9].id, live[0]],
+    });
+    const refused = await local.moveItems(move).then(
+      () => false,
+      (error: unknown) => error instanceof LibraryCapacityError,
+    );
+    local.close();
+    const reopened = new ScratchtreeDatabase({ name });
+    try {
+      const after = await new DexieRepository(
+        reopened,
+        files,
+        undefined,
+        true,
+      ).loadWorkspace();
+      return {
+        size: new TextEncoder().encode(saved).length,
+        safetyCount: JSON.parse(safety).library.items.length,
+        restored: after.items.length,
+        refused,
+        exact: items.every((item) => {
+          const row = after.items.find((x: typeof item) => x.id === item.id);
+          return (
+            row?.markdown === item.markdown &&
+            row.position === item.position &&
+            row.deletedAt === item.deletedAt
+          );
+        }),
+        facts:
+          JSON.stringify([
+            after.groups,
+            after.drafts,
+            after.undoDeleteIds,
+            await reopened.recovery.toArray(),
+            (await reopened.purges.toArray()).map((x: { id: string }) => x.id),
+          ]) ===
+          JSON.stringify([
+            groups,
+            device.drafts,
+            device.undoDeleteIds,
+            device.recovery,
+            purgedIds,
+          ]),
+        pending: await reopened.pending.count(),
+        witnesses: await reopened.witnesses.count(),
+      };
+    } finally {
+      await reopened.delete();
+    }
   });
-  expect(size).toBe(10 * 1024 * 1024);
+  expect(result).toEqual({
+    size: 10 * 1024 * 1024,
+    safetyCount: 0,
+    restored: 10,
+    refused: true,
+    facts: true,
+    exact: true,
+    pending: 0,
+    witnesses: 0,
+  });
 });
 
 test('large group membership moves and Undo fit the detached Dexie journal together', async ({

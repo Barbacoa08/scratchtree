@@ -34,6 +34,8 @@ const cases = [
   'undo-facts',
   'backup-failures',
   'invalidations',
+  'invalidation-reads',
+  'local-restore-barriers',
   'remote-epoch',
   'aggregate-capacity',
   'indexed-capture-delete',
@@ -44,12 +46,16 @@ const cases = [
   'purged-latest-input',
   'large-reorder-intent',
   'workspace-history',
+  'local-workspace-history',
+  'local-wide-reorder',
+  'local-history-guards',
   'keyboard-reorder-reopen',
   'keyboard-reorder-epoch',
   'keyboard-reorder-dirty-epoch',
 ] as const;
 for (const scenario of cases)
   test(`real IndexedDB repository: ${scenario}`, async ({ page }) => {
+    if (scenario === 'local-wide-reorder') test.setTimeout(120_000);
     await page.goto('/?fixture');
     await page.waitForFunction(() => '__test' in window);
     await expect(async () => {

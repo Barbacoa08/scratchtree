@@ -1,5 +1,6 @@
 import { retainRawBuffers, readRawBuffers } from '../../src/lib/sync/recovery';
 import { WorkspaceController } from '../../src/lib/workspace/controller';
+import { groupRowId } from '../../src/lib/sync/group-metadata';
 import { digest } from '../../src/lib/sync/intents';
 import { ScratchtreeDatabase } from '../../src/lib/sync/database';
 import { DexieRepository } from '../../src/lib/sync/repository';
@@ -49,6 +50,18 @@ export async function run(scenario: string) {
     writeSafety: async () => {
       if (safetyFails) throw new Error('safety failed');
     },
+  };
+  const attach = async () => {
+    await db.device.put({
+      key: 'session-activation',
+      value: {
+        mode: 'attached',
+        version: 1,
+        account: 'a'.repeat(64),
+        baseline: null,
+        cleanupNeeded: false,
+      },
+    });
   };
   let repo = new DexieRepository(db, files);
   const capture = (
@@ -244,12 +257,180 @@ export async function run(scenario: string) {
       const recovered = await retiredSources();
       for (const value of ['queued A', 'queued B', 'next draft'])
         assert(recovered.includes(value), 'missing raw input ' + value);
-    } else if (scenario === 'workspace-history') {
+    } else if (scenario === 'local-history-guards') {
+      // Simulate an unresolved write left behind on a never-bound device.
+      await capture(1);
+      const pending = (await db.pending.toArray())[0];
+      await db.witnesses.delete(pending.id);
+      repo = new DexieRepository(db, files, undefined, true);
+      const controller = new WorkspaceController(repo);
+      await controller.start();
+      const move = controller.captureMove([id(1)], trash, 0);
+      let journaled = 0;
+      db.pending.hook('creating', () => {
+        journaled++;
+      });
+      await repo.moveItems(move);
+      assert(
+        journaled === 1 && (await db.pending.get(pending.id)),
+        'unresolved work keeps the journal path and its original record',
+      );
+      const changed = await repo.loadWorkspace();
+      const restore = captureMoveProof(changed, {
+        operationId: crypto.randomUUID(),
+        ids: [id(1)],
+        from: trash,
+        to: root,
+        beforeFrom: [id(1)],
+        beforeTo: [],
+        afterFrom: [],
+        afterTo: [id(1)],
+      });
+      // Write an attached marker at the end of journal admission, before commit.
+      const changeBinding = () => {
+        void attach();
+      };
+      db.pending.hook('creating', changeBinding);
+      await rejects(() => repo.moveItems(restore));
+      db.pending.hook('creating').unsubscribe(changeBinding);
+      assert(
+        await db.device.get('session-activation'),
+        'activation changed during admission',
+      );
+      await db.device.delete('session-activation');
+      const oldEpoch = await repo.getEpoch();
+      const active = crypto.randomUUID();
+      const oldRow = await db.notes.get([oldEpoch, id(1)]);
+      assert(
+        oldRow?.placement.deletedAt != null,
+        'journal commit did not restore the note',
+      );
+      const copy = { ...oldRow, epoch: active };
+      await db.notes.add(copy);
+      await db.orders.bulkAdd(
+        (await db.orders.where('epoch').equals(oldEpoch).toArray()).map(
+          (row) => ({ ...row, epoch: active }),
+        ),
+      );
+      await db.libraries.put({ id: 'local', epoch: active });
+      async function retired(request: typeof move) {
+        const code = await repo.moveItems(request).then(
+          () => null,
+          (error) => error.code,
+        );
+        assert(
+          code === 'library_replaced',
+          'retired binding must reject with library_replaced',
+        );
+      }
+      await retired(move);
+      await retired(restore);
+      assert(
+        (await db.pending.count()) === 1 && (await db.pending.get(pending.id)),
+        'only original input remains',
+      );
+      await db.pending.delete(pending.id);
+      await retired(move);
+      await retired(restore);
+      assert(
+        JSON.stringify(await db.notes.get([active, id(1)])) ===
+          JSON.stringify(copy) && (await db.pending.count()) === 0,
+        'a retired binding cannot commit or journal a replay',
+      );
+      await db.libraries.put({ id: 'local', epoch: oldEpoch });
+      await attach();
+      await rejects(() => repo.moveItems(move));
+      controller.dispose();
+    } else if (scenario === 'local-wide-reorder') {
+      repo = new DexieRepository(db, files, undefined, true);
+      await repo.loadWorkspace();
+      const epoch = await repo.getEpoch();
+      const rows = Array.from({ length: 20000 }, (_, n) => ({
+        epoch,
+        id: id(n + 1),
+        kind: 'note' as const,
+        markdown: String(n),
+        color: null,
+        done: false,
+        createdAt: n,
+        updatedAt: n,
+        placement: {
+          parentId: null,
+          deletedAt: null,
+          restoreParentId: null,
+          restoreIndex: null,
+        },
+      }));
+      await db.notes.bulkAdd(rows);
+      const before = await repo.loadWorkspace();
+      const order = rows.map((x) => x.id);
+      const final = [...order.slice(1), order[0]];
+      const request = captureMoveProof(before, {
+        operationId: crypto.randomUUID(),
+        from: root,
+        to: root,
+        ids: [order[0]],
+        beforeFrom: order,
+        beforeTo: order,
+        afterFrom: final,
+        afterTo: final,
+      });
+      const result = await repo.moveItems(request);
+      assert(
+        result.items.find((x) => x.id === order[0])?.position === 19999,
+        'one reorder fits the validated local library',
+      );
+      const replay = await repo.moveItems(request);
+      assert(
+        replay.items[0].updatedAt === result.items[0].updatedAt,
+        'exact retry is neutral',
+      );
+      repo.close();
+      db = new ScratchtreeDatabase({ name });
+      repo = new DexieRepository(db, files, undefined, true);
+      const after = await repo.loadWorkspace();
+      assert(
+        after.items.length === rows.length &&
+          after.items.every(
+            (x, i) =>
+              x.id === rows[i].id &&
+              x.position === (i + 19999) % 20000 &&
+              x.markdown === rows[i].markdown &&
+              (i === 0 || x.updatedAt === i),
+          ),
+        'every original source, position, and neighbor timestamp survives reopening',
+      );
+    } else if (
+      scenario === 'workspace-history' ||
+      scenario === 'local-workspace-history'
+    ) {
+      const localOnly = scenario === 'local-workspace-history';
+      if (localOnly) {
+        repo = new DexieRepository(db, files, undefined, true);
+        await repo.loadWorkspace();
+      }
       for (const position of [1, 2, 3, 4]) await capture(position);
       await repo.promoteItem(id(4));
       const destination = { scope: 'live', itemId: id(4) } as const;
       const controller = new WorkspaceController(repo);
       await controller.start();
+      if (localOnly) {
+        db.pending.hook('creating', () => {
+          throw Error('unexpected sync record');
+        });
+        const move = controller.captureMove([id(1), id(3)], destination, 0);
+        const fail = () => {
+          throw Error('interrupted move');
+        };
+        db.orders.hook('updating', fail);
+        await rejects(() => repo.moveItems(move), 'interrupted move');
+        db.orders.hook('updating').unsubscribe(fail);
+        const current = await repo.loadWorkspace();
+        assert(
+          current.items.every((item) => item.parentId === null),
+          'failed move is atomic',
+        );
+      }
       assert(
         await controller.moveItems(
           controller.captureMove([id(1), id(3)], destination, 0),
@@ -949,6 +1130,119 @@ export async function run(scenario: string) {
         (await db.device.get('unknown-setting'))?.value === 'retained',
         'replacement preserves unknown settings',
       );
+    } else if (scenario === 'local-restore-barriers') {
+      repo = new DexieRepository(db, files, undefined, true);
+      await repo.loadWorkspace();
+      await capture(1, 'outgoing');
+      const original = await repo.getEpoch();
+      const prior = await repo.loadWorkspace();
+      read = encodeCloudBackup({
+        library: {
+          items: [{ ...prior.items[0], id: id(2), markdown: 'incoming' }],
+          purgedIds: [id(3)],
+        },
+        device: { drafts: [], undoDeleteIds: [], recovery: [] },
+      });
+      const preview = await repo.previewRestore();
+      assert(preview, 'valid local preview');
+      const replace = () => repo.confirmRestore(preview.token, true);
+      safetyFails = true;
+      await rejects(replace, 'safety failed');
+      safetyFails = false;
+      // A peer can change the device binding while the safety file is saved.
+      const save = files.writeSafety;
+      files.writeSafety = attach;
+      await rejects(replace);
+      files.writeSafety = save;
+      await db.device.delete('session-activation');
+      const abort = () => {
+        throw Error('interrupted after note insertion');
+      };
+      db.purges.hook('creating', abort);
+      await rejects(replace);
+      db.purges.hook('creating').unsubscribe(abort);
+      assert(
+        (await db.libraries.get('local'))?.epoch === original &&
+          (await db.notes.count()) === 1 &&
+          (await db.recovery.count()) === 0 &&
+          (await db.pending.count()) === 0 &&
+          (await db.witnesses.count()) === 0,
+        'an interrupted local replacement must leave no new rows',
+      );
+      const restored = await replace();
+      assert(
+        restored?.items[0].markdown === 'incoming',
+        'same token succeeds after rollback',
+      );
+      const records = await db.recovery.toArray();
+      assert(
+        records.length === 1 &&
+          records[0].kind === 'library' &&
+          records[0].snapshot.items[0].markdown === 'outgoing',
+        'the replaced local library is recoverable once',
+      );
+      const epoch = await repo.getEpoch();
+      const marker = await db.purges.get([epoch, id(3)]);
+      assert(marker, 'purge fact from backup');
+      await capture(4);
+      assert(
+        (await db.purges.get([epoch, id(3)]))?.purgedAt === marker.purgedAt,
+        'unrelated saves preserve the original purge time',
+      );
+    } else if (scenario === 'invalidation-reads') {
+      await capture(1);
+      await capture(2);
+      const epoch = await repo.getEpoch();
+      const peer = new ScratchtreeDatabase({ name });
+      let calls = 0,
+        materialized = 0;
+      const observe = <T>(row: T) => {
+        materialized++;
+        return row;
+      };
+      const groupKey = groupRowId(epoch);
+      const groups = { id: groupKey, epoch, ['m_favorites_' + id(1)]: 0 };
+      await peer.libraries.put(groups);
+      db.libraries.hook('reading', (row) =>
+        row?.id === groupKey ? observe(row) : row,
+      );
+      db.notes.hook('reading', observe);
+      db.orders.hook('reading', observe);
+      db.purges.hook('reading', observe);
+      const unsubscribe = repo.subscribeInvalidation(() => calls++);
+      async function notified(start: number) {
+        for (let i = 0; i < 100 && calls === start; i++)
+          await new Promise((resolve) => setTimeout(resolve, 10));
+        assert(calls > start, 'missing invalidation');
+      }
+      try {
+        await notified(0);
+        let start = calls;
+        await peer.notes.update([epoch, id(1)], { markdown: 'same count' });
+        await notified(start);
+        start = calls;
+        await peer.orders.update([epoch, 'root:live'], { ids: [id(2), id(1)] });
+        await notified(start);
+        start = calls;
+        await peer.purges.put({ epoch, id: id(3), purgedAt: 1 });
+        await notified(start);
+        start = calls;
+        await peer.purges.update([epoch, id(3)], { purgedAt: 2 });
+        await notified(start);
+        start = calls;
+        await peer.libraries.put({ ...groups, ['m_favorites_' + id(2)]: 1 });
+        await notified(start);
+        start = calls;
+        await peer.notes.delete([epoch, id(1)]);
+        await notified(start);
+        assert(
+          materialized === 0,
+          'observing an invalidation loaded entire records',
+        );
+      } finally {
+        unsubscribe();
+        peer.close();
+      }
     } else if (scenario === 'invalidations') {
       let calls = 0;
       const unsubscribe = repo.subscribeInvalidation(() => calls++);
