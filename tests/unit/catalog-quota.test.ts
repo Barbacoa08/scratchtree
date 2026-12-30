@@ -75,8 +75,13 @@ function edit(before: SharedItem, markdown: string, revision = 1): Edit {
     change: { kind: 'edit', before, markdown, updatedAt: before.updatedAt + 1 },
   };
 }
-const measure = (shared: SharedEnvelope) =>
+const measureWire = (shared: SharedEnvelope) =>
   Buffer.byteLength(sharedKey(shared));
+const measure = (shared: SharedEnvelope) =>
+  shared.notes.reduce(
+    (total, row) => total + Buffer.byteLength(row.markdown),
+    0,
+  );
 function nearLimit() {
   const shared = library(note(1), note(2), note(3, 'r'.repeat(300_000)));
   for (let i = 0; i < 35; i++)
@@ -92,7 +97,8 @@ function nearLimit() {
 it('switches warnings at the inclusive decimal thresholds', () => {
   expect(
     [
-      27_999_999, 28_000_000, 31_999_999, 32_000_000, 35_999_999, 36_000_000,
+      27_999_999, 28_000_000, 31_999_999, 32_000_000, 34_999_999, 35_000_000,
+      35_999_999, 36_000_000, 36_000_001,
     ].map((bytes) => usage(bytes).level),
   ).toEqual([
     'normal',
@@ -100,11 +106,14 @@ it('switches warnings at the inclusive decimal thresholds', () => {
     'approaching',
     'included',
     'included',
+    'near',
+    'near',
     'full',
+    'paused',
   ]);
 });
 
-it('meters the canonical wire representation, including Trash, orders, groups, and purge facts, with no device-only fields', () => {
+it('charges exact source bytes including Trash, with canonical wire size tracked separately', () => {
   const trash = note(2, '🌲\n"€"');
   trash.placement.deletedAt = 42;
   const shared = library(trash, note(1, 'a'));
@@ -139,7 +148,11 @@ it('meters the canonical wire representation, including Trash, orders, groups, a
     '"placement":{"deletedAt":42,"parentId":null,"restoreIndex":null,"restoreParentId":null},"updatedAt":10}],' +
     '"orders":[{"epoch":"wire epoch 1","id":"root","ids":["cafecafe-0000-4000-8000-000000000001"],"parentId":null,"scope":"live"}],' +
     '"purges":[{"epoch":"wire epoch 1","id":"cafecafe-0000-4000-8000-000000000003","purgedAt":30}]}';
-  expect(result).toMatchObject({ status: 'accepted', bytes: 873 });
+  expect(result).toMatchObject({
+    status: 'accepted',
+    bytes: 11,
+    wireBytes: 873,
+  });
   expect(
     db.prepare('SELECT shared FROM libraries WHERE account=?').get(account)
       ?.shared,
@@ -152,7 +165,7 @@ it('meters the canonical wire representation, including Trash, orders, groups, a
   ).toBe('replay');
 });
 
-it('charges the full submitted order even when projection ignores duplicate or missing entries', () => {
+it('measures ignored raw order entries only against the separate wire budget', () => {
   const first = note(1);
   const shared = library(first);
   shared.orders.push({
@@ -164,10 +177,12 @@ it('charges the full submitted order even when projection ignores duplicate or m
   });
   const result = server.commit(account, publish(shared));
   expect(server.read(account).shared).toEqual(shared);
-  expect(result.bytes).toBe(measure(shared));
+  expect(result.bytes).toBe(0);
+  expect(result.wireBytes).toBe(measureWire(shared));
   shared.orders[0].ids = [first.id];
   const cleaned = server.commit(account, publish(shared, 1));
-  expect(cleaned.bytes).toBeLessThan(result.bytes);
+  expect(cleaned.bytes).toBe(0);
+  expect(cleaned.wireBytes).toBeLessThan(result.wireBytes);
 });
 
 it('rejects stale authority, request reuse, missing purge facts, marker edits, and resurrection even under a UUID alias', () => {
@@ -360,9 +375,9 @@ it('retains a queued edit across reopen when another connection already purged t
     device.flush(account, epoch, peer);
     device.close();
     device = new OfflineEdits(path);
-    const waiting = { ...save, revision: 2 };
+    const waiting = save;
     expect(device.pending(account, epoch)).toEqual([waiting]);
-    expect(peer.commit(account, waiting).status).toBe('conflict');
+    expect(peer.commit(account, waiting).status).toBe('stale');
     device.flush(account, epoch, peer);
     expect(device.pending(account, epoch)).toEqual([waiting]);
     expect(peer.read(account)).toMatchObject({
@@ -461,7 +476,7 @@ it('confirms an exact retry from the original account only and retains a competi
     device.flush(account, 'replacement', server);
     expect(device.pending(account, epoch)).toEqual([req, rival]);
     device.flush(account, epoch, server);
-    expect(device.pending(account, epoch)).toEqual([{ ...rival, revision: 2 }]);
+    expect(device.pending(account, epoch)).toEqual([rival]);
     expect(server.read(account).revision).toBe(2);
     expect(server.read(account).shared.notes[0].markdown).toBe('first');
   } finally {
@@ -524,33 +539,51 @@ it(
     nearLimit();
     const path = join(dir, 'device.db');
     const device = new OfflineEdits(path);
-    const grow = edit(note(1), 'z'.repeat(300_000));
-    device.save(grow);
-    device.flush(account, epoch, server);
-    expect(device.pending(account, epoch).map((item) => item.id)).toEqual([
-      grow.id,
-    ]);
+    const first = edit(note(1), 'z'.repeat(150_000));
+    const second = edit(note(2), '€'.repeat(50_000));
+    device.save(first);
+    device.save(second);
+    expect(device.flush(account, epoch, server)).toMatchObject({
+      paused: true,
+    });
+    expect(device.pending(account, epoch)).toEqual([first, second]);
     expect(server.read(account).bytes).toBe(35_800_000);
     device.close();
     const reopened = new OfflineEdits(path);
     try {
-      reopened.save(edit(note(3, 'r'.repeat(300_000)), 'r'.repeat(200_000)));
-      reopened.flush(account, epoch, server);
+      expect(reopened.pending(account, epoch)).toEqual([first, second]);
+      const reduction = edit(note(3, 'r'.repeat(300_000)), 'r'.repeat(200_001));
+      reopened.save(reduction);
+      expect(reopened.flush(account, epoch, server)).toMatchObject({
+        paused: true,
+      });
+      expect(reopened.pending(account, epoch)).toEqual([first, second]);
+      expect(server.read(account)).toMatchObject({
+        revision: 2,
+        bytes: 35_700_001,
+      });
+      const remaining = server.read(account).shared.notes[2];
+      const lastByte = edit(remaining, remaining.markdown.slice(1), 2);
+      expect(server.commit(account, lastByte).status).toBe('accepted');
+      expect(reopened.flush(account, epoch, server)).toMatchObject({
+        paused: false,
+      });
       expect(reopened.pending(account, epoch)).toEqual([]);
       const result = server.read(account);
       expect(result).toMatchObject({
-        revision: 3,
+        revision: 5,
         level: 'full',
         bytes: 36_000_000,
       });
       expect(measure(result.shared)).toBe(36_000_000);
-      expect(result.shared.notes[0].markdown.length).toBe(300_000);
+      expect(result.wireBytes).toBeGreaterThan(result.bytes);
+      expect(result.shared.notes[0].markdown.length).toBe(150_000);
       expect(result.shared.notes[2].markdown.length).toBe(200_000);
-      expect(server.commit(account, edit(note(2), '!', 3)).status).toBe(
-        'blocked',
-      );
-      expect(server.read(account).revision).toBe(3);
-      // A full-state publish must not bypass the same gate via metadata.
+      const current = result.shared.notes[1];
+      expect(
+        server.commit(account, edit(current, current.markdown + '!', 5)).status,
+      ).toBe('blocked');
+      expect(server.read(account).revision).toBe(5);
       const changed = {
         ...result.shared,
         orders: [
@@ -563,10 +596,15 @@ it(
           },
         ],
       };
-      expect(server.commit(account, publish(changed, 3)).status).toBe(
-        'blocked',
-      );
-      expect(server.read(account).revision).toBe(3);
+      expect(server.commit(account, publish(changed, 5))).toMatchObject({
+        status: 'accepted',
+        bytes: 36_000_000,
+        revision: 6,
+      });
+      expect(server.commit(account, first)).toMatchObject({
+        status: 'replay',
+        acceptedRevision: 4,
+      });
     } finally {
       reopened.close();
     }
@@ -596,3 +634,308 @@ it(
     ).toEqual([0, 200_000]);
   },
 );
+
+it('keeps every queued command when one receipt fails, then confirms a replayed edit chain exactly once', () => {
+  const first = note(1);
+  const second = note(2);
+  server.commit(account, publish(library(first, second)));
+  const grow = edit(first, 'first');
+  const growAgain = {
+    ...edit({ ...first, markdown: 'first', updatedAt: 11 }, 'longer'),
+    id: 'follow-up',
+  };
+  const independent = edit(second, 'separate');
+  const queue = [grow, independent, growAgain];
+  const path = join(dir, 'device.db');
+  let device = new OfflineEdits(path);
+  try {
+    for (const req of queue) device.save(req);
+    db.exec(`CREATE TRIGGER interrupt BEFORE INSERT ON receipts
+      WHEN NEW.id = 'follow-up' BEGIN SELECT RAISE(ABORT, 'interrupted'); END;`);
+    expect(() => device.flush(account, epoch, server)).toThrow(/interrupted/);
+    expect(server.read(account)).toMatchObject({ revision: 1, bytes: 0 });
+    expect(device.pending(account, epoch)).toEqual(queue);
+    db.exec('DROP TRIGGER interrupt');
+
+    // Drop the result after the remote transaction, before deleting local work.
+    expect(server.flushEdits(account, epoch, queue).paused).toBe(false);
+    device.close();
+    device = new OfflineEdits(path);
+    expect(device.pending(account, epoch)).toEqual(queue);
+    expect(device.flush(account, epoch, server)).toEqual({ paused: false });
+    expect(device.pending(account, epoch)).toEqual([]);
+    expect(server.read(account)).toMatchObject({ revision: 4, bytes: 14 });
+    expect(server.commit(account, grow)).toMatchObject({
+      status: 'replay',
+      acceptedRevision: 2,
+    });
+  } finally {
+    device.close();
+  }
+});
+
+it('rejects malformed or rebound queue entries before admitting any edits', () => {
+  const first = note(1);
+  server.commit(account, publish(library(first)));
+  const req = edit(first, 'valid');
+  const before = server.read(account);
+  const malformed = {
+    ...edit(first, 'bad'),
+    change: { ...req.change, markdown: 5 },
+  } as unknown as Edit;
+  for (const queue of [
+    [req, req],
+    [req, { ...req, id: 'other', account: 'other' }],
+    [req, { ...req, id: 'other', epoch: 'other' }],
+    [req, { ...malformed, id: 'other' }],
+  ]) {
+    expect(() => server.flushEdits(account, epoch, queue)).toThrow();
+    expect(server.read(account)).toEqual(before);
+  }
+  expect(server.commit(account, req).status).toBe('accepted');
+  expect(() =>
+    server.flushEdits(account, epoch, [
+      { ...req, change: { ...req.change, markdown: 'changed' } },
+    ]),
+  ).toThrow(/reused operation/i);
+  expect(server.read(account).revision).toBe(2);
+});
+
+it(
+  'keeps the complete eligible addition group when a peer consumes enough room to block it',
+  { timeout: 30_000 },
+  async () => {
+    nearLimit();
+    const editOnPeer = edit(note(50, 'y'.repeat(500_000)), 'y'.repeat(500_001));
+    const queue = [
+      edit(note(1), 'x'.repeat(100_000)),
+      edit(note(2), 'x'.repeat(100_000)),
+    ];
+    const [group, peer] = await race(file, account, [
+      { epoch, edits: queue },
+      editOnPeer,
+    ]);
+    const current = server.read(account);
+    if (peer === 'stale') {
+      expect(group).toEqual({
+        paused: false,
+        confirmed: queue.map((req) => req.id),
+      });
+      expect(current).toMatchObject({ revision: 3, bytes: 36_000_000 });
+      expect(
+        current.shared.notes.slice(0, 2).map((row) => row.markdown.length),
+      ).toEqual([100_000, 100_000]);
+    } else {
+      expect(group).toEqual({ paused: true, confirmed: [] });
+      expect(peer).toBe('accepted');
+      expect(current).toMatchObject({ revision: 2, bytes: 35_800_001 });
+      expect(
+        current.shared.notes.slice(0, 2).map((row) => row.markdown),
+      ).toEqual(['', '']);
+    }
+  },
+);
+
+it(
+  'does not count a stale reduction or a dependent reduction as independent room',
+  { timeout: 30_000 },
+  () => {
+    nearLimit();
+    const source = note(3, 'r'.repeat(300_000));
+    const changed = 'q' + source.markdown.slice(1);
+    expect(server.commit(account, edit(source, changed)).status).toBe(
+      'accepted',
+    );
+    const first = edit(note(1), 'x'.repeat(300_000));
+    const dependent = {
+      ...edit(
+        { ...note(1), markdown: first.change.markdown, updatedAt: 11 },
+        'x'.repeat(220_000),
+      ),
+      id: 'dependent',
+    };
+    const staleReduction = {
+      ...edit(source, 'r'.repeat(200_000)),
+      id: 'stale reduction',
+    };
+    const queued = [first, dependent, staleReduction];
+    const device = new OfflineEdits(join(dir, 'device.db'));
+    try {
+      for (const req of queued) device.save(req);
+      expect(device.flush(account, epoch, server)).toEqual({ paused: true });
+      expect(device.pending(account, epoch)).toEqual(queued);
+      expect(server.read(account)).toMatchObject({
+        revision: 2,
+        bytes: 35_800_000,
+      });
+      expect(server.read(account).shared.notes[0].markdown).toBe('');
+
+      const final = {
+        ...edit(
+          {
+            ...note(1),
+            markdown: dependent.change.markdown,
+            updatedAt: 12,
+          },
+          'x'.repeat(200_000),
+        ),
+        id: 'chain now fits',
+      };
+      device.save(final);
+      expect(device.flush(account, epoch, server)).toEqual({ paused: false });
+      expect(device.pending(account, epoch)).toEqual([staleReduction]);
+      expect(server.read(account)).toMatchObject({
+        revision: 5,
+        bytes: 36_000_000,
+      });
+    } finally {
+      device.close();
+    }
+  },
+);
+
+it(
+  'reserves room for an unresolved increase without blocking an independent reduction',
+  { timeout: 30_000 },
+  () => {
+    nearLimit();
+    const first = note(1);
+    expect(server.commit(account, edit(first, 'q')).status).toBe('accepted');
+    const stale = { ...edit(first, 'x'.repeat(150_000)), id: 'stale increase' };
+    const grow = edit(note(2), 'x'.repeat(150_000));
+    const saved = note(3, 'r'.repeat(300_000));
+    const reduce = edit(saved, 'r'.repeat(250_000));
+    const device = new OfflineEdits(join(dir, 'device.db'));
+    try {
+      for (const req of [stale, grow, reduce]) device.save(req);
+      expect(device.flush(account, epoch, server)).toEqual({ paused: true });
+      expect(device.pending(account, epoch)).toEqual([stale, grow]);
+      expect(server.read(account)).toMatchObject({
+        revision: 3,
+        bytes: 35_750_001,
+      });
+    } finally {
+      device.close();
+    }
+  },
+);
+
+it('delivers a wire-safe reduction while a wire-expanding reduction stays queued', () => {
+  const first = note(1, '1234567890');
+  const second = note(2, 'abcdefghij');
+  const third = note(3, 'klmnopqrst');
+  const shared = library(first, second, third);
+  const limitedDb = new DatabaseSync(join(dir, 'limited.db'));
+  const device = new OfflineEdits(join(dir, 'device.db'));
+  try {
+    const limited = new Authority(limitedDb, measureWire(shared));
+    limited.create(account, epoch);
+    expect(limited.commit(account, publish(shared)).status).toBe('accepted');
+    const expands = edit(first, '\u0001'.repeat(9));
+    const reducesBoth = edit(second, 'a');
+    const rewrite = edit(third, '\u0001'.repeat(10));
+    const reduceAfterRewrite = {
+      ...edit(
+        { ...third, markdown: rewrite.change.markdown, updatedAt: 11 },
+        'k',
+      ),
+      id: 'reduce after wire-expanding rewrite',
+    };
+    for (const request of [expands, reducesBoth, rewrite, reduceAfterRewrite])
+      device.save(request);
+    expect(device.flush(account, epoch, limited)).toEqual({ paused: true });
+    expect(device.pending(account, epoch)).toEqual([expands]);
+    expect(limited.read(account)).toMatchObject({
+      bytes: 12,
+      wireBytes: measureWire(shared) - 18,
+      revision: 4,
+      shared: library(
+        first,
+        { ...second, markdown: 'a', updatedAt: 11 },
+        { ...third, markdown: 'k', updatedAt: 12 },
+      ),
+    });
+  } finally {
+    device.close();
+    limitedDb.close();
+  }
+});
+
+it('retains the wire ceiling on reopened and competing connections', async () => {
+  const first = note(1, '1234567890');
+  const shared = library(first);
+  const limitedPath = join(dir, 'limited.db');
+  const limit = measureWire(shared);
+  let limitedDb = new DatabaseSync(limitedPath);
+  try {
+    const limited = new Authority(limitedDb, limit);
+    limited.create(account, epoch);
+    expect(limited.commit(account, publish(shared)).status).toBe('accepted');
+    limitedDb.close();
+    limitedDb = new DatabaseSync(limitedPath);
+    expect(() => new Authority(limitedDb, limit + 1)).toThrow(/wire limit/i);
+    const reopened = new Authority(limitedDb);
+    const tooBig = edit(first, 'abcdefghijk');
+    expect(reopened.commit(account, tooBig).status).toBe('blocked');
+    expect(await race(limitedPath, account, [tooBig])).toEqual(['blocked']);
+    expect(reopened.read(account)).toMatchObject({
+      wireBytes: limit,
+      revision: 1,
+    });
+  } finally {
+    limitedDb.close();
+  }
+});
+
+it(
+  'admits an equal-size rewrite only with its dependent reduction when the queue is paused',
+  { timeout: 30_000 },
+  () => {
+    nearLimit();
+    const saved = note(3, 'r'.repeat(300_000));
+    const rewrite = edit(saved, 'q'.repeat(300_000));
+    const reduce = {
+      ...edit(
+        { ...saved, markdown: rewrite.change.markdown, updatedAt: 11 },
+        'q'.repeat(200_001),
+      ),
+      id: 'dependent reduction',
+    };
+    const grow = edit(note(1), 'x'.repeat(300_000));
+    const device = new OfflineEdits(join(dir, 'device.db'));
+    try {
+      device.save(grow);
+      device.save(rewrite);
+      expect(device.flush(account, epoch, server)).toEqual({ paused: true });
+      expect(device.pending(account, epoch).map((req) => req.id)).toEqual([
+        grow.id,
+        rewrite.id,
+      ]);
+      expect(server.read(account).revision).toBe(1);
+      device.save(reduce);
+      expect(device.flush(account, epoch, server)).toEqual({ paused: true });
+      expect(device.pending(account, epoch).map((req) => req.id)).toEqual([
+        grow.id,
+      ]);
+      expect(server.read(account)).toMatchObject({
+        bytes: 35_700_001,
+        revision: 3,
+      });
+    } finally {
+      device.close();
+    }
+  },
+);
+
+it('reports an unpaused worker queue with no admitted edits as unconfirmed', async () => {
+  const first = note(1, 'initial');
+  server.commit(account, publish(library(first)));
+  expect(server.commit(account, edit(first, 'peer edit')).status).toBe(
+    'accepted',
+  );
+  const queued = { ...edit(first, 'offline edit'), id: 'different operation' };
+  expect(await race(file, account, [{ epoch, edits: [queued] }])).toEqual([
+    { paused: false, confirmed: [] },
+  ]);
+  expect(server.read(account).revision).toBe(2);
+});

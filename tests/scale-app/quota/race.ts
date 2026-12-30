@@ -6,10 +6,14 @@ const { file, account, request } = workerData;
 const db = new DatabaseSync(file);
 const server = new Authority(db);
 parentPort!.once('message', () => {
-  const result =
-    'change' in request
-      ? server.commit(account, request).status
-      : server.first.publish(account, request);
+  let result;
+  if ('edits' in request) {
+    result = server.flushEdits(account, request.epoch, request.edits);
+  } else if ('change' in request) {
+    result = server.commit(account, request).status;
+  } else {
+    result = server.first.publish(account, request);
+  }
   db.close();
   parentPort!.postMessage(result);
 });

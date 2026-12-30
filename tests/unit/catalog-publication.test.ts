@@ -14,10 +14,10 @@ import { prepareUpload } from '../scale-app/quota/publication';
 
 const actor = 'synthetic';
 let dir: string, file: string, db: DatabaseSync, server: Authority;
-function reopen() {
+function reopen(wireLimit?: number) {
   if (db?.isOpen) db.close();
   db = new DatabaseSync(file);
-  server = new Authority(db);
+  server = new Authority(db, wireLimit);
 }
 beforeEach(() => {
   dir = mkdtempSync(join(tmpdir(), 'scratchtree-publication-'));
@@ -155,16 +155,37 @@ it('rejects damaged and invalid data and rolls back failures between installatio
   expect(server.read(actor).revision).toBe(1);
 });
 
+it('leaves a well-encoded upload with an ill-formed epoch private', () => {
+  const { shared } = candidate();
+  const epoch = 'invalid\ud800';
+  const invalid: SharedEnvelope = {
+    ...shared,
+    epoch,
+    notes: shared.notes.map((row) => ({ ...row, epoch })),
+    orders: shared.orders.map((row) => ({ ...row, epoch })),
+  };
+  const { manifest, parts } = prepareUpload(actor, 'invalid-epoch', invalid);
+  expect(server.first.put(actor, manifest, 0, parts[0])).toBe('staged');
+  expect(() => server.first.publish(actor, manifest)).toThrow(/epoch/i);
+  reopen();
+  expect(() => server.read(actor)).toThrow(/unknown account/i);
+  expect(db.prepare('SELECT count(*) n FROM receipts').get()?.n).toBe(0);
+  expect(server.first.discard(actor, manifest)).toBe('discarded');
+});
+
 it(
-  'allows exactly 36 MB and rejects the next byte before storing any part',
+  'keeps the legacy 36 MB canonical-wire workload independently bounded',
   { timeout: 30000 },
   () => {
+    file = join(dir, 'legacy-wire.db');
+    reopen(36_000_000);
     const { shared } = candidate(36, 1000000);
     const last = shared.notes.at(-1)!;
     const excess = Buffer.byteLength(sharedKey(shared)) - 36000000;
     last.markdown = last.markdown.slice(0, -excess + 1);
     const tooBig = prepareUpload(actor, 'oversize', shared);
     expect(tooBig.manifest.bytes).toBe(36000001);
+    reopen();
     expect(server.first.put(actor, tooBig.manifest, 0, tooBig.parts[0])).toBe(
       'blocked',
     );
@@ -175,8 +196,42 @@ it(
       server.first.put(actor, manifest, index, part);
     expect(server.first.publish(actor, manifest)).toBe('accepted');
     expect(server.read(actor)).toMatchObject({
+      level: 'near',
+      wireBytes: 36_000_000,
+      bytes: 36_000_000 - excess,
+      revision: 1,
+    });
+  },
+);
+
+it(
+  'checks paid source allowance after bounded upload and keeps an over-limit candidate private',
+  { timeout: 30000 },
+  () => {
+    const { shared } = candidate(36, 1_000_000);
+    const note = shared.notes.at(-1)!;
+    note.markdown = note.markdown.slice(0, -4) + '🌱"';
+    const over = prepareUpload(actor, 'over', shared);
+    for (const [index, part] of over.parts.entries())
+      expect(server.first.put(actor, over.manifest, index, part)).toBe(
+        'staged',
+      );
+    expect(server.first.publish(actor, over.manifest)).toBe('blocked');
+    expect(() => server.read(actor)).toThrow('Unknown account');
+    expect(server.first.discard(actor, over.manifest)).toBe('discarded');
+
+    note.markdown = note.markdown.slice(0, -1);
+    const exact = prepareUpload(actor, 'exact', shared);
+    expect(exact.manifest.bytes).toBeGreaterThan(36_000_000);
+    for (const [index, part] of exact.parts.entries())
+      expect(server.first.put(actor, exact.manifest, index, part)).toBe(
+        'staged',
+      );
+    expect(server.first.publish(actor, exact.manifest)).toBe('accepted');
+    expect(server.read(actor)).toMatchObject({
       level: 'full',
-      bytes: 36000000,
+      bytes: 36_000_000,
+      wireBytes: exact.manifest.bytes,
       revision: 1,
     });
   },

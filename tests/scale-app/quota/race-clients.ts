@@ -2,7 +2,7 @@ import { once } from 'node:events';
 import { fileURLToPath } from 'node:url';
 import { Worker } from 'node:worker_threads';
 import { build } from 'vite';
-import type { Request } from './authority';
+import type { Edit, Request } from './authority';
 import type { Manifest } from './publication';
 
 async function workerReply(worker: Worker) {
@@ -23,7 +23,7 @@ async function workerReply(worker: Worker) {
 export async function race(
   file: string,
   account: string,
-  requests: Request[] | Manifest[],
+  requests: (Request | Manifest | { epoch: string; edits: Edit[] })[],
 ) {
   const bundle = await build({
     configFile: false,
@@ -51,7 +51,7 @@ export async function race(
     await Promise.all(workers.map(workerReply));
     const replies = workers.map(workerReply);
     for (const worker of workers) worker.postMessage('commit');
-    return (await Promise.all(replies)).map(([status]) => status);
+    return (await Promise.all(replies)).map(([result]) => result);
   } finally {
     await Promise.all(workers.map((w) => w.terminate()));
   }

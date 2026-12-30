@@ -75,7 +75,8 @@ export class FirstPublication {
       id: string,
       shared: SharedEnvelope,
       proof: string,
-    ) => void,
+      encoded: string,
+    ) => 'accepted' | 'blocked',
   ) {
     db.exec(`CREATE TABLE IF NOT EXISTS first_parts (
       account TEXT,id TEXT,proof TEXT NOT NULL,position INTEGER NOT NULL,
@@ -192,11 +193,7 @@ export class FirstPublication {
       }).decode(bytes);
       const shared = wire(JSON.parse(source) as SharedEnvelope);
       if (sharedKey(shared) !== source) throw Error('Noncanonical upload.');
-      // Retire both candidate prefixes with the winning state and receipt.
-      // A failed validation, install, or receipt restores every part.
-      this.db.prepare('DELETE FROM first_parts WHERE account=?').run(actor);
-      this.install(actor, m.id, shared, state.proof);
-      return 'accepted';
+      return this.install(actor, m.id, shared, state.proof, source);
     });
   }
 }
