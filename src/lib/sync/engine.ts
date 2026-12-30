@@ -238,9 +238,18 @@ export class SyncEngine implements SyncPort {
         // Blur or hide cancels a queued pull and permits a new one, even
         // while an older pull is finishing on the session lifecycle queue.
         let arrival: object | 'offline' | undefined;
+        let renewing: object | undefined;
         const leave = () => {
           arrival = undefined;
           this.pullQueued = false;
+        };
+        // The browser's offline event and the SDK rejection can arrive in
+        // either order, and connectivity may already be back at settlement.
+        const recordInterruption = () => {
+          if (!navigator.onLine && renewing) {
+            this.attemptedExpiry = undefined;
+            if (arrival === renewing) arrival = 'offline';
+          }
         };
         const recheckQuiet = () => {
           if (this.state.state === 'offline' || this.state.quiet)
@@ -275,12 +284,18 @@ export class SyncEngine implements SyncPort {
                 ) {
                   checkingConnection = true;
                   this.attemptedExpiry = expiry;
+                  renewing = current;
                 }
                 // Confirmation uses the same queue, so this check runs
                 // after the bounded pull, including when it rejects.
                 if (checkingConnection) this.checkConnection();
                 else recheckQuiet();
-                await pull();
+                try {
+                  await pull();
+                } finally {
+                  recordInterruption();
+                  renewing = undefined;
+                }
               })
               .catch(() => {
                 if (
@@ -294,6 +309,7 @@ export class SyncEngine implements SyncPort {
           } else if (!pull) recheckQuiet();
         };
         const networkChanged = () => {
+          recordInterruption();
           if (arrival === 'offline' && navigator.onLine && !inBackground())
             return resume();
           this.checkConnection();
@@ -506,32 +522,35 @@ export class SyncEngine implements SyncPort {
       databaseUrl = db.cloud.options?.databaseUrl;
     const now = this.options.now?.() ?? Date.now();
     const expiry = user.accessTokenExpiration?.getTime();
-    if (
-      trigger === 'automatic' &&
-      (inBackground() || this.pullQueued) &&
-      this.options.pullOnResume &&
-      databaseUrl &&
-      user.accessToken &&
-      expiry !== undefined &&
-      Number.isFinite(expiry) &&
-      expiry <= now &&
-      expiry !== this.attemptedExpiry &&
-      refreshCredentials(user, now)
-    ) {
+    const deferExpiry = (at: number) => {
+      if (
+        trigger !== 'automatic' ||
+        (!inBackground() && !this.pullQueued) ||
+        !this.options.pullOnResume ||
+        !databaseUrl ||
+        !user.accessToken ||
+        expiry === undefined ||
+        !Number.isFinite(expiry) ||
+        expiry > at ||
+        expiry === this.attemptedExpiry ||
+        !refreshCredentials(user, at)
+      )
+        return false;
       // Preserve any actionable warning until the normal foreground pull
       // can renew access and confirm a fresh shared view.
       this.baseline = null;
       this.reconnecting = true;
-      if (this.state.state === 'needs-sync') return;
-      publish({
-        state: 'syncing',
-        quiet: true,
-        pending: local.pendingCount > 0,
-        detail: null,
-        recoveries,
-      });
-      return;
-    }
+      if (this.state.state !== 'needs-sync')
+        publish({
+          state: 'syncing',
+          quiet: true,
+          pending: local.pendingCount > 0,
+          detail: null,
+          recoveries,
+        });
+      return true;
+    };
+    if (deferExpiry(now)) return;
     if (
       !user.isLoggedIn ||
       !user.accessToken ||
@@ -543,7 +562,12 @@ export class SyncEngine implements SyncPort {
       publish({
         state: 'needs-sync',
         issue: 'syncSignIn',
-        detail: 'Sign in to confirm shared notes.',
+        detail:
+          expiry !== undefined &&
+          expiry === this.attemptedExpiry &&
+          user.isLoggedIn
+            ? 'Retry sync. If it still fails, sign out and sign back in.'
+            : 'Sign in to confirm shared notes.',
         recoveries,
       });
       return;
@@ -1057,6 +1081,24 @@ export class SyncEngine implements SyncPort {
             : error instanceof ConfirmationInterrupted
               ? 'syncNetwork'
               : 'syncFailed';
+      // Only the credential used by the failed request was rejected.
+      if (issue === 'syncSignIn' && trigger === 'automatic') {
+        const current = db.cloud.currentUser.getValue();
+        const at = this.options.now?.() ?? Date.now();
+        if (current.accessToken === options.token) {
+          if (deferExpiry(at)) return;
+        } else if (
+          current.isLoggedIn &&
+          current.userId === user.userId &&
+          current.accessToken &&
+          current.accessTokenExpiration &&
+          +current.accessTokenExpiration > at &&
+          expiry <= at
+        ) {
+          this.checkConnection();
+          return;
+        }
+      }
       publish({
         state: 'needs-sync',
         issue,
