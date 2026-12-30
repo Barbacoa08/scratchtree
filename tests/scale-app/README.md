@@ -43,6 +43,14 @@ SCRATCHTREE_CATALOG_MIB=100 pnpm test:catalog scale.pw.ts
 SCRATCHTREE_CATALOG_MIB=1024 pnpm test:catalog scale.pw.ts
 ```
 
+Storage checks use one disposable profile. Open View Storage on each workload, submit text above the allowance, wait for a saved card, and verify that the same note reopens. The separate flat stress case renders 35 near-maximum notes together at Root and keeps another in Trash. Run it separately from the default nested allowance check. It can be very slow in Firefox and WebKit.
+
+```sh
+SCRATCHTREE_CATALOG_FLAT_LIMIT=1 pnpm test:catalog storage.pw.ts -g "local writes"
+SCRATCHTREE_CATALOG_MIB=100 pnpm test:catalog storage.pw.ts -g "storage totals"
+SCRATCHTREE_CATALOG_MIB=1024 pnpm test:catalog storage.pw.ts -g "storage totals"
+```
+
 For action timings, the [offline driver](../performance/catalog/kit-run.ts) builds the editor in a temporary directory and substitutes a storage opener that observes local save milestones. It supplies pending completion operations and disables ordinary backups. Run each trial separately on a quiet machine. Keep the JSON lines from standard output, including the input digest before test substitutions and the release digest of the built app, and record the hardware and free space.
 
 ```sh

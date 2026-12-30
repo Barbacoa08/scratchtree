@@ -106,7 +106,16 @@
     }
   }
 
+  // A pending card can be visible before IndexedDB has committed even
+  // the recovery record. An asynchronous pagehide flush cannot stop a reload.
+  function warnPendingCapture(event: BeforeUnloadEvent) {
+    if (!controller?.state.pendingCaptures.length) return;
+    event.preventDefault();
+    event.returnValue = true;
+  }
+
   function close() {
+    window.removeEventListener('beforeunload', warnPendingCapture);
     unsubscribe?.();
     unsubscribe = undefined;
     controller = undefined;
@@ -165,6 +174,11 @@
     workspace?.attachController?.(value);
     unsubscribe?.();
     unsubscribe = value.subscribe((state) => {
+      // Register synchronously with capture publication, and keep idle pages
+      // eligible for normal browser back and forward caching.
+      if (state.pendingCaptures.length)
+        window.addEventListener('beforeunload', warnPendingCapture);
+      else window.removeEventListener('beforeunload', warnPendingCapture);
       busy =
         !state.loaded || state.operation !== null || state.preview !== null;
     });

@@ -19,16 +19,26 @@ export async function seedLocal(scale: number) {
 }
 
 // Exercise the real editor at the decimal sync allowance without a cloud login.
-export async function seedStorageLimit() {
+export async function seedStorageLimit(flat = false) {
   if (location.hostname !== '127.0.0.1') throw Error('Loopback only');
   const db = new CatalogDatabase('scratchtree-synthetic-catalog-editor');
   try {
-    const items = Array.from({ length: 36 }, (_, i) => ({
-      id: crypto.randomUUID(),
-      kind: 'note' as const,
-      parentId: null,
-      position: i === 0 ? 0 : i - 1,
-      markdown: ('Note ' + i + '\n').padEnd(1_000_000, 'x'),
+    const owner = crypto.randomUUID();
+    const title = 'Large notes';
+    // The default layout keeps the large bodies outside the rendered window.
+    // The flat stress layout mounts every near-maximum note in Root.
+    const items = Array.from({ length: flat ? 36 : 37 }, (_, i) => ({
+      id: i === 36 ? owner : crypto.randomUUID(),
+      kind: i === 36 ? ('tree' as const) : ('note' as const),
+      parentId: flat || i === 0 || i === 36 ? null : owner,
+      position: i === 0 || i === 36 ? 0 : i - 1,
+      markdown:
+        i === 36
+          ? title
+          : ('Note ' + i + '\n').padEnd(
+              1_000_000 - (i === 1 && !flat ? title.length : 0),
+              'x',
+            ),
       done: false,
       color: null,
       createdAt: 1,
