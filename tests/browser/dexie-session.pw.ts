@@ -173,10 +173,25 @@ test('managed disposable persistent Session lifecycle', async ({
     'Explicit disposable session gate',
   );
   test.setTimeout(180000);
+  const trace = test.info().project.use.trace;
+  if (trace && trace !== 'off')
+    throw Error('Disable tracing for the disposable hosted fixture.');
   const config = JSON.parse(
     readFileSync(process.env.SCRATCHTREE_SESSION_CONFIG!, 'utf8'),
   );
-  const { databaseUrl, demoEmail } = config;
+  const { databaseUrl, demoEmail, attachedConflict = false } = config;
+  // Reserve the empty identity for this runner alone. A separately supplied
+  // identity guards against accidentally loading another account's config.
+  // Keep account values out of failure messages.
+  if (
+    demoEmail !== process.env.SCRATCHTREE_SESSION_DEMO ||
+    typeof attachedConflict !== 'boolean' ||
+    test.info().retry !== 0 ||
+    test.info().project.repeatEach !== 1
+  )
+    throw Error(
+      'Supply the authorized disposable Session identity for one run.',
+    );
   if (
     databaseUrl !== 'https://zjf0aymuw.dexie.cloud' ||
     typeof demoEmail !== 'string' ||
@@ -206,7 +221,7 @@ test('managed disposable persistent Session lifecycle', async ({
     });
   }).toPass();
   const result = await page.evaluate(
-    async ({ src, databaseUrl, demoEmail }) => {
+    async ({ src, databaseUrl, demoEmail, attachedConflict }) => {
       const url = URL.createObjectURL(
         new Blob([src.replaceAll('../../src/', location.origin + '/src/')], {
           type: 'text/javascript',
@@ -215,12 +230,13 @@ test('managed disposable persistent Session lifecycle', async ({
       try {
         return await (
           await import(/* @vite-ignore */ url)
-        ).run({ databaseUrl, demoEmail });
+        ).run({ databaseUrl, demoEmail, attachedConflict });
       } finally {
         URL.revokeObjectURL(url);
       }
     },
-    { src, databaseUrl, demoEmail },
+    { src, databaseUrl, demoEmail, attachedConflict },
   );
   expect(result.twoClients && result.itemsRemoved).toBe(true);
+  expect(result.attachedConflict).toBe(attachedConflict);
 });

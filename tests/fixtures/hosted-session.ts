@@ -11,15 +11,20 @@ import {
   type ArchivedIntent,
   readActivation,
 } from '../../src/lib/sync/detached';
-import { libraryIdForUser } from '../../src/lib/sync/intents';
+import { digest, libraryIdForUser } from '../../src/lib/sync/intents';
 import {
   readRemoteRow,
   readRemoteEpochRows,
+  witnessMatches,
 } from '../../src/lib/sync/confirmation';
 import type { SyncState } from '../../src/lib/sync/service-types';
 /** Explicit manual exercise; the server and user are pinned by its private runner.
  * Only the test replaces OTP/preflight with the existing disposable demo flow. */
-export async function run(config: { databaseUrl: string; demoEmail: string }) {
+export async function run(config: {
+  databaseUrl: string;
+  demoEmail: string;
+  attachedConflict: boolean;
+}) {
   if (
     config.databaseUrl !== 'https://zjf0aymuw.dexie.cloud' ||
     !config.demoEmail.endsWith('@demo.local') ||
@@ -49,9 +54,17 @@ export async function run(config: { databaseUrl: string; demoEmail: string }) {
     signIns = 0;
   const stage = (s: string) => console.log('task4-managed: ' + s);
   let admitted = false;
+  let withholdProof = false;
+  let missedProofs = 0;
+  const paused = new Set<ScratchtreeDatabase>();
   function account(db: ScratchtreeDatabase) {
-    const { userId, isLoggedIn } = db.cloud.currentUser.getValue();
-    if (!isLoggedIn || !userId) throw Error('Missing demo binding.');
+    const { userId, isLoggedIn, email } = db.cloud.currentUser.getValue();
+    if (
+      !isLoggedIn ||
+      !userId ||
+      (email !== config.demoEmail && userId !== config.demoEmail)
+    )
+      throw Error('Missing demo binding.');
     return libraryIdForUser(userId);
   }
   function evidence(db: ScratchtreeDatabase) {
@@ -67,14 +80,36 @@ export async function run(config: { databaseUrl: string; demoEmail: string }) {
       files,
       localName: prefix + mac + 'plain',
       cloudName: prefix + mac + 'cloud',
-      fetch: async (input, init) =>
-        String(input) === 'https://example.invalid/preflight'
-          ? Response.json({ exists: true })
-          : fetch(input, init),
+      fetch: async (input, init) => {
+        if (String(input) === 'https://example.invalid/preflight')
+          return Response.json({ exists: true });
+        const discard = withholdProof;
+        const response = await fetch(input, init);
+        if (discard || withholdProof) {
+          // Finish the real authenticated read, then lose the response
+          // before the Session can confirm any pending operation.
+          await response.arrayBuffer();
+          if (response.ok && mac === 'A') missedProofs++;
+          throw new TypeError('Synthetic lost confirmation.');
+        }
+        return response;
+      },
       createDatabase: (opts: DatabaseOptions) => {
-        const db = new ScratchtreeDatabase(opts);
+        // The conflict case controls SDK delivery explicitly. Both clients
+        // still authenticate, journal, and confirm through the real Session.
+        const db = new ScratchtreeDatabase(
+          config.attachedConflict ? { ...opts, automaticSync: false } : opts,
+        );
         dbs.set(opts.name, db);
         if (opts.databaseUrl) {
+          if (config.attachedConflict) {
+            const sync = db.cloud.sync.bind(db.cloud);
+            db.cloud.sync = async (options) => {
+              if (paused.has(db))
+                throw Error('Waiting for controlled delivery.');
+              return sync(options);
+            };
+          }
           if (mac === 'A') {
             const logout = db.cloud.logout.bind(db.cloud);
             db.cloud.logout = async (options) => {
@@ -102,6 +137,10 @@ export async function run(config: { databaseUrl: string; demoEmail: string }) {
               await db.cloud.sync({ purpose: 'pull', wait: true });
               if (
                 (await db.libraries.count()) ||
+                (await db.notes.count()) ||
+                (await db.orders.count()) ||
+                (await db.purges.count()) ||
+                (await db.witnesses.count()) ||
                 (await readRemoteRow(evidence(db), 'libraries', k))
               )
                 throw Error(
@@ -234,6 +273,129 @@ export async function run(config: { databaseUrl: string; demoEmail: string }) {
     a = await open('A');
     if (!a.auth.state.authenticated || current(a)?.markdown !== name)
       throw Error('Attached cold session lost credential.');
+    if (config.attachedConflict) await race(a, b);
+    else await detached(a, b);
+  } catch (error) {
+    failures.push(error);
+  } finally {
+    for (const session of controllers.keys()) close(session);
+    if (admitted && libraryId && epoch && id)
+      await cleanRemote().catch((error) => failures.push(error));
+    await Promise.all(
+      [...dbs.values()].map(async (db) => {
+        db.close();
+        await db.delete().catch((error) => failures.push(error));
+      }),
+    );
+  }
+  if (failures.length)
+    throw Error(
+      failures
+        .map((e) =>
+          e instanceof Error ? e.message : 'Synthetic session failure.',
+        )
+        .join(' / '),
+    );
+
+  async function race(first: PersistentSession, second: PersistentSession) {
+    const firstText = 'First attached ' + name,
+      secondText = 'Second attached ' + name;
+    await Promise.all([confirmed(first), confirmed(second)]);
+    const left = dbs.get(prefix + 'Acloud')!,
+      right = dbs.get(prefix + 'Bcloud')!;
+    withholdProof = true;
+    paused.add(left);
+    paused.add(right);
+    await Promise.all([edit(first, firstText), edit(second, secondText)]);
+    if (!(await controllers.get(first)!.setNoteDone(id, true)))
+      throw Error('Completion failed.');
+    const initial = await left.pending.toArray(),
+      other = await right.pending.toArray();
+    if (initial.length !== 2 || other.length !== 1)
+      throw Error('Missing pending operations.');
+    stage('both attached edits saved before delivery');
+    async function deliver(db: ScratchtreeDatabase, writes: typeof initial) {
+      paused.delete(db);
+      await db.cloud.sync({ purpose: 'push', wait: true });
+      for (const op of writes) {
+        const witness = await readRemoteRow(evidence(db), 'witnesses', op.id);
+        if (!witnessMatches(op, witness))
+          throw Error(
+            'Missing exact server admission for a concurrent operation.',
+          );
+      }
+    }
+    await deliver(left, initial);
+    const misses = missedProofs;
+    await first.sync.retry();
+    if (missedProofs === misses || !(await left.pending.count()))
+      throw Error('Missing confirmation did not preserve the operation.');
+    await deliver(right, other);
+    const state = async (db: ScratchtreeDatabase) => {
+      const row = await readRemoteRow(evidence(db), 'notes', [epoch, id]);
+      if (
+        !row ||
+        typeof row !== 'object' ||
+        !('markdown' in row) ||
+        (row.markdown !== firstText && row.markdown !== secondText) ||
+        !('done' in row) ||
+        row.done !== true ||
+        (await readRemoteRow(evidence(db), 'purges', [epoch, id]))
+      )
+        throw Error(
+          'Server lost competing sources or the independent completion.',
+        );
+      return row.markdown;
+    };
+    // Concurrent edits have no prescribed winner. Verify both admissions,
+    // then use the independently read result to check both clients and recovery.
+    const winning = await state(right);
+    const losing = winning === firstText ? secondText : firstText;
+    stage('verified all three witnesses and the independent completion');
+    close(first);
+    const reopened = await open('A');
+    const cache = dbs.get(prefix + 'Acloud')!;
+    if (
+      (await digest(initial)) !== (await digest(await cache.pending.toArray()))
+    )
+      throw Error('Unconfirmed operations changed on restart.');
+    withholdProof = false;
+    await Promise.all(
+      [cache, right].map((db) =>
+        db.cloud.sync({ purpose: 'pull', wait: true }),
+      ),
+    );
+    await Promise.all([confirmed(reopened), confirmed(second)]);
+    for (const session of [reopened, second]) {
+      const view = current(session);
+      if (
+        view?.markdown !== winning ||
+        !view.done ||
+        controllers.get(session)!.sourceFor(id) !== winning
+      )
+        throw Error('Attached editors disagree.');
+    }
+    if ((await cache.pending.count()) || (await right.pending.count()))
+      throw Error('Unresolved operations after confirmation.');
+    if ((await state(cache)) !== winning)
+      throw Error('Server changed after convergence.');
+    await (losing === firstText ? reopened : second).sync.exportRecovery();
+    if (
+      !JSON.parse(recovery).recovery.some(
+        (row: RecoveryRecord) =>
+          row.kind === 'source' &&
+          row.itemId === id &&
+          row.originEpoch === epoch &&
+          row.markdown === losing &&
+          row.reason === 'rejected',
+      )
+    )
+      throw Error('Missing exact competing attached input.');
+    stage(
+      'verified attached editors, recovery of the losing edit, and resolved journals',
+    );
+  }
+  async function detached(a: PersistentSession, b: PersistentSession) {
     stage('public logout after protected detach');
     await detach(a);
     close(a);
@@ -343,28 +505,7 @@ export async function run(config: { databaseUrl: string; demoEmail: string }) {
     await a.sync.exportRecovery();
     verifyConflict(staleText);
     stage('verified deletion and exact late input after detached restart');
-  } catch (error) {
-    failures.push(error);
-  } finally {
-    for (const session of controllers.keys()) close(session);
-    if (admitted && libraryId && epoch && id)
-      await cleanRemote().catch((error) => failures.push(error));
-    await Promise.all(
-      [...dbs.values()].map(async (db) => {
-        db.close();
-        await db.delete().catch((error) => failures.push(error));
-      }),
-    );
   }
-  if (failures.length)
-    throw Error(
-      failures
-        .map((e) =>
-          e instanceof Error ? e.message : 'Synthetic session failure.',
-        )
-        .join(' / '),
-    );
-
   // The clients can both be signed out after a failed handoff. Use a third
   // empty profile, restricted to this test's preflighted demo identity.
   async function cleanRemote() {
@@ -376,6 +517,8 @@ export async function run(config: { databaseUrl: string; demoEmail: string }) {
     dbs.set(db.name, db);
     await db.open();
     await db.cloud.login({ grant_type: 'demo', email: config.demoEmail });
+    if ((await account(db)) !== libraryId)
+      throw Error('Unexpected cleanup identity.');
     await db.cloud.sync({ purpose: 'pull', wait: true });
     const identity = db.cloud.currentUser.getValue().userId;
     if ((await account(db)) !== libraryId)
@@ -455,10 +598,11 @@ export async function run(config: { databaseUrl: string; demoEmail: string }) {
     stage('verified removal of owned synthetic rows');
   }
   return {
-    deletionConfirmed: true,
+    attachedConflict: config.attachedConflict,
+    deletionConfirmed: !config.attachedConflict,
     twoClients: true,
-    detachedRecovery: true,
-    publicLogout: true,
+    detachedRecovery: !config.attachedConflict,
+    publicLogout: !config.attachedConflict,
     persistentReopen: true,
     itemsRemoved: true,
   };
