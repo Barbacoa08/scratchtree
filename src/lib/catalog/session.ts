@@ -760,53 +760,63 @@ export class CatalogSession {
           for (const id of group.itemIds) if (!rows.has(id)) extra.add(id);
         valid(
           rows.size === trees.length && rows.size + extra.size <= maxPinned,
-          'The sidebar exceeds this integration’s test budget.',
+          'Invalid or oversized sidebar.',
         );
         const ids = [...extra];
-        if (ids.length) {
+        const batchSize = 512;
+        for (let start = 0; start < ids.length; start += batchSize) {
+          const batch = ids.slice(start, start + batchSize);
           const other = await db.headers.bulkGet(
-            ids.map((id) => [epoch, exactKey(id)]),
+            batch.map((id) => [epoch, exactKey(id)]),
           );
           for (const [i, h] of other.entries()) {
-            const id = ids[i];
+            const id = batch[i];
             rows.set(id, requireHeader(h, epoch, exactKey(id), id));
           }
         }
+        // A deep library can have a separate order for each tree. Keep
+        // the number of in-flight order reads bounded in the same snapshot.
         const orders = new Map<string, Promise<Order>>();
-        return Promise.all(
-          [...rows].map(async ([id, h]) => {
-            requireHeader(h, epoch, exactKey(id), id);
-            const {
-              key: _,
-              epoch: _epoch,
-              bytes: _bytes,
-              version: _version,
-              title,
-              ...meta
-            } = h;
-            valid(
-              typeof title === 'string' &&
-                title.length <= 64 &&
-                Array.from(title).length <= 32 &&
-                !/[\r\n]/.test(title),
-            );
-            const at: Location = {
-              itemId: h.parentId,
-              scope: h.deletedAt === null ? 'live' : 'trash',
-            };
-            const key = ownerKey(at);
-            let read = orders.get(key);
-            if (!read) orders.set(key, (read = this.lookupOrder(epoch, at)));
-            const order = await read;
-            const i = this.ordinal(order, id);
-            valid(i >= 0);
-            return {
-              ...meta,
-              label: title,
-              position: order.positions?.[i] ?? i,
-            };
-          }),
-        );
+        const navigationHeader = async ([id, h]: [string, Header]) => {
+          requireHeader(h, epoch, exactKey(id), id);
+          const {
+            key: _,
+            epoch: _epoch,
+            bytes: _bytes,
+            version: _version,
+            title,
+            ...meta
+          } = h;
+          valid(
+            typeof title === 'string' &&
+              title.length <= 64 &&
+              Array.from(title).length <= 32 &&
+              !/[\r\n]/.test(title),
+          );
+          const at: Location = {
+            itemId: h.parentId,
+            scope: h.deletedAt === null ? 'live' : 'trash',
+          };
+          const key = ownerKey(at);
+          let read = orders.get(key);
+          if (!read) orders.set(key, (read = this.lookupOrder(epoch, at)));
+          const order = await read;
+          const i = this.ordinal(order, id);
+          valid(i >= 0);
+          return {
+            ...meta,
+            label: title,
+            position: order.positions?.[i] ?? i,
+          };
+        };
+        const result: NavigationHeader[] = [];
+        const entries = [...rows];
+        for (let start = 0; start < entries.length; start += batchSize) {
+          const batch = entries.slice(start, start + batchSize);
+          const projected = await Promise.all(batch.map(navigationHeader));
+          result.push(...projected);
+        }
+        return result;
       },
     );
   }

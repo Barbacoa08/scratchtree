@@ -1,4 +1,10 @@
-import type { Item, WorkspaceSnapshot, Location, ColorToken } from './notes';
+import {
+  MAX_V8_ITEMS,
+  type Item,
+  type WorkspaceSnapshot,
+  type Location,
+  type ColorToken,
+} from './notes';
 import type {
   DraftAck,
   CaptureItem,
@@ -658,7 +664,7 @@ export interface StructuralPolicy {
   validate(snapshot: WorkspaceSnapshot): void;
 }
 const v8Structure: StructuralPolicy = {
-  maxItems: 20000,
+  maxItems: MAX_V8_ITEMS,
   validate(snapshot) {
     if ('code' in validateSnapshot(snapshot)) throw stale();
   },

@@ -1,7 +1,13 @@
 // Experimental, isolated store only. No runtime entry point, upgrades, or
 // profile fallback. A published generation is immutable outside its writer.
 import Dexie, { type Table } from 'dexie';
-import type { Draft, Item, Location, NoteGroup } from '../domain/notes';
+import {
+  MAX_ENVELOPE,
+  type Draft,
+  type Item,
+  type Location,
+  type NoteGroup,
+} from '../domain/notes';
 import type { CaptureItem, DraftAck } from '../platform/workspace';
 import type { RecoveryRecord } from '../sync/backup';
 import { itemLabel } from '../domain/hierarchy';
@@ -13,7 +19,9 @@ export const LIMITS = {
   bytes: 1280 * 1024 * 1024,
   items: 260000,
   drafts: 110000,
-  purges: 260000,
+  // Even a V8 containing only purge facts must fit. A quoted UUID plus
+  // its delimiter costs 39 bytes, and the envelope covers the final comma.
+  purges: Math.floor(MAX_ENVELOPE / 39),
 };
 export interface Binding {
   epoch: string;

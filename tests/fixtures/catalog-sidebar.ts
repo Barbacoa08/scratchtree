@@ -1,3 +1,4 @@
+import { catalogStructure } from '../../src/lib/catalog/structure';
 import { maxPinned } from '../../src/lib/catalog/workspace-windows';
 import type { StructuralIntent } from '../../src/lib/catalog/structure-intent';
 import {
@@ -107,16 +108,20 @@ export async function promotions() {
     const beforeFrom = input.items
       .filter((i) => i.deletedAt === null)
       .map((i) => i.id);
-    const move = captureMoveProof(before, {
-      operationId: crypto.randomUUID(),
-      from: root,
-      to,
-      ids: [grouped.id],
-      beforeFrom,
-      beforeTo: [],
-      afterFrom: beforeFrom.filter((id) => id !== grouped.id),
-      afterTo: [grouped.id],
-    });
+    const move = captureMoveProof(
+      before,
+      {
+        operationId: crypto.randomUUID(),
+        from: root,
+        to,
+        ids: [grouped.id],
+        beforeFrom,
+        beforeTo: [],
+        afterFrom: beforeFrom.filter((id) => id !== grouped.id),
+        afterTo: [grouped.id],
+      },
+      catalogStructure,
+    );
     const redo = {
       id: crypto.randomUUID(),
       actionId: move.operationId!,
@@ -137,7 +142,10 @@ export async function promotions() {
     for (const cmd of [
       structural({ kind: 'promoteItem', id: destination.id }),
       structural({ kind: 'restoreItem', id: deleted.id }),
-      structural({ kind: 'undoDelete', request: captureUndoDelete(before) }),
+      structural({
+        kind: 'undoDelete',
+        request: captureUndoDelete(before, catalogStructure),
+      }),
       structural({ kind: 'moveItems', request: move }),
       structural({ kind: 'applyHistory', request: redo }),
       session.command({

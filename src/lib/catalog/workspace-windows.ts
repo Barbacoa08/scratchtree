@@ -1,8 +1,9 @@
-import type {
-  Item,
-  Location,
-  NavigationHeader,
-  WorkspaceSnapshot,
+import {
+  MAX_V8_ITEMS,
+  type Item,
+  type Location,
+  type NavigationHeader,
+  type WorkspaceSnapshot,
 } from '../domain/notes';
 import { composeKey, scopeIndex } from '../domain/hierarchy';
 import type { WindowEdit, WindowHydration } from '../platform/workspace';
@@ -10,9 +11,10 @@ import type { CatalogSession } from './session';
 
 const pageSize = 40;
 const maxVisible = 128;
-// This integration still uses the existing full tree sidebar. Reject a
-// sidebar that exceeds its test budget instead of silently truncating it.
-export const maxPinned = 1024;
+// Keep the full navigation graph resident, including hidden Trash members.
+// Every V8 item may be a tree or a group member. Larger Scale libraries
+// still need a bound on the headers rebuilt at each saved revision.
+export const maxPinned = MAX_V8_ITEMS;
 const root: Location = { scope: 'live', itemId: null };
 
 function check(value: unknown, message: string): asserts value {

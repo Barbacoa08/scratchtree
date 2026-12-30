@@ -1,5 +1,7 @@
 import {
   MAX_SOURCE,
+  MAX_V8_ITEMS,
+  MAX_V8_DRAFTS,
   MAX_ENVELOPE,
   MAX_GROUP_NAME_LENGTH,
   FAVORITES_GROUP_ID,
@@ -94,8 +96,8 @@ export function validateSnapshotStructure(
     ]) ||
     !Array.isArray(s.items) ||
     !Array.isArray(s.drafts) ||
-    s.items.length > 20000 ||
-    s.drafts.length > 40002
+    s.items.length > MAX_V8_ITEMS ||
+    s.drafts.length > MAX_V8_DRAFTS
   )
     return invalid();
   const items = s.items as Item[];

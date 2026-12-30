@@ -76,5 +76,7 @@ export const emptyWorkspace = (): WorkspaceSnapshot => ({
   drafts: [],
   undoDeleteIds: [],
 });
-export const MAX_SOURCE = 1024 * 1024,
+export const MAX_V8_ITEMS = 20000,
+  MAX_V8_DRAFTS = 40002,
+  MAX_SOURCE = 1024 * 1024,
   MAX_ENVELOPE = 10 * 1024 * 1024;
