@@ -742,6 +742,30 @@ export async function run(
       await checkNearLimitConfirmation(db, repo);
       return 'ok';
     }
+    if (scenario === 'retired-rollback-groups') {
+      const epoch = await repo.getEpoch();
+      const group = { id: crypto.randomUUID(), name: 'Reading', itemIds: [] };
+      await repo.changeGroups({ type: 'createGroup', group });
+      await db.libraries.delete(groupRowId(epoch));
+      await db.libraries.put({
+        id: repo.libraryId,
+        epoch: crypto.randomUUID(),
+      });
+      const current = await repo.loadWorkspace();
+      assert(
+        !current.groups?.some((g) => g.id === group.id) &&
+          (await db.recovery.toArray()).some(
+            (r) =>
+              r.kind === 'library' &&
+              r.originEpoch === epoch &&
+              r.snapshot.groups?.some(
+                (g) => g.id === group.id && g.name === group.name,
+              ),
+          ),
+        'a group-only library belongs in local recovery after a lost first upload',
+      );
+      return 'ok';
+    }
     await repo.captureItem({
       id,
       location: { scope: 'live', itemId: null },
@@ -1120,9 +1144,78 @@ export async function run(
         controller.dispose();
       }
       return 'ok';
+    } else if (scenario === 'retired-invalid-with-purge') {
+      await db.notes.delete([epoch, id]);
+      await db.purges.add({ epoch, id, purgedAt: Date.now() });
+      const invalid = { id: groupRowId(epoch), epoch, invalid: 'malformed' };
+      await db.libraries.put(invalid);
+      await db.libraries.put({
+        id: repo.libraryId,
+        epoch: crypto.randomUUID(),
+      });
+      const key = 'library-view:' + repo.libraryId;
+      const before = await db.device.get(key);
+      let failed = false;
+      try {
+        await repo.loadWorkspace();
+      } catch {
+        failed = true;
+      }
+      assert(
+        failed &&
+          before &&
+          JSON.stringify(await db.device.get(key)) === JSON.stringify(before) &&
+          !(await db.recovery.toArray()).some(
+            (r) => r.kind === 'library' && r.originEpoch === epoch,
+          ),
+        'invalid retired data must not revive purged notes from the last device view',
+      );
+      return 'ok';
+    } else if (scenario === 'retired-rollback-reopen') {
+      const before = await repo.loadWorkspace();
+      const older = crypto.randomUUID();
+      await db.recovery.add({
+        id: older,
+        kind: 'library',
+        snapshot: before,
+        originEpoch: epoch,
+        reason: 'rejected',
+        recordedAt: 1,
+      });
+      await repo.checkpointDraft(id, 'local inline edit', 2);
+      await repo.checkpointDraft('compose', 'local capture', 3);
+      const original = await repo.loadWorkspace();
+      const next = crypto.randomUUID();
+      await db.notes.clear();
+      await db.orders.clear();
+      await db.libraries.put({ id: repo.libraryId, epoch: next });
+      const prior = await db.recovery.toArray();
+      const reopened = new DexieRepository(db, files);
+      assert(
+        (await reopened.assessView()).kind === 'adoption' &&
+          JSON.stringify(await db.recovery.toArray()) === JSON.stringify(prior),
+        'preview of the competing upload must be side-effect free',
+      );
+      await reopened.loadWorkspace();
+      await reopened.loadWorkspace();
+      const copies = (await db.recovery.toArray()).filter(
+        (r) => r.kind === 'library' && r.originEpoch === epoch,
+      );
+      const found = copies.find((row) => row.id !== older);
+      assert(
+        copies.length === 2 &&
+          found?.kind === 'library' &&
+          found.originEpoch === epoch &&
+          found.reason === 'replaced' &&
+          original.drafts.length === 2 &&
+          JSON.stringify(found.snapshot) === JSON.stringify(original),
+        'an older archive must not hide the later acknowledged draft checkpoints',
+      );
+      return 'ok';
     } else if (
       scenario === 'retired-export' ||
-      scenario === 'retired-marker-export'
+      scenario === 'retired-marker-export' ||
+      scenario === 'retired-rollback-export'
     ) {
       const template = (await db.notes.get([epoch, id]))!;
       const marked = 'last acknowledged E1'.padEnd(1024 * 1024, 'm');
@@ -1135,14 +1228,19 @@ export async function run(
       }));
       await db.notes.bulkAdd(rows);
       await repo.loadWorkspace();
-      const fallback = scenario === 'retired-marker-export';
-      await db.notes.bulkPut(
-        rows.map((r) => ({
-          ...r,
-          markdown: latest,
-          ...(fallback ? { color: 'invalid' as never } : {}),
-        })),
-      );
+      const rolledBack = scenario === 'retired-rollback-export';
+      const fallback = rolledBack || scenario === 'retired-marker-export';
+      if (rolledBack) {
+        await db.notes.clear();
+        await db.orders.clear();
+      } else
+        await db.notes.bulkPut(
+          rows.map((r) => ({
+            ...r,
+            markdown: latest,
+            ...(fallback ? { color: 'invalid' as never } : {}),
+          })),
+        );
       const next = crypto.randomUUID();
       await db.notes.bulkAdd(
         rows.map((r) => ({ ...r, epoch: next, markdown: incoming })),
@@ -1161,6 +1259,11 @@ export async function run(
         epoch: 'other',
         markdown: 'unrelated account text',
       });
+      if (rolledBack)
+        assert(
+          (await repo.assessView()).kind === 'device-capacity',
+          'missing first upload must count toward the replacement envelope',
+        );
       let failed = false;
       try {
         await repo.loadWorkspace();
@@ -1221,6 +1324,21 @@ export async function run(
         );
       } finally {
         engine.close();
+      }
+      if (rolledBack) {
+        await db.notes.where('epoch').equals(next).delete();
+        await repo.loadWorkspace();
+        const copies = (await db.recovery.toArray()).filter(
+          (r) => r.kind === 'library' && r.originEpoch === epoch,
+        );
+        assert(
+          copies.length === 1 &&
+            copies[0].kind === 'library' &&
+            copies[0].originEpoch === epoch &&
+            copies[0].snapshot.items.filter((n) => n.markdown === marked)
+              .length === rows.length,
+          'retry after reducing the incoming library must recover the full original',
+        );
       }
       return 'ok';
     }

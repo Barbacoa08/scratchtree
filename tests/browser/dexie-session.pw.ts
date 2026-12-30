@@ -14,6 +14,8 @@ const code = ts.transpileModule(
   },
 ).outputText;
 for (const scenario of [
+  'window-first-seed-lost',
+  'window-first-seed-purged',
   'window-unpublished-retry',
   'window-unpublished-cancel',
   'window-large-seed',
@@ -68,6 +70,7 @@ for (const scenario of [
   'local-recovery-preference-failure',
   'transport-replacement',
   'local-journal-cap',
+  'expired-retired-purge',
   'expired-overflow',
   'expired-token-overflow',
   'ordinary-export',

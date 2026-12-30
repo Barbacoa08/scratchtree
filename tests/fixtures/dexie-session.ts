@@ -3,6 +3,7 @@ import { WorkspaceController } from '../../src/lib/workspace/controller';
 import { sessionWindows } from '../../src/lib/catalog/session-windows';
 import { PersistentSession } from '../../src/lib/sync/session';
 import { ScratchtreeDatabase } from '../../src/lib/sync/database';
+import { groupRowId } from '../../src/lib/sync/group-metadata';
 import { encodeCloudBackup } from '../../src/lib/sync/backup';
 import { resolveIntent } from '../../src/lib/sync/recovery';
 import type { RemoteBuffer } from '../../src/lib/platform/workspace';
@@ -549,6 +550,104 @@ export async function run(which: string) {
   };
   try {
     await load();
+    if (which.startsWith('first-seed-')) {
+      const purged = which === 'first-seed-purged';
+      const original = 'Local first upload';
+      const incoming = 'Winning first upload';
+      const winner = crypto.randomUUID();
+      await capture(original);
+      const unsent = 'Unsaved draft on the old note';
+      if (purged) await s.repository.checkpointDraft(id, unsent, 2);
+      const first = (await local.libraries.get('local'))!.epoch;
+      let delivered = false;
+      onReopen = (_old, next) => {
+        onReopen = undefined;
+        next.on('ready', async () => {
+          // A competing first add can roll back the entire shared transaction
+          // during the first sync. Device tables still hold the losing view.
+          await remote.transaction(
+            'rw',
+            [remote.libraries, remote.notes, remote.orders, remote.purges],
+            async () => {
+              assert(
+                (await remote.libraries.get(libraryId))?.epoch === first &&
+                  (await remote.notes.get([first, id]))?.markdown === original,
+                'expected the original first upload before the competing push',
+              );
+              await remote.notes.delete([first, id]);
+              await remote.orders.delete([first, 'root:live']);
+              if (purged) {
+                const fact = {
+                  owner: who,
+                  realmId: who,
+                  id,
+                  epoch: first,
+                  purgedAt: Date.now(),
+                };
+                await remote.purges.put(fact);
+              }
+              await seedRemote(incoming, winner, other);
+              delivered = true;
+            },
+          );
+        });
+      };
+      const check = async () => {
+        await s.repository.exportBackup();
+        const { library, device } = JSON.parse(exported);
+        assert(
+          library.items.length === 1 &&
+            library.items[0].id === other &&
+            library.items[0].markdown === incoming,
+          'losing first upload must never replace or merge into the winning library',
+        );
+        const copies = device.recovery.filter(
+          (r: { originEpoch: string }) => r.originEpoch === first,
+        );
+        assert(
+          purged
+            ? copies.length === 1 &&
+                copies[0].kind === 'draft' &&
+                copies[0].reason === 'purged' &&
+                copies[0].draftKey === id &&
+                copies[0].markdown === unsent
+            : copies.length === 1 &&
+                copies[0].kind === 'library' &&
+                copies[0].reason === 'replaced' &&
+                copies[0].snapshot.items.length === 1 &&
+                copies[0].snapshot.items[0].id === id &&
+                copies[0].snapshot.items[0].markdown === original,
+          purged
+            ? 'a permanent deletion must preserve just the unsent draft'
+            : 'missing exact local recovery for the rejected first upload',
+        );
+      };
+      const editor = new WorkspaceController(s.repository);
+      s.attachController(editor);
+      try {
+        await editor.start();
+        await sign();
+        assert(
+          delivered && state.phase === 'signed-in',
+          'first sync did not complete',
+        );
+        await editor.refreshFromRepository();
+        await check();
+        await s.auth.signOut();
+        assert(
+          logouts === 1,
+          'expected a successful detach after the first upload race',
+        );
+      } finally {
+        editor.dispose();
+      }
+      s.close();
+      s = await open();
+      observe();
+      await load();
+      await check();
+      return 'ok';
+    }
     if (which.startsWith('unpublished-')) {
       const original = 'Original local source';
       const incoming = 'Only copy from peer';
@@ -3790,6 +3889,40 @@ export async function run(which: string) {
       } finally {
         controller.dispose();
       }
+      return 'ok';
+    }
+    if (which === 'expired-retired-purge') {
+      s.close();
+      user.isLoggedIn = false;
+      const incoming = crypto.randomUUID();
+      const invalid = { id: groupRowId(epoch), epoch, invalid: 'malformed' };
+      await remote.libraries.put(invalid);
+      await remote.notes.delete([epoch, id]);
+      await remote.purges.add({ epoch, id, purgedAt: Date.now() });
+      await seedRemote('New active library', incoming, other);
+      const traffic = { pulls, fetches, logouts };
+      s = await open();
+      observe();
+      const status = syncStatus();
+      assert(
+        status.readOnlyRecovery &&
+          status.overflow?.invalid &&
+          !status.overflow.correctable &&
+          status.overflow.epoch === incoming,
+        'an unreadable retired library must keep read-only raw export reachable',
+      );
+      await s.sync.exportOverflow();
+      const raw = JSON.parse(exported);
+      assert(
+        raw.epoch === incoming &&
+          raw.notes[0].id === other &&
+          raw.retired?.epoch === epoch &&
+          raw.retired.purges[0].id === id &&
+          raw.retired.groupRow.invalid === invalid.invalid &&
+          JSON.stringify(traffic) ===
+            JSON.stringify({ pulls, fetches, logouts }),
+        'repair export must preserve both epochs and deletion evidence without transport',
+      );
       return 'ok';
     }
     if (which === 'expired-overflow' || which === 'expired-token-overflow') {

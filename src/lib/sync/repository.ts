@@ -259,6 +259,8 @@ const stale = () =>
     ),
     { code: 'structure_changed' },
   );
+class InvalidRetiredLibrary extends Error {}
+
 /** Local acknowledgment is IndexedDB durability only, never server acceptance. */
 export class DexieRepository implements Repository {
   private lastHistoryWrite: string | undefined;
@@ -584,6 +586,54 @@ export class DexieRepository implements Repository {
     return (await this.db.device.get(this.viewKey()))?.value as
       { epoch: string; snapshot: WorkspaceSnapshot } | undefined;
   }
+  private async prepareRetiredSnapshot(
+    epoch: string,
+    lastValid: WorkspaceSnapshot,
+    current: State,
+  ) {
+    const rows = await this.sharedRows(epoch);
+    // A competing first upload can roll back every shared row in this epoch.
+    // The device view survives that rollback, even when no intent was pending.
+    if (
+      !rows.notes.length &&
+      !rows.orders.length &&
+      !rows.purges.length &&
+      !rows.groupRow
+    )
+      return lastValid;
+    try {
+      const projection = projectLibrary(
+        rows.notes,
+        rows.orders,
+        rows.purges,
+        epoch,
+        rows.groupRow,
+      );
+      const retired = await this.read(epoch, true, projection);
+      // read() moves checkpoints for missing owners into device recovery.
+      // Keep those drafts alongside any created while reading the new epoch.
+      const recovery = new Map(current.recovery.map((row) => [row.id, row]));
+      for (const row of retired.recovery)
+        if (
+          row.kind === 'draft' &&
+          row.reason === 'purged' &&
+          row.originEpoch === epoch
+        )
+          recovery.set(row.id, row);
+      current.recovery = [...recovery.values()];
+      return retired.snapshot;
+    } catch (error) {
+      // Never archive a pre-purge view over evidence of a permanent deletion.
+      if (rows.purges.length) {
+        if (error instanceof LibraryCapacityError) throw error;
+        throw new InvalidRetiredLibrary(
+          'The previous shared library needs recovery.',
+          { cause: error },
+        );
+      }
+      return lastValid;
+    }
+  }
   private async prepareAdoption(
     current: State,
     rawInputs: RawBuffer[],
@@ -593,24 +643,24 @@ export class DexieRepository implements Repository {
     // read() already validated this view before any adoption work.
     if (!rawInputs.length && (!marker || marker.epoch === current.epoch))
       return markers;
-    if (
-      marker &&
-      marker.epoch !== current.epoch &&
-      !current.recovery.some(
-        (x) => x.kind === 'library' && x.originEpoch === marker.epoch,
-      )
-    ) {
-      let retired: WorkspaceSnapshot;
-      try {
-        retired = (await this.read(marker.epoch, true)).snapshot;
-      } catch {
-        retired = marker.snapshot;
-      }
+    if (marker && marker.epoch !== current.epoch) {
+      const retired = await this.prepareRetiredSnapshot(
+        marker.epoch,
+        marker.snapshot,
+        current,
+      );
+      const archived = current.recovery.some(
+        (row) =>
+          row.kind === 'library' &&
+          row.originEpoch === marker.epoch &&
+          equal(row.snapshot, retired),
+      );
       if (
-        retired.items.length ||
-        retired.drafts.length ||
-        hasGroupData(retired) ||
-        (await this.db.pending.where('epoch').equals(marker.epoch).count())
+        !archived &&
+        (retired.items.length ||
+          retired.drafts.length ||
+          hasGroupData(retired) ||
+          (await this.db.pending.where('epoch').equals(marker.epoch).count()))
       )
         current.recovery.push({
           id: crypto.randomUUID(),
@@ -706,6 +756,10 @@ export class DexieRepository implements Repository {
           pendingCount: await this.db.pending.count(),
         };
       } catch (error) {
+        // The shared rows are invalid in the previous epoch. Keep the current
+        // pointer for raw export, and never offer deletion as a correction.
+        if (error instanceof InvalidRetiredLibrary)
+          return { kind: 'invalid-shared' as const, shared };
         if (!(error instanceof LibraryCapacityError)) throw error;
         return { kind: 'device-capacity' as const, shared };
       }
