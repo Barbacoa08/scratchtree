@@ -11,6 +11,9 @@ for (const scenario of [
   'clean',
   'done',
   'restored',
+  'new-child',
+  'unpublished-child',
+  'late-child',
   'replaced',
   'unrelated',
   'purged',
@@ -39,14 +42,22 @@ for (const scenario of [
       },
       { scenario, days90 },
     );
-    const applies = ['clean', 'unrelated', 'color', 'done', 'edit'].includes(
-      scenario,
-    );
-    const rejected = scenario === 'restored' || scenario === 'replaced';
+    const applies = [
+      'clean',
+      'unrelated',
+      'color',
+      'done',
+      'edit',
+      'late-child',
+    ].includes(scenario);
+    const rejected = ['restored', 'replaced', 'new-child'].includes(scenario);
     for (const result of results)
       expect(result).toEqual({
+        addedSource: ['new-child', 'late-child'].includes(scenario)
+          ? 'new child 雪\r\n'
+          : null,
         source:
-          scenario === 'restored'
+          scenario === 'restored' || scenario === 'new-child'
             ? 'original'
             : scenario === 'replaced'
               ? 'different note'
@@ -61,16 +72,20 @@ for (const scenario of [
         pending: applies ? ['purgeItem'] : [],
         archived: rejected
           ? ['purgeItem']
-          : scenario === 'purged'
-            ? ['saveItemSource']
-            : [],
+          : scenario === 'unpublished-child'
+            ? ['captureItem']
+            : scenario === 'purged'
+              ? ['saveItemSource']
+              : [],
         recovery: rejected
           ? ['library']
-          : scenario === 'purged'
-            ? ['local 📝\r\n']
-            : scenario === 'draft'
-              ? ['late draft 📝\r\n']
-              : [],
+          : scenario === 'unpublished-child'
+            ? ['new child 雪\r\n']
+            : scenario === 'purged'
+              ? ['local 📝\r\n']
+              : scenario === 'draft'
+                ? ['late draft 📝\r\n']
+                : [],
       });
   });
 }

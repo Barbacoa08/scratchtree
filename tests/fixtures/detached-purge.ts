@@ -26,6 +26,9 @@ export async function exercise(
     | 'done'
     | 'replaced'
     | 'restored'
+    | 'new-child'
+    | 'unpublished-child'
+    | 'late-child'
     | 'clean'
     | 'unrelated'
     | 'purged'
@@ -37,6 +40,7 @@ export async function exercise(
     cache = device();
   const parent = crypto.randomUUID(),
     child = crypto.randomUUID(),
+    added = crypto.randomUUID(),
     other = crypto.randomUUID();
   const epoch = 'wire-epoch';
   const base = {
@@ -87,15 +91,29 @@ export async function exercise(
       location: trash,
       expectedSubtreeIds: [child, parent].sort(),
     };
+    const addChild = (repo: DexieRepository, scope: 'live' | 'trash') =>
+      repo.captureItem({
+        id: added,
+        location: { scope, itemId: parent },
+        markdown: 'new child 雪\r\n',
+        draft: { key: 'compose:' + parent, revision: 0 },
+      });
     const edit = (repo: DexieRepository, id: string, source: string) =>
       repo.saveItemSource(id, source, { key: id, revision: 1 });
-    if (scenario === 'purged' || scenario === 'draft') {
+    if (
+      scenario === 'purged' ||
+      scenario === 'draft' ||
+      scenario === 'unpublished-child'
+    ) {
       if (scenario === 'purged') await edit(a.repo, child, 'local 📝\r\n');
+      else if (scenario === 'unpublished-child')
+        await addChild(a.repo, 'trash');
       else await a.repo.checkpointDraft(child, 'late draft 📝\r\n', 1);
       await b.repo.purgeItem(purge);
     } else {
       await a.repo.purgeItem(purge);
       if (scenario === 'done') await b.repo.setItemDone(child, true);
+      if (scenario === 'new-child') await addChild(b.repo, 'trash');
       if (scenario === 'restored') await b.repo.restoreItem(parent);
       if (scenario === 'replaced') {
         await b.db.notes.update([epoch, child], {
@@ -128,6 +146,14 @@ export async function exercise(
       result.transfer,
       result.admitted,
     );
+    if (scenario === 'late-child') {
+      // Model the other device restoring and adding a child after the pull.
+      // Its rows can arrive after the markers. Keep both facts in the cache.
+      await b.repo.restoreItem(parent);
+      await addChild(b.repo, 'live');
+      await cache.db.notes.bulkPut(await b.db.notes.toArray());
+      await cache.db.orders.bulkPut(await b.db.orders.toArray());
+    }
     cache.repo.close();
     cache.db.close();
     await cache.db.open();
@@ -135,18 +161,47 @@ export async function exercise(
     await reopened.loadWorkspace();
     const saved = await reopened.readTransfer();
     const { library, device } = saved.backup;
+    const witnesses = await cache.db.witnesses.count();
+    const fresh = library.items.find((item) => item.id === added);
+    if (
+      scenario === 'new-child' &&
+      (fresh?.parentId !== parent ||
+        fresh.deletedAt !== null ||
+        library.items.find((x) => x.id === parent)?.deletedAt !== 3)
+    )
+      throw Error('Expected the new child to stay under its Trash parent.');
+    if (scenario === 'late-child') {
+      if (!fresh || fresh.parentId !== null || fresh.deletedAt === null)
+        throw Error('Expected an independent Trash root.');
+      await reopened.restoreItem(added);
+      const live = (await reopened.readTransfer()).backup.library;
+      if (
+        live.items.some((x) => x.id === parent || x.id === child) ||
+        !live.items.some(
+          (x) =>
+            x.id === added &&
+            x.markdown === fresh.markdown &&
+            x.parentId === null &&
+            x.deletedAt === null,
+        )
+      )
+        throw Error(
+          'Could not restore the new child without resurrecting its former parent.',
+        );
+    }
     return {
+      addedSource: fresh?.markdown ?? null,
       source: library.items.find((x) => x.id === child)?.markdown ?? null,
       color: library.items.find((x) => x.id === parent)?.color ?? null,
       outside: library.items.find((x) => x.id === other)?.markdown,
       purged: library.purgedIds.length,
-      exactMarkers: [parent, child].every(
-        (id) =>
-          library.purgedIds.includes(id) ===
-            (scenario !== 'replaced' && scenario !== 'restored') &&
-          saved.purges.some((row) => row.id === id && row.epoch === epoch) ===
-            library.purgedIds.includes(id),
-      ),
+      exactMarkers:
+        saved.purges.length === library.purgedIds.length &&
+        library.purgedIds.every(
+          (id) =>
+            (id === parent || id === child) &&
+            saved.purges.some((row) => row.id === id && row.epoch === epoch),
+        ),
       exactArchives: saved.archived.every(
         ({ intent, account: owner }) =>
           owner === account &&
@@ -156,7 +211,7 @@ export async function exercise(
           ),
       ),
       retainedTimes: saved.purges.every((row) => row.purgedAt === purgedAt),
-      witnesses: await cache.db.witnesses.count(),
+      witnesses,
       pending: saved.pending.map((p) => p.command.kind),
       archived: saved.archived.map((r) => r.intent.command.kind),
       recovery: device.recovery.map((r) =>
