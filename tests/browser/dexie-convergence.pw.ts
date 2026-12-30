@@ -36,6 +36,8 @@ for (const scenario of [
   'sequence',
   'convergence',
   'engine-confirmation',
+  'near-limit-confirmation',
+  'confirmation-late-source',
   'history-confirmation',
   'history-confirmation-partial',
   'history-confirmation-unrelated',

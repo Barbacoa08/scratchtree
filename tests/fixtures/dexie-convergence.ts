@@ -1,6 +1,8 @@
 import { MAX_ENVELOPE, MAX_SOURCE } from '../../src/lib/domain/notes';
 import { Diagnostics } from '../../src/lib/diagnostics/service';
 import { problemKind } from '../../src/lib/diagnostics/model';
+import { encodeCloudBackup } from '../../src/lib/sync/backup';
+import { sharedKey } from '../../src/lib/sync/confirmation';
 import { groupRowId } from '../../src/lib/sync/group-metadata';
 import {
   libraryIdForUser,
@@ -12,7 +14,7 @@ import {
 } from '../../src/lib/sync/intents';
 import { ScratchtreeDatabase } from '../../src/lib/sync/database';
 import { DexieRepository } from '../../src/lib/sync/repository';
-import { SyncEngine } from '../../src/lib/sync/engine';
+import { SyncEngine, type SyncEngineOptions } from '../../src/lib/sync/engine';
 import { WorkspaceController } from '../../src/lib/workspace/controller';
 import {
   cleanupResolvedWitness,
@@ -50,7 +52,11 @@ function observeLog(engine: SyncEngine) {
     problems: () => events().map(problemKind).filter(Boolean),
   };
 }
-async function remoteHarness(db: ScratchtreeDatabase, repo: DexieRepository) {
+async function remoteHarness(
+  db: ScratchtreeDatabase,
+  repo: DexieRepository,
+  beforeUpToDate?: SyncEngineOptions['beforeUpToDate'],
+) {
   const server = {
     groupRow: await db.libraries.get(groupRowId(await repo.getEpoch())),
     pointer: (await db.libraries.get(repo.libraryId))!,
@@ -139,6 +145,7 @@ async function remoteHarness(db: ScratchtreeDatabase, repo: DexieRepository) {
     serialize: queue,
     onInvalidation: () => {},
     fetch: fetcher,
+    beforeUpToDate,
     now: () => clock,
   });
   let state!: import('../../src/lib/sync/service-types').SyncState;
@@ -176,6 +183,141 @@ async function remoteHarness(db: ScratchtreeDatabase, repo: DexieRepository) {
         server.witnesses.set(row.id, row);
     },
   };
+}
+async function checkNearLimitConfirmation(
+  db: ScratchtreeDatabase,
+  repo: DexieRepository,
+) {
+  const epoch = await repo.getEpoch();
+  const notes = Array.from({ length: 512 }, (_, index) => ({
+    epoch,
+    id: '00000000-0000-4000-8000-' + String(index + 1).padStart(12, '0'),
+    kind: 'note' as const,
+    markdown: String(index).padEnd(20_180, 'x'),
+    done: false,
+    color: null,
+    createdAt: 1_700_000_000_000,
+    updatedAt: 1_700_000_000_000,
+    placement: {
+      parentId: null,
+      deletedAt: null,
+      restoreParentId: null,
+      restoreIndex: null,
+    },
+  }));
+  await db.notes.bulkAdd(notes);
+  await db.orders.add({
+    epoch,
+    id: 'root:live',
+    parentId: null,
+    scope: 'live',
+    ids: notes.map((row) => row.id),
+  });
+  const { items, drafts, undoDeleteIds } = await repo.loadWorkspace();
+  const backup = encodeCloudBackup({
+    library: { items, purgedIds: [] },
+    device: { drafts, undoDeleteIds, recovery: [] },
+  });
+  const h = await remoteHarness(db, repo);
+  const stringify = JSON.stringify;
+  let wholeViews = 0;
+  try {
+    const { orders, purges } = h.server;
+    const bytes = (s: string) => new TextEncoder().encode(s).length;
+    const backupBytes = bytes(backup);
+    const sharedBytes = bytes(sharedKey({ epoch, notes, orders, purges }));
+    assert(
+      backupBytes < MAX_ENVELOPE && sharedBytes > MAX_ENVELOPE,
+      `expected compact V8 (${backupBytes}) below 10 MiB and shared rows (${sharedBytes}) above it`,
+    );
+    // Count comparison copies only. The server mock serializes wire rows,
+    // and the repository must still validate the complete V8 envelope.
+    JSON.stringify = new Proxy(stringify, {
+      apply(target, receiver, args) {
+        const value = args[0];
+        if (
+          value?.notes?.length === notes.length ||
+          (Array.isArray(value) &&
+            value.length === notes.length &&
+            value[0]?.position !== undefined)
+        )
+          wholeViews++;
+        return Reflect.apply(target, receiver, args);
+      },
+    });
+    h.server.notes.reverse();
+    await h.engine.retry();
+    assert(
+      h.state.state === 'up-to-date' && h.state.lastConfirmed,
+      'shuffled rows confirm with the same Root order',
+    );
+    const first = h.state.lastConfirmed;
+    const collections = h.collections;
+    h.advance();
+    const saved = await repo.setItemDone(id, true);
+    assert(
+      saved.items.find((row) => row.id === id)?.done &&
+        (await db.pending.count()) === 1,
+      'completion is saved locally and awaits confirmation',
+    );
+    const completed = (await db.notes.get([epoch, id]))!;
+    h.server.notes = h.server.notes.map((row) =>
+      row.id === id ? completed : row,
+    );
+    await h.publishWitnesses();
+    await h.engine.retry();
+    assert(
+      h.state.state === 'up-to-date' &&
+        h.state.lastConfirmed !== first &&
+        !(await db.pending.count()) &&
+        h.collections === collections,
+      'the exact completion advances the baseline without refetching collections',
+    );
+    const confirmed = h.state.lastConfirmed;
+    h.advance();
+    // Simulate a cache delivery that disagrees with the server by one byte.
+    const last = notes.at(-1)!;
+    const markdown = last.markdown.slice(0, -1) + 'y';
+    await db.notes.update([epoch, last.id], { markdown });
+    const states: string[] = [];
+    const unsubscribe = h.engine.subscribe((next) => states.push(next.state));
+    states.length = 0; // Discard the previous confirmation sent on subscription.
+    await h.engine.retry();
+    unsubscribe();
+    assert(
+      h.state.issue === 'syncIncoming' &&
+        states.at(-1) === 'needs-sync' &&
+        !states.includes('up-to-date') &&
+        h.state.lastConfirmed === confirmed &&
+        h.collections > collections,
+      'the previous proof cannot confirm a different final byte',
+    );
+    h.server.notes.find((row) => row.id === last.id)!.markdown = markdown;
+    await h.engine.retry();
+    assert(
+      h.state.state === 'up-to-date' && h.state.lastConfirmed !== confirmed,
+      'agreement restores confirmation',
+    );
+    const rows = await db.notes.toArray();
+    assert(
+      rows.length === notes.length &&
+        rows.every(
+          (row, i) =>
+            row.id === notes[i].id &&
+            row.done === (row.id === id) &&
+            row.markdown ===
+              (row.id === last.id ? markdown : notes[i].markdown),
+        ),
+      'exact sources and completion survive the stale read and retry',
+    );
+    assert(
+      wholeViews === 0,
+      `serialized ${wholeViews} whole views for comparison (V8 ${backupBytes} bytes, shared ${sharedBytes} bytes)`,
+    );
+  } finally {
+    JSON.stringify = stringify;
+    h.engine.close();
+  }
 }
 async function checkConnectivity(
   db: ScratchtreeDatabase,
@@ -596,6 +738,10 @@ export async function run(
     );
   await repo.loadWorkspace();
   try {
+    if (scenario === 'near-limit-confirmation') {
+      await checkNearLimitConfirmation(db, repo);
+      return 'ok';
+    }
     await repo.captureItem({
       id,
       location: { scope: 'live', itemId: null },
@@ -1170,6 +1316,41 @@ export async function run(
         scenario.slice('connectivity-'.length),
         advanceConfirmationClock,
       );
+      return 'ok';
+    }
+    if (scenario === 'confirmation-late-source') {
+      const markdown = 'originaL';
+      let changed = false;
+      const h = await remoteHarness(db, repo, async (provenEpoch) => {
+        if (changed) return;
+        changed = true;
+        await db.notes.update([provenEpoch, id], { markdown });
+      });
+      const states: (typeof h.state)[] = [];
+      h.engine.subscribe((state) => states.push(state));
+      try {
+        await h.engine.retry();
+        assert(
+          changed &&
+            h.state.issue === 'syncIncoming' &&
+            states.at(-1)?.state === 'needs-sync' &&
+            states.every(
+              (s) => s.state !== 'up-to-date' && s.lastConfirmed === null,
+            ),
+          'a cache change after proof blocks publication and the confirmation timestamp',
+        );
+        h.server.notes[0].markdown = markdown;
+        h.advance();
+        await h.engine.retry();
+        assert(
+          h.state.state === 'up-to-date' &&
+            h.state.lastConfirmed &&
+            (await db.notes.get([epoch, id]))?.markdown === markdown,
+          'fresh agreement confirms the late source',
+        );
+      } finally {
+        h.engine.close();
+      }
       return 'ok';
     }
     if (scenario === 'engine-quiet-status') {

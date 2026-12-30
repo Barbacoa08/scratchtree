@@ -5,6 +5,7 @@ import {
   priorCorrections,
   retirePriorCorrections,
 } from './overflow';
+import { sameProjection, sameSharedView } from './shared-view';
 import { LOCAL_INPUT_PREFIX } from './local-capture';
 import {
   groupHistorySuccessors,
@@ -49,7 +50,6 @@ import {
   readRemoteEpochRows,
   readRemoteLibrary,
   readRemoteEpoch,
-  sharedKey,
   type SharedEnvelope,
   type RemoteLibrary,
 } from './confirmation';
@@ -171,7 +171,9 @@ export class SyncEngine implements SyncPort {
   private receiptTimer?: ReturnType<typeof setTimeout>;
   private deliveryTimer?: ReturnType<typeof setTimeout>;
   private started = false;
-  private baseline: { shared: SharedEnvelope; key: string } | null = null;
+  // These rows are owned by the engine. Proof updates replace rows without
+  // mutating the last confirmed view.
+  private baseline: SharedEnvelope | null = null;
   private active: AbortController | null = null;
   private generation = 0;
   private scanAfter = 0;
@@ -673,7 +675,7 @@ export class SyncEngine implements SyncPort {
       return 'handled' as const;
     }
     const currentEpoch = await repository.readCurrentEpoch();
-    if (this.baseline?.shared.epoch !== currentEpoch) this.baseline = null;
+    if (this.baseline?.epoch !== currentEpoch) this.baseline = null;
     const user = db.cloud.currentUser.getValue(),
       databaseUrl = db.cloud.options?.databaseUrl;
     const now = this.options.now?.() ?? Date.now();
@@ -743,7 +745,8 @@ export class SyncEngine implements SyncPort {
       this.state.state === 'up-to-date' &&
       local.pendingCount === 0 &&
       local.shared.epoch === currentEpoch &&
-      this.baseline?.key === sharedKey(local.shared);
+      this.baseline !== null &&
+      sameSharedView(this.baseline, local.shared);
     const idle =
       trigger === 'automatic' &&
       !local.pendingCount &&
@@ -762,7 +765,7 @@ export class SyncEngine implements SyncPort {
         this.baseline = null;
         announceSync();
       }
-      let proof = this.baseline?.shared ?? null;
+      let proof = this.baseline;
       let serverView: RemoteLibrary | null = null;
       const ordered = orderedIntents(await db.pending.toArray()).filter(
         (p) => p.localApplied,
@@ -1047,14 +1050,11 @@ export class SyncEngine implements SyncPort {
         : '';
       let final = await this.confirmableView(publish);
       if (!final) return false;
-      let finalKey = sharedKey(final.shared);
-      const baseline = this.baseline;
       let evidenced = !!(
-        baseline &&
+        this.baseline &&
         proof &&
-        baseline.shared.epoch === final.shared.epoch &&
-        (proof === baseline.shared ? baseline.key : sharedKey(proof)) ===
-          finalKey
+        this.baseline.epoch === final.shared.epoch &&
+        sameSharedView(proof, final.shared)
       );
       if (!evidenced) {
         if (!wasOffline || !idle) announceSync();
@@ -1066,13 +1066,11 @@ export class SyncEngine implements SyncPort {
           }));
         final = await this.confirmableView(publish);
         if (!final) return false;
-        finalKey = sharedKey(final.shared);
         evidenced = !!(
           remote.shared &&
           remote.epoch === final.shared.epoch &&
-          sharedKey(remote.shared) === finalKey &&
-          canonicalJson(remote.items) === canonicalJson(final.items) &&
-          canonicalJson(remote.purgedIds) === canonicalJson(final.purgedIds)
+          sameSharedView(remote.shared, final.shared) &&
+          sameProjection(remote, final)
         );
       }
       const ready =
@@ -1084,7 +1082,7 @@ export class SyncEngine implements SyncPort {
         if (this.closed || signal.aborted) return false;
         const current = await this.confirmableView(publish);
         if (!current) return false;
-        evidenced = sharedKey(current.shared) === finalKey;
+        evidenced = sameSharedView(current.shared, final.shared);
         final = current;
       }
       if (
@@ -1097,9 +1095,7 @@ export class SyncEngine implements SyncPort {
       // current turn may consume the reconnect and its delivery grace.
       const reconnecting = this.reconnecting;
       this.reconnecting = false;
-      this.baseline = evidenced
-        ? { shared: final.shared, key: finalKey }
-        : null;
+      this.baseline = evidenced ? final.shared : null;
       const remaining = final.pendingCount;
       // The server may already have an edit that the SDK is still applying.
       // Give delivery one bounded window before offering a manual pull.
