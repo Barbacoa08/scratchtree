@@ -1,9 +1,21 @@
+import { WorkspaceController } from '../../src/lib/workspace/controller';
+import { sessionWindows } from '../../src/lib/catalog/session-windows';
 import { PersistentSession } from '../../src/lib/sync/session';
 import {
   ScratchtreeDatabase,
   type DatabaseOptions,
 } from '../../src/lib/sync/database';
-import { digest } from '../../src/lib/sync/intents';
+import { groupRowId } from '../../src/lib/sync/group-metadata';
+import type { RecoveryRecord } from '../../src/lib/sync/backup';
+import {
+  type ArchivedIntent,
+  readActivation,
+} from '../../src/lib/sync/detached';
+import { libraryIdForUser } from '../../src/lib/sync/intents';
+import {
+  readRemoteRow,
+  readRemoteEpochRows,
+} from '../../src/lib/sync/confirmation';
 import type { SyncState } from '../../src/lib/sync/service-types';
 /** Explicit manual exercise; the server and user are pinned by its private runner.
  * Only the test replaces OTP/preflight with the existing disposable demo flow. */
@@ -15,22 +27,41 @@ export async function run(config: { databaseUrl: string; demoEmail: string }) {
   )
     throw Error('Disposable configuration required.');
   const prefix = 'task4-managed-' + crypto.randomUUID(),
-    id = crypto.randomUUID(),
     name = 'Synthetic ' + prefix;
+  let id = '';
+  let recovery = '';
+  const controllers = new Map<PersistentSession, WorkspaceController>();
   const files = {
     chooseRead: async () => null,
     chooseWrite: async () => null,
     writeSafety: async () => {},
+    chooseRecoveryWrite: async (chunks: AsyncIterable<string>) => {
+      recovery = '';
+      for await (const part of chunks) recovery += part;
+      return 'saved';
+    },
   };
   let a: PersistentSession | undefined, b: PersistentSession | undefined;
   const dbs = new Map<string, ScratchtreeDatabase>();
   let epoch = '',
     libraryId = '',
-    clean = false,
+    loggedOut = false,
     signIns = 0;
   const stage = (s: string) => console.log('task4-managed: ' + s);
-  const open = async (mac: string) =>
-    PersistentSession.open({
+  let admitted = false;
+  function account(db: ScratchtreeDatabase) {
+    const { userId, isLoggedIn } = db.cloud.currentUser.getValue();
+    if (!isLoggedIn || !userId) throw Error('Missing demo binding.');
+    return libraryIdForUser(userId);
+  }
+  function evidence(db: ScratchtreeDatabase) {
+    const { accessToken, isLoggedIn } = db.cloud.currentUser.getValue();
+    if (!isLoggedIn || !accessToken) throw Error('Missing synthetic proof.');
+    return { databaseUrl: config.databaseUrl, token: accessToken };
+  }
+  const open = async (mac: string) => {
+    const session = await PersistentSession.open({
+      present: sessionWindows,
       databaseUrl: config.databaseUrl,
       accountCheckUrl: 'https://example.invalid/preflight',
       files,
@@ -44,6 +75,13 @@ export async function run(config: { databaseUrl: string; demoEmail: string }) {
         const db = new ScratchtreeDatabase(opts);
         dbs.set(opts.name, db);
         if (opts.databaseUrl) {
+          if (mac === 'A') {
+            const logout = db.cloud.logout.bind(db.cloud);
+            db.cloud.logout = async (options) => {
+              await logout(options);
+              loggedOut = !db.cloud.currentUser.getValue().isLoggedIn;
+            };
+          }
           const login = db.cloud.login.bind(db.cloud);
           db.cloud.login = async (hints) => {
             if (
@@ -54,27 +92,45 @@ export async function run(config: { databaseUrl: string; demoEmail: string }) {
               throw Error('Unexpected test authentication request.');
             await login({ grant_type: 'demo', email: config.demoEmail });
             signIns++;
-            const k = await digest([
-              'scratchtree-library',
-              db.cloud.currentUser.getValue().userId,
-            ]);
+            const k = await account(db);
+            if (libraryId && k !== libraryId)
+              throw Error('Unexpected demo binding.');
             libraryId = k;
             // Refuse the very first join before Session can write anything if an existing run
             // already owns the product library ID for this synthetic account.
             if (signIns === 1) {
               await db.cloud.sync({ purpose: 'pull', wait: true });
-              if (await db.libraries.get(k))
+              if (
+                (await db.libraries.count()) ||
+                (await readRemoteRow(evidence(db), 'libraries', k))
+              )
                 throw Error(
                   'Existing disposable session library: refusing to touch it.',
                 );
+              admitted = true;
             }
           };
         }
         return db;
       },
     });
+    const editor = new WorkspaceController(session.repository);
+    controllers.set(session, editor);
+    session.attachController(editor);
+    if (!(await editor.start()) || !editor.state.snapshot.window)
+      throw Error('Expected the windowed editor.');
+    return session;
+  };
+  function close(session: PersistentSession) {
+    controllers.get(session)?.dispose();
+    controllers.delete(session);
+    session.close();
+  }
+  const current = (s: PersistentSession) =>
+    controllers.get(s)!.state.snapshot.items.find((item) => item.id === id);
   const signin = async (s: PersistentSession) => {
     s.auth.showSignIn();
+    const generation = controllers.get(s)!.state.cacheGeneration;
     await s.auth.submitEmail(config.demoEmail);
     if (s.auth.state.phase !== 'signed-in')
       throw Error(
@@ -83,12 +139,16 @@ export async function run(config: { databaseUrl: string; demoEmail: string }) {
           ' ' +
           s.auth.state.error,
       );
+    if (controllers.get(s)!.state.cacheGeneration !== generation + 1)
+      throw Error('Editor did not adopt cloud session.');
   };
   async function confirmed(s: PersistentSession) {
     let state!: SyncState;
     const off = s.sync.subscribe((x) => (state = x));
     try {
+      // A subscriber may initially receive the previous write's status.
       const until = Date.now() + 24000;
+      await s.sync.retry();
       while (state.state !== 'up-to-date' && Date.now() < until) {
         await s.sync.retry();
         await new Promise((r) => setTimeout(r, 250));
@@ -99,109 +159,303 @@ export async function run(config: { databaseUrl: string; demoEmail: string }) {
       off();
     }
   }
-  const edit = (s: PersistentSession, text: string) =>
-    s.repository.saveItemSource(id, text, { key: id, revision: 0 });
+  const edit = async (s: PersistentSession, text: string) => {
+    const view = controllers.get(s)!;
+    if (!(await view.selectNote(id)))
+      throw Error('Cannot select synthetic note.');
+    view.editSource(text);
+    if (!(await view.flush()) || current(s)?.markdown !== text)
+      throw Error('Editor did not save.');
+  };
+  async function detach(session: PersistentSession) {
+    loggedOut = false;
+    await session.auth.signOut();
+    const detached = await readActivation(dbs.get(prefix + 'Aplain')!);
+    if (
+      session.auth.state.authenticated ||
+      !loggedOut ||
+      detached.mode !== 'detached' ||
+      detached.cleanupNeeded
+    )
+      throw Error(
+        'Sign-out barrier did not finish: ' + session.auth.state.error,
+      );
+  }
+  function verifyConflict(text: string) {
+    const archive = JSON.parse(recovery);
+    if (
+      !archive.archived.some(
+        ({ reason, intent, account }: ArchivedIntent) =>
+          reason === 'detached-conflict' &&
+          account === libraryId &&
+          intent.epoch === epoch &&
+          intent.command.kind === 'saveItemSource' &&
+          intent.command.id === id &&
+          intent.command.markdown === text,
+      )
+    )
+      throw Error('Missing exact archived command.');
+    if (
+      archive.format !== 'scratchtree-recovery' ||
+      !archive.recovery.some(
+        (record: RecoveryRecord) =>
+          record.kind === 'source' &&
+          record.itemId === id &&
+          record.originEpoch === epoch &&
+          record.reason === 'detached-conflict' &&
+          record.markdown === text,
+      )
+    )
+      throw Error('Missing exact archived conflict.');
+  }
+  const failures: unknown[] = [];
   try {
     stage('fresh local synthetic note');
     a = await open('A');
-    await a.repository.loadWorkspace();
-    await a.repository.captureItem({
-      id,
-      location: { scope: 'live', itemId: null },
-      markdown: name,
-      draft: { key: 'compose', revision: 0 },
-    });
+    const editor = controllers.get(a)!;
+    editor.editSource(name);
+    const capture = editor.submit('compose');
+    id = capture.capture!.id;
+    if (!(await capture.saved))
+      throw Error('Failed to capture synthetic note.');
     const plain = dbs.get(prefix + 'Aplain')!;
     epoch = (await plain.libraries.get('local'))!.epoch;
     stage('existing demo authentication and first seed');
     await signin(a);
     stage('wait for independently confirmed first seed');
     await confirmed(a);
-    stage('second Mac adopts initial cloud notes');
+    stage('second editor adopts initial cloud notes');
     b = await open('B');
-    await b.repository.loadWorkspace();
     await signin(b);
-    if (
-      (await b.repository.loadWorkspace()).items.find((i) => i.id === id)
-        ?.markdown !== name
-    )
+    if (current(b)?.markdown !== name)
       throw Error('Second client did not receive seed.');
-    stage('first Mac reloads attached cache');
-    a.close();
+    stage('first editor reloads attached cache');
+    close(a);
     a = await open('A');
-    await a.repository.loadWorkspace();
-    if (!a.auth.state.authenticated)
+    if (!a.auth.state.authenticated || current(a)?.markdown !== name)
       throw Error('Attached cold session lost credential.');
     stage('public logout after protected detach');
-    await a.auth.signOut();
-    if (a.auth.state.authenticated)
-      throw Error('Sign-out barrier did not finish: ' + a.auth.state.error);
-    a.close();
+    await detach(a);
+    close(a);
+    const attempts = signIns;
     a = await open('A');
-    await a.repository.loadWorkspace();
-    await a.repository.setItemDone(id, true);
+    if (
+      a.auth.state.authenticated ||
+      signIns !== attempts ||
+      current(a)?.markdown !== name
+    )
+      throw Error('Detached restart lost the saved view.');
+    if (!(await controllers.get(a)!.setNoteDone(id, true)))
+      throw Error('Detached completion failed.');
     await edit(a, 'Local detached ' + name);
-    stage('second Mac makes competing source edit');
+    stage('second editor makes competing source edit');
     await edit(b, 'Remote ' + name);
     await confirmed(b);
-    stage('first Mac reconciles without replacing competing source');
+    stage('first editor reconciles without replacing competing source');
     await signin(a);
-    const merged = (await a.repository.loadWorkspace()).items.find(
-      (i) => i.id === id,
-    )!;
+    const merged = current(a)!;
     if (merged.markdown !== 'Remote ' + name || !merged.done)
       throw Error('Unsafe integrated rejoin.');
     await confirmed(a);
     await b.sync.retry();
-    const seen = (await b.repository.loadWorkspace()).items.find(
-      (i) => i.id === id,
-    )!;
+    const until = Date.now() + 12000;
+    while (!current(b)?.done && Date.now() < until)
+      await new Promise((resolve) => setTimeout(resolve, 100));
+    const seen = current(b)!;
     if (!seen.done || seen.markdown !== merged.markdown)
       throw Error('Second client did not receive rejoin result.');
-    stage('verified two clients, logout, restart, and conservative rejoin');
+    const row = await readRemoteRow(
+      evidence(dbs.get(prefix + 'Bcloud')!),
+      'notes',
+      [epoch, id],
+    );
+    if (
+      !row ||
+      typeof row !== 'object' ||
+      !('markdown' in row) ||
+      row.markdown !== seen.markdown ||
+      !('done' in row) ||
+      row.done !== true
+    )
+      throw Error('Server disagrees with the editors.');
+    await a.sync.exportRecovery();
+    verifyConflict('Local detached ' + name);
+    stage(
+      'verified both windowed editors, server state, and conflict recovery',
+    );
+    stage('returning stale detached editor after permanent deletion');
+    await detach(a);
+    close(a);
+    a = await open('A');
+    const staleText = 'Late detached ' + name;
+    await edit(a, staleText);
+    const peer = controllers.get(b)!;
+    if (
+      !(await peer.remove(id)) ||
+      !(await peer.openLocation({ scope: 'trash', itemId: null })) ||
+      !(await peer.purgeSelection([id]))
+    )
+      throw Error('Peer purge failed: ' + peer.state.error);
+    await confirmed(b);
+    const proof = evidence(dbs.get(prefix + 'Bcloud')!);
+    const marker = await readRemoteRow(proof, 'purges', [epoch, id]);
+    if (
+      !marker ||
+      typeof marker !== 'object' ||
+      !('purgedAt' in marker) ||
+      typeof marker.purgedAt !== 'number' ||
+      'markdown' in marker ||
+      (await readRemoteRow(proof, 'notes', [epoch, id]))
+    )
+      throw Error('Server did not preserve the purge.');
+    stage('confirmed a text-free deletion marker');
+    close(a);
+    a = await open('A');
+    if (current(a)?.markdown !== staleText)
+      throw Error('Late edit not durable before refresh.');
+    await signin(a);
+    await confirmed(a);
+    await b.sync.retry();
+    if (!(await peer.openLocation({ scope: 'live', itemId: null })))
+      throw Error('Could not verify the live Root.');
+    for (const editor of [controllers.get(a)!, peer]) {
+      const page = editor.state.snapshot.window;
+      if (
+        page?.epoch !== epoch ||
+        page.location.scope !== 'live' ||
+        page.location.itemId !== null ||
+        page.order.length ||
+        page.trash.length
+      )
+        throw Error('A client retained the deleted note.');
+    }
+    const finalMarker = await readRemoteRow(proof, 'purges', [epoch, id]);
+    if (
+      current(a) ||
+      current(b) ||
+      (await readRemoteRow(proof, 'notes', [epoch, id])) ||
+      !finalMarker ||
+      typeof finalMarker !== 'object' ||
+      !('purgedAt' in finalMarker) ||
+      finalMarker.purgedAt !== marker.purgedAt
+    )
+      throw Error('Purged note returned.');
+    await a.sync.exportRecovery();
+    verifyConflict(staleText);
+    stage('verified deletion and exact late input after detached restart');
+  } catch (error) {
+    failures.push(error);
   } finally {
-    a?.close();
-    b?.close();
-    if (libraryId && epoch && signIns > 0) {
-      const db = new ScratchtreeDatabase({
-        name: prefix + 'Acloud',
-        databaseUrl: config.databaseUrl,
-        automaticSync: false,
-      });
-      try {
-        await db.open();
-        if (db.cloud.currentUser.getValue().isLoggedIn) {
-          await db.cloud.sync({ purpose: 'pull', wait: true });
-          const pointer = await db.libraries.get(libraryId);
-          const items = await db.notes.where('epoch').equals(epoch).toArray();
-          if (pointer?.epoch === epoch && items.every((row) => row.id === id)) {
-            await db.transaction(
-              'rw',
-              [db.libraries, db.notes, db.orders, db.witnesses, db.purges],
-              async () => {
-                await db.libraries.delete(libraryId);
-                await db.notes.delete([epoch, id]);
-                await db.purges.delete([epoch, id]);
-                await db.orders.where('epoch').equals(epoch).delete();
-                await db.witnesses.where('epoch').equals(epoch).delete();
-              },
-            );
-            await db.cloud.sync({ purpose: 'push', wait: true });
-            clean = true;
-            stage('removed only the owned synthetic epoch');
-          }
-        }
-      } finally {
+    for (const session of controllers.keys()) close(session);
+    if (admitted && libraryId && epoch && id)
+      await cleanRemote().catch((error) => failures.push(error));
+    await Promise.all(
+      [...dbs.values()].map(async (db) => {
         db.close();
-      }
-    }
-    for (const db of dbs.values()) {
-      db.close();
-      await db.delete();
-    }
+        await db.delete().catch((error) => failures.push(error));
+      }),
+    );
   }
-  if (!clean) throw Error('Disposable cleanup not established.');
+  if (failures.length)
+    throw Error(
+      failures
+        .map((e) =>
+          e instanceof Error ? e.message : 'Synthetic session failure.',
+        )
+        .join(' / '),
+    );
+
+  // The clients can both be signed out after a failed handoff. Use a third
+  // empty profile, restricted to this test's preflighted demo identity.
+  async function cleanRemote() {
+    const db = new ScratchtreeDatabase({
+      name: prefix + 'cleanup',
+      databaseUrl: config.databaseUrl,
+      automaticSync: false,
+    });
+    dbs.set(db.name, db);
+    await db.open();
+    await db.cloud.login({ grant_type: 'demo', email: config.demoEmail });
+    await db.cloud.sync({ purpose: 'pull', wait: true });
+    const identity = db.cloud.currentUser.getValue().userId;
+    if ((await account(db)) !== libraryId)
+      throw Error('Unexpected cleanup binding.');
+    const remote = await readRemoteRow(evidence(db), 'libraries', libraryId);
+    async function verifyEmpty() {
+      if (
+        (await readRemoteRow(evidence(db), 'libraries', libraryId)) ||
+        (await readRemoteRow(evidence(db), 'libraries', groupRowId(epoch)))
+      )
+        throw Error('Disposable library still exists.');
+      for (const table of ['notes', 'orders', 'witnesses', 'purges'] as const)
+        if ((await readRemoteEpochRows(evidence(db), table, epoch)).length)
+          throw Error('Disposable rows still exist.');
+    }
+    if (remote === null) return verifyEmpty();
+    const ids = new Map<string, Set<string>>();
+    for (const table of ['notes', 'orders', 'witnesses', 'purges'] as const) {
+      const keys = new Set<string>();
+      for (const row of await readRemoteEpochRows(evidence(db), table, epoch)) {
+        if (
+          !row ||
+          typeof row !== 'object' ||
+          !('id' in row) ||
+          typeof row.id !== 'string' ||
+          ((table === 'notes' || table === 'purges') && row.id !== id) ||
+          (table === 'orders' &&
+            (!['root:live', 'root:trash'].includes(row.id) ||
+              !('ids' in row) ||
+              !Array.isArray(row.ids) ||
+              row.ids.some((key) => key !== id)))
+        )
+          throw Error('Unexpected rows in disposable epoch.');
+        keys.add(row.id);
+      }
+      ids.set(table, keys);
+    }
+    if (await readRemoteRow(evidence(db), 'libraries', groupRowId(epoch)))
+      throw Error('Unexpected group metadata. Refusing cleanup.');
+    if (
+      !remote ||
+      typeof remote !== 'object' ||
+      !('epoch' in remote) ||
+      remote.epoch !== epoch
+    )
+      throw Error('Cannot prove remote ownership. Refusing cleanup.');
+    await db.transaction(
+      'rw',
+      [db.libraries, db.notes, db.orders, db.witnesses, db.purges],
+      async () => {
+        const pointer = await db.libraries.get(libraryId);
+        for (const table of [db.notes, db.orders, db.witnesses, db.purges]) {
+          const keys = ids.get(table.name)!;
+          const rows = await table.where('epoch').equals(epoch).toArray();
+          if (
+            keys.size !== rows.length ||
+            rows.some((row) => !keys.has(row.id))
+          )
+            throw Error('Disposable rows changed before cleanup.');
+        }
+        const user = db.cloud.currentUser.getValue();
+        if (
+          !user.isLoggedIn ||
+          user.userId !== identity ||
+          pointer?.epoch !== epoch
+        )
+          throw Error('Cleanup binding changed.');
+        await db.libraries.delete(libraryId);
+        await db.notes.delete([epoch, id]);
+        await db.purges.delete([epoch, id]);
+        await db.orders.where('epoch').equals(epoch).delete();
+        await db.witnesses.where('epoch').equals(epoch).delete();
+      },
+    );
+    await db.cloud.sync({ purpose: 'push', wait: true });
+    await verifyEmpty();
+    stage('verified removal of owned synthetic rows');
+  }
   return {
+    deletionConfirmed: true,
     twoClients: true,
     detachedRecovery: true,
     publicLogout: true,

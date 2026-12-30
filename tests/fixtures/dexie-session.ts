@@ -1452,9 +1452,36 @@ export async function run(which: string) {
             'independent toggle dropped',
           );
           await s.sync.exportRecovery();
+          const text = 'detached competing text';
+          const record = (await remote.recovery.toArray()).find(
+            (r) =>
+              r.kind === 'source' &&
+              r.itemId === id &&
+              r.originEpoch === epoch &&
+              r.reason === 'detached-conflict' &&
+              r.markdown === text,
+          );
+          if (!record || !exported.includes(record.id))
+            throw Error('Missing detached recovery.');
+          // A later, intentional save of identical text must not erase
+          // evidence of the earlier conflict when the new edit is confirmed.
+          view.editSource(text);
+          assert(await view.flush(), 'save after conflict');
+          const next = (await remote.pending.toArray()).find(
+            (p) =>
+              p.epoch === epoch &&
+              p.command.kind === 'saveItemSource' &&
+              p.command.id === id &&
+              p.command.markdown === text,
+          );
           assert(
-            exported.includes('detached competing text'),
-            'missing detached recovery',
+            next && (await resolveIntent(remote, next, 'matching')),
+            'confirm later source',
+          );
+          assert(
+            (await remote.recovery.get(record.id))?.reason ===
+              'detached-conflict',
+            'new confirmation retired the older conflict',
           );
           return 'ok';
         }

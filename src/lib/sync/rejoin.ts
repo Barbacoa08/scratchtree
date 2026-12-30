@@ -19,7 +19,7 @@ import {
 } from '../domain/hierarchy';
 import { structuralItems } from '../domain/items';
 import { validateSnapshot } from '../domain/validation';
-import { encodeCloudBackup, type BackupV8 } from './backup';
+import { matchingSource, encodeCloudBackup, type BackupV8 } from './backup';
 import { projectLibrary } from './canonical';
 import { orderRows, toSharedItem } from './representation';
 import { snapshotOf, combineArchive, journalFor } from './detached';
@@ -634,16 +634,13 @@ export function reconcileTransfer(
   });
   for (const conflict of conflicts) {
     const source = sourceOfIntent(conflict);
-    if (
-      source &&
-      !recovery.some(
-        (r) =>
-          r.kind === 'source' &&
-          r.originEpoch === conflict.epoch &&
-          r.itemId === source.id &&
-          r.markdown === source.markdown,
-      )
-    )
+    if (!source) continue;
+    const prior = matchingSource(recovery, conflict.epoch, source);
+    if (prior) {
+      // A pending checkpoint is now a known conflict. Keep its original
+      // identity and timestamp, and never reuse it for later pending edits.
+      if (prior.reason === 'unknown') prior.reason = 'detached-conflict';
+    } else
       recovery.push({
         kind: 'source',
         id: crypto.randomUUID(),

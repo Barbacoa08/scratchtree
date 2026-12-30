@@ -12,7 +12,11 @@ import {
   sourceHeadKey,
   readJournalMetadata,
 } from './intents';
-import { encodeCloudBackup, type RecoveryRecord } from './backup';
+import {
+  matchingSource,
+  encodeCloudBackup,
+  type RecoveryRecord,
+} from './backup';
 import type { Confirmation } from './confirmation';
 import { applicationFields } from './confirmation';
 /** Resolve only an unchanged captured intent, atomically retaining a rejected alternative. */
@@ -109,13 +113,7 @@ export async function resolveIntent(
                 : capturedSource
             : capturedSource;
         if (source && result === 'superseded') {
-          const retained = recovery.find(
-            (r) =>
-              r.kind === 'source' &&
-              r.originEpoch === p.epoch &&
-              r.itemId === source.id &&
-              r.markdown === source.markdown,
-          );
+          const retained = matchingSource(recovery, p.epoch, source);
           if (retained) {
             if (!newer && retained.reason === 'unknown')
               retained.reason = 'rejected';
@@ -190,6 +188,7 @@ export async function resolveIntent(
             ? recovery.filter(
                 (r) =>
                   r.kind === 'source' &&
+                  r.reason !== 'detached-conflict' &&
                   r.originEpoch === p.epoch &&
                   r.itemId === source.id &&
                   r.markdown === source.markdown,

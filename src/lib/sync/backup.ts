@@ -23,6 +23,27 @@ export type RecoveryRecord = RecoveryFacts &
     | { kind: 'draft'; draftKey: string; markdown: string }
     | { kind: 'library'; snapshot: WorkspaceSnapshot }
   );
+/** Resolve the provisional checkpoint before an older archive with identical text. */
+export function matchingSource(
+  records: readonly RecoveryRecord[],
+  epoch: string,
+  source: { id: string; markdown: string },
+) {
+  let prior: RecoveryRecord | undefined;
+  for (const record of records) {
+    if (
+      record.kind !== 'source' ||
+      record.itemId !== source.id ||
+      record.originEpoch !== epoch ||
+      record.markdown !== source.markdown
+    )
+      continue;
+    if (record.reason === 'unknown') return record;
+    prior ??= record;
+  }
+  return prior;
+}
+
 export interface BackupV8 {
   format: 'scratchtree';
   version: 8;

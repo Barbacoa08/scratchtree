@@ -269,28 +269,79 @@ it('does not attach a child or metadata to a conflicting same-ID remote creation
   expect(result.conflicts.map((p) => p.id)).toEqual([a.id, b.id]);
 });
 
+function transfer(epoch: string, items: Item[]): Transfer {
+  const backup: Transfer['backup'] = {
+    format: 'scratchtree',
+    version: 8,
+    exportedAt: new Date(0).toISOString(),
+    library: lib(...items),
+    device: { drafts: [], undoDeleteIds: [], recovery: [] },
+  };
+  encodeCloudBackup(backup);
+  return {
+    epoch,
+    backup,
+    purges: [],
+    archived: [],
+    pending: [],
+    journal: { sequence: 0, sources: [] },
+  };
+}
+
+it('marks an exact unresolved source as a detached conflict without duplicating or mutating the original', () => {
+  const local = transfer('same', [
+    { ...item, markdown: 'local', updatedAt: 11 },
+  ]);
+  const remote = transfer('same', [
+    { ...item, markdown: 'peer', updatedAt: 12 },
+  ]);
+  const pending = field('saveItemSource', 1);
+  pending.digest = 'b'.repeat(64);
+  local.pending = [pending];
+  local.journal.sequence = 1;
+  const original = {
+    id: crypto.randomUUID(),
+    kind: 'source' as const,
+    itemId: id,
+    originEpoch: 'same',
+    markdown: 'local',
+    reason: 'unknown' as const,
+    recordedAt: 11,
+  };
+  const other = {
+    ...original,
+    id: crypto.randomUUID(),
+    originEpoch: 'another',
+  };
+  const archived = {
+    ...original,
+    id: crypto.randomUUID(),
+    recordedAt: 1,
+    reason: 'rejected' as const,
+  };
+  local.backup.device.recovery = [archived, other, original];
+  const { transfer: merged } = reconcileTransfer(
+    local,
+    remote,
+    { epoch: 'same', library: base, pendingIds: [] },
+    'a'.repeat(64),
+  );
+  expect(merged.pending).toEqual([]);
+  expect(merged.archived).toEqual([
+    { intent: pending, reason: 'detached-conflict', account: 'a'.repeat(64) },
+  ]);
+  expect(merged.backup.device.recovery).toEqual([
+    archived,
+    other,
+    { ...original, reason: 'detached-conflict' },
+  ]);
+  expect(local.backup.device.recovery[2].reason).toBe('unknown');
+  expect(merged.backup.library.items[0].markdown).toBe('peer');
+});
+
 describe('first sign-in merge', () => {
   const account = 'a'.repeat(64);
   const childId = '00000000-0000-4000-8000-000000000002';
-
-  function transfer(epoch: string, items: Item[]): Transfer {
-    const backup: Transfer['backup'] = {
-      format: 'scratchtree',
-      version: 8,
-      exportedAt: new Date(0).toISOString(),
-      library: lib(...items),
-      device: { drafts: [], undoDeleteIds: [], recovery: [] },
-    };
-    encodeCloudBackup(backup);
-    return {
-      epoch,
-      backup,
-      purges: [],
-      archived: [],
-      pending: [],
-      journal: { sequence: 0, sources: [] },
-    };
-  }
 
   it('keeps existing synced names and both identities on an independent group name collision', () => {
     const local = transfer('local', [item]),
