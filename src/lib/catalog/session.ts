@@ -95,6 +95,10 @@ export function verifyManifest(
       m.purges <= LIMITS.purges &&
       m.bytes + m.draftBytes <= LIMITS.bytes &&
       m.sequence <= m.revision &&
+      (m.incomingRevision === undefined ||
+        (counter(m.incomingRevision) &&
+          m.incomingRevision <= m.revision &&
+          profile.kind === 'local')) &&
       m.pending <= m.sequence &&
       (profile.kind !== 'local' ||
         (m.pending === 0 && !Object.hasOwn(m, 'confirmed'))),
@@ -512,7 +516,8 @@ export class CatalogSession {
     valid(
       m.epoch === bound.epoch &&
         m.sequence === bound.sequence &&
-        m.revision >= bound.revision,
+        m.revision >= bound.revision &&
+        (m.incomingRevision ?? 0) <= bound.revision,
     );
     return m;
   }
@@ -1120,6 +1125,7 @@ export class CatalogSession {
         valid(
           active.epoch === epoch &&
             same(existing.command, recorded) &&
+            existing.result.revision >= (active.incomingRevision ?? 0) &&
             (c.change.kind !== 'structure' ||
               existing.sequence === active.sequence) &&
             existing.result.revision <= active.revision,

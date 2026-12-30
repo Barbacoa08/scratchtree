@@ -121,6 +121,7 @@ async function stage(
   rows: AsyncIterable<Row>,
   trailer?: () => { counts: Counts; checksum: string },
   options?: RestoreOptions,
+  activate?: (next: Manifest) => Promise<void>,
 ) {
   const validation = new TransferValidation(metadata);
   // A standalone replacement must leave a usable, independently readable
@@ -255,6 +256,9 @@ async function stage(
           (await table.where('epoch').equals(epoch).count()) === count,
           'Incomplete staging.',
         );
+      // A sync adoption and its verified account baseline must take effect
+      // together, even when the browser exits during activation.
+      await activate?.(manifest);
       await db.manifest.put(manifest);
     });
     return manifest;
@@ -266,6 +270,7 @@ export async function stageLibrary(
   profile: Profile,
   data: LibraryInput | TimedLibraryInput,
   expected: Binding | null,
+  activate?: (next: Manifest) => Promise<void>,
 ): Promise<Manifest> {
   check(
     fields(data, [
@@ -308,6 +313,9 @@ export async function stageLibrary(
     binding(expected),
     metadata,
     input(),
+    undefined,
+    undefined,
+    activate,
   );
 }
 

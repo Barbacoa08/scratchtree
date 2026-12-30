@@ -451,22 +451,21 @@ function replayDetached(
   return { library, admitted, conflicts };
 }
 /** First sign-in has no shared ancestor. Keep the newer saved version of each exact ID. */
-function mergeInitialLibraries(
-  local: BackupV8,
-  remote: BackupV8,
+export function mergeInitialLibraries(
+  local: Library,
+  remote: Library,
   epoch: string,
+  itemLimit?: number,
 ): Library {
-  const cloud = snapshotOf(remote);
-  const incoming = snapshotOf(local);
+  const cloud = snapshot(remote.items);
+  const incoming = snapshot(local.items);
   const items = new Map(cloud.items.map((item) => [item.id, item]));
   for (const item of incoming.items) {
     const synced = items.get(item.id);
     if (!synced || item.updatedAt > synced.updatedAt) items.set(item.id, item);
   }
 
-  const purgedIds = [
-    ...new Set([...local.library.purgedIds, ...remote.library.purgedIds]),
-  ];
+  const purgedIds = [...new Set([...local.purgedIds, ...remote.purgedIds])];
   const purged = new Set(purgedIds.map((id) => id.toLowerCase()));
   for (const id of items.keys()) {
     if (purged.has(id.toLowerCase()))
@@ -479,7 +478,7 @@ function mergeInitialLibraries(
   const orders = new Map(orderRows(cloud, epoch).map((row) => [row.id, row]));
   for (const row of orderRows(incoming, epoch)) {
     const existing = orders.get(row.id);
-    if (existing) existing.ids.push(...row.ids);
+    if (existing) existing.ids = existing.ids.concat(row.ids);
     else orders.set(row.id, row);
   }
   const merged = projectLibrary(
@@ -487,16 +486,18 @@ function mergeInitialLibraries(
     [...orders.values()],
     [],
     epoch,
+    undefined,
+    itemLimit,
   );
   // The same rule as Restore keeps an independently deleted child in Trash.
   // Other structural repairs would discard a placement we cannot reconcile safely.
   if (merged.notices.some((notice) => notice.kind !== 'trash-root'))
     throw Error('The note hierarchies conflict. Both libraries were retained.');
   const result: Library = { items: merged.items, purgedIds: purgedIds.sort() };
-  if (local.library.groups || remote.library.groups) {
-    const groups = structuredClone(workspaceGroups(remote.library));
+  if (local.groups || remote.groups) {
+    const groups = structuredClone(workspaceGroups(remote));
     const byId = new Map(groups.map((group) => [group.id, group]));
-    for (const group of workspaceGroups(local.library)) {
+    for (const group of workspaceGroups(local)) {
       const existing = byId.get(group.id);
       if (
         existing &&
@@ -514,6 +515,19 @@ function mergeInitialLibraries(
     result.groups = disambiguateGroups(groups, new Set(byId.keys()));
   }
   return result;
+}
+/** Composer checkpoints follow surviving owners. Inline drafts belong to
+ * the exact saved source on which the edit began. */
+export function draftStillApplies(
+  key: string,
+  before: ReadonlyMap<string, Item>,
+  after: ReadonlyMap<string, Item>,
+) {
+  const owner = composeOwner(key);
+  if (owner) return owner.ownerId === null || after.has(owner.ownerId);
+  return (
+    after.has(key) && after.get(key)!.markdown === before.get(key)?.markdown
+  );
 }
 /** Build portable device recovery; never leave a losing editor draft as an active overlay. */
 export function reconcileTransfer(
@@ -576,7 +590,11 @@ export function reconcileTransfer(
   } else {
     epoch = remote!.epoch;
     library = firstJoin
-      ? mergeInitialLibraries(local.backup, remote!.backup, epoch)
+      ? mergeInitialLibraries(
+          local.backup.library,
+          remote!.backup.library,
+          epoch,
+        )
       : remote!.backup.library;
     if (sameBranch) {
       const result = planRejoin(
@@ -621,14 +639,7 @@ export function reconcileTransfer(
   const byId = new Map(library.items.map((i) => [i.id, i])),
     localId = new Map(snapshot.items.map((i) => [i.id, i]));
   const drafts = snapshot.drafts.filter((d) => {
-    const owner = composeOwner(d.key),
-      id = owner ? owner.ownerId : d.key;
-    if (
-      !losingBranch &&
-      (id === null || byId.has(id)) &&
-      (owner || byId.get(d.key)?.markdown === localId.get(d.key)?.markdown)
-    )
-      return true;
+    if (!losingBranch && draftStillApplies(d.key, localId, byId)) return true;
     recovery.push({
       kind: 'draft',
       id: crypto.randomUUID(),

@@ -58,6 +58,13 @@ export async function structuralCommand(
           .equals([epoch, sequence])
           .first()
       : undefined;
+  if (
+    previous &&
+    previous.result.revision < (session.info.incomingRevision ?? 0)
+  ) {
+    check(id === undefined);
+    return command;
+  }
   if (previous) {
     const prior = previous.command;
     const matches =

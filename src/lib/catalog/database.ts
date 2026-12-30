@@ -30,6 +30,8 @@ export interface Binding {
 export type Profile = { kind: 'local' } | { kind: 'offline'; account: string };
 export interface Manifest extends Binding {
   key: 'active';
+  // A pull invalidates saved readers without creating a local command receipt.
+  incomingRevision?: number;
   profile: Profile;
   items: number;
   bytes: number;
@@ -154,6 +156,9 @@ export function indexManifest(
     !counter(active.revision) ||
     !counter(active.sequence) ||
     active.revision < floor.revision ||
+    (active.incomingRevision !== undefined &&
+      (!counter(active.incomingRevision) ||
+        active.incomingRevision > floor.revision)) ||
     active.sequence < floor.sequence
   ) {
     throw Error('Catalog index epoch, profile, revision, or sequence changed.');
