@@ -248,3 +248,16 @@ it('keeps the active source and revision when a peer exposes the parent composer
     close();
   }
 });
+
+it('preserves the Session recovery message without publishing an unbound cache', async () => {
+  const authority = new MemoryRepository();
+  const view = sessionWindows(authority, () => null);
+  const load = vi.spyOn(authority, 'loadWorkspace');
+  load.mockRejectedValueOnce(Error('Export the retained copy.'));
+  await expect(view.loadWorkspace()).rejects.toThrow(
+    'Export the retained copy.',
+  );
+  await expect(view.loadWorkspace()).rejects.toThrow();
+  await expect(view.readStructure!()).rejects.toThrow();
+  view.workspaceIndex!.dispose();
+});

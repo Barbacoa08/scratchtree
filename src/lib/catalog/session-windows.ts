@@ -195,8 +195,13 @@ export function sessionWindows(
           { show: (source) => source.show(root) },
         );
       }
-      const token = binding();
-      return publish(await authority.loadWorkspace(), prior, token);
+      // A recovery-only Session owns no editable binding. Let the Session
+      // explain how to export that cache without ever presenting its rows.
+      const token = owner();
+      if (closed) throw inactiveSession();
+      const full = await authority.loadWorkspace();
+      if (!token) throw inactiveSession();
+      return publish(full, prior, token);
     },
     refreshWindow(page) {
       const prior = view;

@@ -20,6 +20,20 @@ SCRATCHTREE_WEB_TEST_BUILD=.projects/public-web-catalog-dist node tests/support/
 
 Open `http://127.0.0.1:4614` in a fresh, disposable browser profile. The standalone app starts empty. Use synthetic notes only. Keep this origin separate from the ordinary web editor. Its database, worker script, shell cache, and release manifest belong to the experiment. Never deploy the catalog build. The server provides development controls for tests.
 
+## Check the staging Session offline
+
+A staging build uses the same Session as the hosted editor with a window of notes for display. It keeps the existing V8 capacity limits. This test opens a fresh browser profile, blocks requests outside the loopback origin, and exercises 150 synthetic notes through editing, Search, Trash, reload, and backup replacement. The database host below has an intentionally invalid DNS label. No account, service connection, or deployment is needed.
+
+```sh
+SCRATCHTREE_STAGING_DATABASE_URL=https://invalid-synthetic-scratchtree-database-with-a-label-longer-than-63-characters.dexie.cloud \
+SCRATCHTREE_STAGING_ACCOUNT_URL=https://staging.example.invalid \
+SCRATCHTREE_STAGING_REGISTRATION=off pnpm build:staging-web
+SCRATCHTREE_WEB_TEST_BUILD=.projects/public-web-staging-dist \
+SCRATCHTREE_TEST_STAGING_SYNC=1 pnpm test:public-web tests/public-web/staging-windows.pw.ts
+```
+
+The [shared storage experiment](quota/README.md) tests the account allowance separately. It never writes to a provider database.
+
 ## Check the two workload sizes
 
 The file-transfer trials use the standalone editor and two isolated browser profiles. Allow space for several copies of the library and its export. Each command opts into one size.

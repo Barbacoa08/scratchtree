@@ -46,7 +46,13 @@ async function openProfile(signal: AbortSignal): Promise<WebWorkspace> {
       try {
         const { PersistentSession } = await import('../sync/session');
         const session = await PersistentSession.open({
-          ...profile,
+          ...(import.meta.env.MODE === 'public-web-staging'
+            ? {
+                ...profile,
+                present: (await import('../catalog/session-windows'))
+                  .sessionWindows,
+              }
+            : profile),
           files: backup,
           signal,
           prepareTransport: () => prepareSyncNetwork(profile.policy.id),
