@@ -14,7 +14,7 @@ async function repositoryMock(
   await page.exposeFunction('__clientErrorLoad', () => repo.loadWorkspace());
   await page.exposeFunction(
     '__clientErrorCheckpoint',
-    (...args: Parameters<Repository['checkpointDraft']>) =>
+    (...args: Parameters<typeof repo.checkpointDraft>) =>
       repo.checkpointDraft(...args),
   );
   await page.exposeFunction(

@@ -46,10 +46,14 @@ function timingSource() {
   };
 }
 
-export default defineConfig(({ mode }) => {
+export default defineConfig(({ mode, command }) => {
+  const nativeCatalog = mode === 'native-catalog';
+  if (nativeCatalog && command !== 'build')
+    throw Error('Catalog probes require an embedded disposable build.');
   const stagingWeb = mode === 'public-web-staging';
   const syncWeb = mode === 'public-web-sync';
-  const publicWeb = mode === 'public-web' || stagingWeb || syncWeb;
+  const catalog = mode === 'public-web-catalog';
+  const publicWeb = catalog || mode === 'public-web' || stagingWeb || syncWeb;
   if (mode === 'mac-sync' && process.platform !== 'darwin')
     throw Error('The direct-download sync profile requires macOS.');
   const nativeProbe = mode === 'native-sync-probe';
@@ -65,7 +69,10 @@ export default defineConfig(({ mode }) => {
   // SvelteKit's postbuild workers resolve this file again using MODE.
   // Keep their generated-file paths aligned with the initiating timing build.
   if (timing) process.env.MODE = mode;
-  const reporting = !timing && !staging ? diagnosticsConfig(process.env) : null;
+  const reporting =
+    !catalog && mode !== 'native-catalog' && !timing && !staging
+      ? diagnosticsConfig(process.env)
+      : null;
   return {
     define: {
       SCRATCHTREE_SYNC_PROFILE: JSON.stringify(account),
@@ -113,14 +120,14 @@ export default defineConfig(({ mode }) => {
         adapter: adapter({
           fallback: 'index.html',
           pages:
-            timing || stagingWeb || syncWeb
+            timing || stagingWeb || syncWeb || catalog || nativeCatalog
               ? `.projects/${mode}-dist`
               : publicWeb
                 ? 'public-web-dist'
                 : 'build',
         }),
         prerender: { entries: [] },
-        ...((publicWeb || timing) && {
+        ...((publicWeb || timing || nativeCatalog) && {
           serviceWorker: { register: false },
           version: { name: mode, pollInterval: 0 },
         }),

@@ -122,6 +122,22 @@ export const sync: SyncPort = {
   async retry() {
     setSync({ state: 'syncing' });
   },
+  async prepareCopyRecovery() {
+    return {
+      file: new Blob(['{"synthetic":"both copies"}']),
+      async archive() {
+        if (failRecovery) throw Error('Stale review');
+        setSync({
+          copyConflict: false,
+          copyResolved: true,
+          hasCopyArchives: true,
+        });
+      },
+    };
+  },
+  async exportCopyArchives() {
+    return { file: new Blob(['{"synthetic":"archived copies"}']) };
+  },
   async exportRecovery() {
     await recoveryDelay;
     if (failRecovery) throw new Error('Synthetic export failure');

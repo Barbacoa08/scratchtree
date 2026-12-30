@@ -55,10 +55,12 @@ function send(
 
 async function waitForWorker(
   worker: ServiceWorker,
-  target: 'installed' | 'activated',
+  target: 'installed' | 'activated' | 'shell',
 ) {
+  const container = target === 'shell' ? navigator.serviceWorker : undefined;
   const reached = () =>
     worker.state === 'activated' ||
+    (worker.state === 'activating' && container?.controller === worker) ||
     (target === 'installed' &&
       (worker.state === 'installed' || worker.state === 'activating'));
   if (reached()) return worker;
@@ -70,6 +72,7 @@ async function waitForWorker(
     function finish(error?: Error) {
       clearTimeout(timer);
       worker.removeEventListener('statechange', changed);
+      container?.removeEventListener('controllerchange', changed);
       if (error) reject(error);
       else resolve();
     }
@@ -79,6 +82,7 @@ async function waitForWorker(
         finish(new Error('Offline preparation did not finish.'));
     }
     worker.addEventListener('statechange', changed);
+    container?.addEventListener('controllerchange', changed);
     changed();
   });
   return worker;
@@ -91,11 +95,20 @@ function activated(registration: ServiceWorkerRegistration) {
   return waitForWorker(worker, 'activated');
 }
 
+// A reload during the first install can leave WebKit reporting "activating"
+// even on the worker controlling this page. Ask that worker directly for
+// release and cache evidence. Sync still waits for full activation.
+function shellWorker(registration: ServiceWorkerRegistration) {
+  return registration.active
+    ? waitForWorker(registration.active, 'shell')
+    : activated(registration);
+}
+
 export async function verifyWebPageRelease(): Promise<void> {
   if (!('serviceWorker' in navigator)) return;
   const registration = await navigator.serviceWorker.getRegistration('/');
   if (!registration?.active) return;
-  const current = await send(await activated(registration), 'version');
+  const current = await send(await shellWorker(registration), 'version');
   if (current !== releaseId()) {
     window.location.reload();
     throw new Error('Reopening the current app release.');
@@ -107,13 +120,17 @@ export async function prepareOfflineShell(): Promise<void> {
     throw new Error('Offline reopening is unavailable in this browser.');
   const container = navigator.serviceWorker;
   const existing = await container.getRegistration('/');
+  const script =
+    import.meta.env.MODE === 'public-web-catalog'
+      ? '/catalog-worker.js'
+      : '/offline-worker.js';
   const registration =
     existing ??
-    (await container.register('/offline-worker.js?first=' + releaseId(), {
+    (await container.register(script + '?first=' + releaseId(), {
       scope: '/',
       updateViaCache: 'none',
     }));
-  const worker = await activated(registration);
+  const worker = await shellWorker(registration);
   await send(worker, 'ready');
   if (container.controller !== worker)
     throw new Error('Reopen this tab to finish offline preparation.');

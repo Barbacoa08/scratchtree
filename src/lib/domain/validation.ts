@@ -11,8 +11,8 @@ import {
   type Item,
   type NoteGroup,
 } from './notes';
-import { hierarchyIndex, composeOwner, scopeIndex } from './hierarchy';
-const bytes = (s: string) => new TextEncoder().encode(s).length;
+import { composeOwner, scopeIndex } from './hierarchy';
+import { fitsUtf8 } from './utf8';
 const record = (v: unknown): v is Record<string, unknown> =>
   !!v && typeof v === 'object' && !Array.isArray(v);
 const fields = (v: Record<string, unknown>, keys: string[]) =>
@@ -72,7 +72,7 @@ function validNoteGroups(value: unknown, items: ReadonlyMap<string, Item>) {
 export function validateSnapshot(value: unknown): WorkspaceSnapshot | AppError {
   const snapshot = validateSnapshotStructure(value);
   if ('code' in snapshot) return snapshot;
-  if (bytes(JSON.stringify(snapshot)) > MAX_ENVELOPE)
+  if (!fitsUtf8(JSON.stringify(snapshot), MAX_ENVELOPE))
     return invalid(
       'Backup exceeds the 10 MiB capacity. The original is retained.',
     );
@@ -98,8 +98,11 @@ export function validateSnapshotStructure(
     s.drafts.length > 40002
   )
     return invalid();
+  const items = s.items as Item[];
   const ids = new Set<string>();
-  for (const x of s.items) {
+  const index = new Map<string, Item>();
+  let hasParents = false;
+  for (const x of items) {
     if (
       !record(x) ||
       !fields(x, [
@@ -121,7 +124,7 @@ export function validateSnapshotStructure(
       (x.parentId !== null && !uuid(x.parentId)) ||
       !['note', 'tree'].includes(x.kind as string) ||
       typeof x.markdown !== 'string' ||
-      bytes(x.markdown) > MAX_SOURCE ||
+      !fitsUtf8(x.markdown, MAX_SOURCE) ||
       typeof x.done !== 'boolean' ||
       (x.color !== null &&
         !COLORS.includes(x.color as (typeof COLORS)[number])) ||
@@ -135,22 +138,24 @@ export function validateSnapshotStructure(
     )
       return invalid();
     ids.add(x.id.toLowerCase());
+    index.set(x.id, x);
+    if (x.parentId !== null) hasParents = true;
   }
-  const items = s.items as Item[];
-  let index: Map<string, Item>;
+  // scopeIndex already validates every parent edge and cycle. A root-only
+  // library has no edges to check, and explicit deletions are all Trash roots.
+  let scopes: ReturnType<typeof scopeIndex> | undefined;
   try {
-    index = hierarchyIndex(items);
+    if (hasParents) scopes = scopeIndex(items);
   } catch {
     return invalid();
   }
   if (Object.hasOwn(s, 'groups') && !validNoteGroups(s.groups, index))
     return invalid();
-  const scopes = scopeIndex(items);
-  const ranks = new Set<string>();
+  const ranks = new Map<string, Set<number>>();
   for (const x of items) {
     if (
       x.deletedAt !== null
-        ? x.parentId !== null && scopes.get(x.parentId) !== 'trash'
+        ? x.parentId !== null && scopes?.get(x.parentId) !== 'trash'
         : x.restoreParentId !== null || x.restoreIndex !== null
     )
       return invalid();
@@ -159,13 +164,14 @@ export function validateSnapshotStructure(
       (x.restoreIndex === null || !index.has(x.restoreParentId))
     )
       return invalid();
-    const rank = JSON.stringify([
-      x.parentId,
-      x.parentId === null ? (x.deletedAt !== null ? 'trash' : 'live') : null,
-      x.position,
-    ]);
-    if (ranks.has(rank)) return invalid();
-    ranks.add(rank);
+    // Only roots split their sibling positions between live and Trash.
+    // Neither name can collide with a parent UUID.
+    const owner = x.parentId ?? (x.deletedAt === null ? 'live' : 'trash');
+    const siblings = ranks.get(owner);
+    if (siblings) {
+      if (siblings.has(x.position)) return invalid();
+      siblings.add(x.position);
+    } else ranks.set(owner, new Set([x.position]));
   }
   const keys = new Set<string>();
   for (const d of s.drafts) {
@@ -175,7 +181,7 @@ export function validateSnapshotStructure(
       typeof d.key !== 'string' ||
       keys.has(d.key.toLowerCase()) ||
       typeof d.markdown !== 'string' ||
-      bytes(d.markdown) > MAX_SOURCE ||
+      !fitsUtf8(d.markdown, MAX_SOURCE) ||
       !integer(d.revision) ||
       !integer(d.updatedAt)
     )
@@ -189,12 +195,14 @@ export function validateSnapshotStructure(
       return invalid();
     keys.add(d.key.toLowerCase());
   }
-  if (
-    !Array.isArray(s.undoDeleteIds) ||
-    s.undoDeleteIds.length > items.length ||
-    new Set(s.undoDeleteIds).size !== s.undoDeleteIds.length ||
-    s.undoDeleteIds.some((id) => !uuid(id) || index.get(id)?.deletedAt == null)
-  )
+  if (!Array.isArray(s.undoDeleteIds) || s.undoDeleteIds.length > items.length)
     return invalid();
+  // Visit sparse slots too. JSON would encode each hole as a null reference.
+  const deleted = new Set<string>();
+  for (const id of s.undoDeleteIds) {
+    if (!uuid(id) || deleted.has(id) || index.get(id)?.deletedAt == null)
+      return invalid();
+    deleted.add(id);
+  }
   return s as unknown as WorkspaceSnapshot;
 }

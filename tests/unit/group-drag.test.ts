@@ -88,3 +88,49 @@ it('rechecks sidebar destination visibility on the latest snapshot when dropping
     drag.drop(after, home, '', ids[2], 'inside', [siblingDragType], token),
   ).toBeNull();
 });
+
+it('resolves a drop against the entire sibling order, including the unloaded selection and prefix', () => {
+  const drag = new SiblingDrag();
+  const partial: WorkspaceSnapshot = {
+    ...snapshot,
+    items: snapshot.items.slice(3),
+    window: {
+      epoch: 'test',
+      revision: 1,
+      generation: 1,
+      location: home,
+      order: ids,
+      trash: [],
+    },
+  };
+  const token = drag.begin([ids[1], ids[4]], home);
+  expect(
+    drag.drop(partial, home, '', ids[3], 'before', [siblingDragType], token),
+  ).toEqual({ ids: [ids[1], ids[4]], group: home, toIndex: 2 });
+});
+it('sidebar drag uses navigation headers for a tree whose card is not mounted', () => {
+  const drag = new SiblingDrag();
+  const { markdown, ...header } = item({
+    id: ids[4],
+    kind: 'tree',
+    position: 4,
+  });
+  const partial: WorkspaceSnapshot = {
+    ...snapshot,
+    items: snapshot.items.slice(0, 1),
+    window: {
+      epoch: 'test',
+      revision: 1,
+      generation: 1,
+      location: home,
+      order: ids,
+      trash: [],
+      navigation: [{ ...header, label: markdown }],
+    },
+  };
+  const token = drag.begin(ids[0], home);
+  expect(
+    drag.drop(partial, home, '', ids[4], 'inside', [siblingDragType], token)
+      ?.group,
+  ).toEqual({ ...home, itemId: ids[4] });
+});

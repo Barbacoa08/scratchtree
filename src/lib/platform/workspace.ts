@@ -54,6 +54,8 @@ export interface TransitionLocation {
   promoteDestination: boolean;
   /** Require this Search result to remain in the destination through the transition. */
   expectedChildId?: string;
+  /** Optional page hint. Unlike a result reveal, it may be stale. */
+  windowFocus?: string;
 }
 export type StructuralItem = Pick<
   import('../domain/notes').Item,
@@ -99,8 +101,32 @@ export interface RemoteRefresh {
   removedIds: string[];
   originEpoch: string;
 }
+/** Retain one indexed result and its draft without moving the composer. */
+export interface WindowEdit {
+  id: string;
+  parentId: string | null;
+}
+export interface WindowHydration {
+  snapshot: WorkspaceSnapshot;
+  /** Publish the presentation synchronously after confirming view ownership. */
+  accept(): void;
+}
 export interface Repository {
+  readonly structuralPolicy?: import('../domain/items').StructuralPolicy;
+  readonly workspaceIndex?: import('../workspace/workspace-index').WorkspaceIndex;
+  /** Read authoritative structural evidence at the captured generation. */
+  readStructure?(expectedGeneration?: number): Promise<WorkspaceSnapshot>;
+  /** Read exact visible rows without changing the accepted window. */
+  hydrateWindow?(
+    snapshot: WorkspaceSnapshot,
+    ids: string[],
+    edit?: WindowEdit,
+  ): Promise<WindowHydration>;
   readonly cleanupFailed?: boolean;
+  captureGroupHistory?(
+    command: import('../domain/groups').GroupCommand,
+    expectedGeneration?: number,
+  ): Promise<import('../domain/groups').GroupHistoryEdit | null>;
   changeGroups(
     command: import('../domain/groups').GroupCommand,
     attempt?: import('../domain/groups').GroupWriteAttempt,
@@ -110,20 +136,31 @@ export interface Repository {
   refreshFromRemote?(buffers: RemoteBuffer[]): Promise<RemoteRefresh>;
   loadWorkspace(): Promise<WorkspaceSnapshot>;
   /** Read the current bound epoch without adopting a replacement. */
-  readBoundWorkspace?(epoch: string): Promise<WorkspaceSnapshot>;
+  readBoundWorkspace?(
+    epoch: string,
+    captureId?: string,
+  ): Promise<WorkspaceSnapshot>;
   checkpointDraft(
     key: string,
     markdown: string,
     revision: number,
+    waiting?: readonly CaptureItem[],
   ): Promise<WorkspaceSnapshot>;
-  discardDraft(key: string): Promise<WorkspaceSnapshot>;
+  discardDraft(
+    key: string,
+    expectedRevision?: number,
+  ): Promise<WorkspaceSnapshot>;
   saveItemSource(
     id: string,
     markdown: string,
     draft: DraftAck,
   ): Promise<WorkspaceSnapshot>;
+  /** Begin a short local checkpoint before the first capture enters the write queue. */
+  reserveCapture?(request: CaptureItem): Promise<void>;
   /** Retain submitted source independently of the writable composer draft. */
   protectCapture?(request: CaptureItem): Promise<void>;
+  /** Record the in-memory correction. Keep its protection until durable replacement. */
+  markCaptureReturned?(request: CaptureItem, revision: number): void;
   captureItem(request: CaptureItem): Promise<WorkspaceSnapshot>;
   createChildTree(request: CreateChildTree): Promise<WorkspaceSnapshot>;
   promoteItem(id: string): Promise<WorkspaceSnapshot>;
@@ -138,14 +175,26 @@ export interface Repository {
   restoreItem(id: string): Promise<WorkspaceSnapshot>;
   undoDelete(request: UndoDeleteRequest): Promise<WorkspaceSnapshot>;
   applyHistory(request: HistoryRequest): Promise<WorkspaceSnapshot>;
-  setItemDone(id: string, done: boolean): Promise<WorkspaceSnapshot>;
-  setItemsDone(ids: string[], done: boolean): Promise<WorkspaceSnapshot>;
+  /** Resolve a toggle using all captured targets at the saved content revision. */
+  completionTarget?(ids: string[], expectedRevision: number): Promise<boolean>;
+  setItemDone(
+    id: string,
+    done: boolean,
+    operationId?: string,
+  ): Promise<WorkspaceSnapshot>;
+  setItemsDone(
+    ids: string[],
+    done: boolean,
+    operationId?: string,
+  ): Promise<WorkspaceSnapshot>;
   setItemColor(
     id: string,
     color: ColorToken | null,
+    operationId?: string,
   ): Promise<WorkspaceSnapshot>;
   reorderItem(request: ReorderItem): Promise<WorkspaceSnapshot>;
   exportBackup(): Promise<string | null>;
+  exportPreviousNotes?(): Promise<string | null>;
   previewRestore(): Promise<RestorePreview | null>;
   confirmRestore(
     token: string,

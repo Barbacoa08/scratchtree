@@ -1,4 +1,9 @@
-import { retainRawBuffers, readRawBuffers } from '../../src/lib/sync/recovery';
+import { setActivation } from '../../src/lib/sync/detached';
+import {
+  ordinaryRecovery,
+  retainRawBuffers,
+  readRawBuffers,
+} from '../../src/lib/sync/recovery';
 import { WorkspaceController } from '../../src/lib/workspace/controller';
 import { groupRowId } from '../../src/lib/sync/group-metadata';
 import { digest } from '../../src/lib/sync/intents';
@@ -257,6 +262,768 @@ export async function run(scenario: string) {
       const recovered = await retiredSources();
       for (const value of ['queued A', 'queued B', 'next draft'])
         assert(recovered.includes(value), 'missing raw input ' + value);
+    } else if (scenario === 'local-capture-interruption') {
+      repo = new DexieRepository(db, files, undefined, true);
+      const c = new WorkspaceController(repo);
+      await c.start();
+      const epoch = await repo.getEpoch();
+      const apply = repo.captureItem.bind(repo);
+      let release!: () => void, entered!: () => void;
+      const gate = new Promise<void>((resume) => (release = resume));
+      const entering = new Promise<void>((start) => (entered = start));
+      repo.captureItem = async (request) => {
+        entered();
+        await gate;
+        return apply(request);
+      };
+      const source = '**original** 雪\r\n🌲';
+      c.editSource(source);
+      const first = c.submit('compose');
+      await entering;
+      const request = first.capture!;
+      const peerDb = new ScratchtreeDatabase({ name });
+      const peer = new DexieRepository(peerDb, files, undefined, true);
+      try {
+        const opened = await peer.loadWorkspace();
+        assert(
+          !opened.items.length,
+          'a protected submission is not a saved note',
+        );
+        await peer.exportBackup();
+        const backup = validateCloudBackup(written!);
+        assert(!('code' in backup), 'valid interrupted backup');
+        const alternatives = backup.device.recovery.filter(
+          (r) =>
+            r.kind === 'source' &&
+            r.itemId === request.id &&
+            r.originEpoch === epoch &&
+            r.markdown === source,
+        );
+        assert(
+          alternatives.length === 1,
+          'first capture must already be recoverable before application',
+        );
+        await peer.checkpointDraft(
+          'compose',
+          'newer',
+          request.draft.revision + 1,
+        );
+      } finally {
+        release();
+        peer.close();
+      }
+      assert(await first.saved, 'saved');
+      assert(
+        c.state.snapshot.items.length === 1 &&
+          c.state.snapshot.items[0].markdown === source,
+        'one exact note',
+      );
+      assert(
+        c.state.snapshot.drafts[0]?.markdown === 'newer',
+        'newer draft survives',
+      );
+      assert(!(await db.recovery.count()), 'exact receipt cleared');
+      c.dispose();
+    } else if (scenario === 'local-capture-transaction') {
+      repo = new DexieRepository(db, files, undefined, true);
+      await repo.loadWorkspace();
+      const epoch = await repo.getEpoch();
+      const source = 'a pending note';
+      const request = {
+        id: id(1),
+        markdown: source,
+        location: root,
+        draft: { key: 'compose', revision: 3 },
+      };
+      let journals = 0;
+      db.pending.hook('creating', () => {
+        journals++;
+      });
+      const fail = () => {
+        throw Error('injected order failure');
+      };
+      db.orders.hook('creating', fail);
+      await rejects(() => repo.captureItem(request), 'injected order failure');
+      db.orders.hook('creating').unsubscribe(fail);
+      assert(
+        !(await db.notes.count()) && !(await db.orders.count()),
+        'no partial capture',
+      );
+      const recovered = await repo.loadWorkspace();
+      assert(
+        !recovered.items.length,
+        'reopening does not accept a failed capture',
+      );
+      assert(
+        (await ordinaryRecovery(db)).buffers.some(
+          (r) => r.captureId === id(1) && r.markdown === source,
+        ),
+        'failed source retained',
+      );
+      await repo.captureItem(request);
+      const result = await repo.captureItem(request);
+      assert(
+        !journals,
+        'never-bound capture must not prepare a shared journal',
+      );
+      assert(
+        result.items.length === 1 && result.items[0].markdown === source,
+        'exact retry',
+      );
+      assert(
+        !(await db.recovery.count()) &&
+          !(await db.pending.count()) &&
+          !(await db.witnesses.count()),
+        'no duplicate residue',
+      );
+      await rejects(() =>
+        repo.captureItem({ ...request, markdown: 'collision' }),
+      );
+      assert(
+        (await db.notes.get([epoch, id(1)]))?.markdown === source,
+        'conflict leaves the note intact',
+      );
+    } else if (scenario === 'local-transition-atomic') {
+      repo = new DexieRepository(db, files, undefined, true);
+      await repo.loadWorkspace();
+      await capture(1, 'first');
+      await capture(2, 'next');
+      const epoch = await repo.getEpoch();
+      const a = { scope: 'live' as const, itemId: id(1) },
+        b = { scope: 'live' as const, itemId: id(2) };
+      const transition = { from: a, to: b, promoteDestination: true };
+      const inspect = async () =>
+        (await db.notes.where('epoch').equals(epoch).toArray())
+          .sort((x, y) => x.id.localeCompare(y.id))
+          .map((x) => x.kind)
+          .join(',');
+      let admitted = 0;
+      db.pending.hook('creating', () => {
+        admitted++;
+      });
+      await repo.transitionLocation({
+        from: root,
+        to: a,
+        promoteDestination: true,
+      });
+      assert((await inspect()) === 'tree,note', 'destination was not promoted');
+      const fail = () => {
+        throw Error('Interrupted transition');
+      };
+      db.device.hook('updating', fail);
+      await rejects(() => repo.transitionLocation(transition));
+      db.device.hook('updating').unsubscribe(fail);
+      assert((await inspect()) === 'tree,note', 'partial transition');
+      await repo.transitionLocation(transition);
+      assert(
+        (await inspect()) === 'note,tree',
+        'missing atomic promotion and demotion',
+      );
+      const refreshed = await repo.transitionLocation(transition);
+      assert(
+        refreshed.items.find((x) => x.id === id(2))?.kind === 'tree',
+        'repeat changed destination',
+      );
+      await rejects(() =>
+        repo.transitionLocation({
+          from: b,
+          to: root,
+          promoteDestination: false,
+          expectedChildId: id(3),
+        }),
+      );
+      assert(
+        (await inspect()) === 'note,tree',
+        'missing target demoted the origin',
+      );
+      assert(
+        !admitted && !(await db.pending.count()),
+        'unexpected full local admission',
+      );
+      await db.libraries.put({ id: 'local', epoch: crypto.randomUUID() });
+      await rejects(() =>
+        repo.transitionLocation({
+          from: b,
+          to: root,
+          promoteDestination: false,
+        }),
+      );
+      assert((await inspect()) === 'note,tree', 'retired epoch was changed');
+    } else if (scenario === 'local-retention-rollback') {
+      const epoch = await repo.getEpoch();
+      const total = 600;
+      const ids = Array.from({ length: total }, (_, i) => id(i + 1));
+      await db.notes.bulkAdd(
+        ids.map((id) => ({
+          epoch,
+          id,
+          kind: 'note' as const,
+          markdown: 'old ' + id,
+          createdAt: 1,
+          updatedAt: 1,
+          done: false,
+          color: null,
+          placement: {
+            parentId: null,
+            deletedAt: 1,
+            restoreIndex: null,
+            restoreParentId: null,
+          },
+        })),
+      );
+      await db.orders.put({
+        id: 'root:trash',
+        scope: 'trash',
+        parentId: null,
+        epoch,
+        ids,
+      });
+      const fail = () => {
+        if (++created === 440) throw Error('Interrupted purge');
+      };
+      let created = 0;
+      repo = new DexieRepository(db, files, undefined, true);
+      db.purges.hook('creating', fail);
+      const before = await repo.loadWorkspace();
+      assert(
+        created === 440 && repo.cleanupFailed && before.items.length === total,
+        'failure not surfaced',
+      );
+      repo.close();
+      db = new ScratchtreeDatabase({ name });
+      assert(
+        (await db.purges.count()) === 0 && (await db.notes.count()) === total,
+        'partial purge',
+      );
+      assert(
+        (await db.orders.get([epoch, 'root:trash']))?.ids.join() === ids.join(),
+        'partial order',
+      );
+      repo = new DexieRepository(db, files, undefined, true);
+      const after = await repo.loadWorkspace();
+      const facts = new Set((await db.purges.toArray()).map((x) => x.id));
+      assert(
+        !repo.cleanupFailed &&
+          !after.items.length &&
+          !(await db.notes.count()) &&
+          facts.size === total &&
+          ids.every((x) => facts.has(x)),
+        'incomplete retry',
+      );
+      assert(
+        !(await db.orders.get([epoch, 'root:trash'])),
+        'stale trash order',
+      );
+    } else if (scenario === 'local-capture-retention') {
+      repo = new DexieRepository(db, files, undefined, true);
+      await repo.loadWorkspace();
+      const epoch = await repo.getEpoch();
+      await capture(1, 'expired owner', trash);
+      const old = (await db.notes.get([epoch, id(1)]))!;
+      await db.notes.put({
+        ...old,
+        createdAt: 1,
+        updatedAt: 1,
+        placement: { ...old.placement, deletedAt: 1 },
+      });
+      const request = {
+        location: { scope: 'trash' as const, itemId: id(1) },
+        id: id(2),
+        markdown: 'child',
+        draft: { key: 'compose:' + id(1), revision: 1 },
+      };
+      await repo.reserveCapture(request);
+      const peer = new DexieRepository(
+        new ScratchtreeDatabase({ name }),
+        files,
+        undefined,
+        true,
+      );
+      try {
+        assert(
+          (await peer.loadWorkspace()).items.length === 1,
+          'reserved composer protects expired owner',
+        );
+        await repo.captureItem(request);
+      } finally {
+        peer.close();
+      }
+    } else if (
+      scenario === 'local-capture-purge' ||
+      scenario === 'local-capture-split-export'
+    ) {
+      const { createBrowserBackupFiles } =
+        await import('../../src/lib/platform/browser-backup-files');
+      const browser = createBrowserBackupFiles(db);
+      repo = new DexieRepository(db, browser, undefined, true);
+      await repo.loadWorkspace();
+      const epoch = await repo.getEpoch();
+      await capture(1, 'owner');
+      const owner = (await db.notes.get([epoch, id(1)]))!;
+      await db.notes.bulkAdd(
+        Array.from({ length: 9 }, (_, n) => ({
+          ...owner,
+          id: id(10 + n),
+          markdown: 'a'.repeat(MAX_SOURCE),
+        })),
+      );
+      const request = {
+        location: { scope: 'live' as const, itemId: id(1) },
+        id: id(2),
+        markdown: 'b'.repeat(MAX_SOURCE),
+        draft: { key: 'compose:' + id(1), revision: 1 },
+      };
+      await repo.reserveCapture(request);
+      if (scenario === 'local-capture-purge') {
+        await db.notes.delete([epoch, id(1)]);
+        await db.purges.add({ id: id(1), epoch, purgedAt: Date.now() });
+        await repo.refreshFromRemote([
+          {
+            ...request.draft,
+            markdown: request.markdown,
+            captureId: request.id,
+          },
+        ]);
+        assert(
+          (await repo.loadWorkspace()).items.length === 9,
+          'still usable after purge',
+        );
+        assert(
+          (await ordinaryRecovery(db)).buffers.length === 1,
+          'one retained input',
+        );
+      } else {
+        const state: {
+          download?: { url: string } | null;
+          overflowRecovery?: { url: string };
+        } = {};
+        const stop = browser.subscribe((next) => Object.assign(state, next));
+        try {
+          await repo.exportBackup();
+          assert(
+            state.download && state.overflowRecovery,
+            'normal backup and separate recovery offered',
+          );
+          const backup = validateCloudBackup(
+            await (await fetch(state.download.url)).text(),
+          );
+          const recovery = await (
+            await fetch(state.overflowRecovery.url)
+          ).json();
+          assert(
+            !('code' in backup) && backup.library.items.length === 10,
+            'saved data export remains restorable',
+          );
+          assert(
+            recovery.format === 'scratchtree-recovery' &&
+              recovery.buffers[0].markdown === request.markdown,
+            'separate recovery contains checkpoint',
+          );
+        } finally {
+          stop();
+        }
+      }
+      browser.dispose();
+    } else if (
+      scenario === 'local-checkpoint-full' ||
+      scenario === 'local-checkpoint-full-with-draft'
+    ) {
+      const draftBacked = scenario === 'local-checkpoint-full-with-draft';
+      repo = new DexieRepository(db, files, undefined, true);
+      await repo.loadWorkspace();
+      await capture(20, 's'.repeat(MAX_SOURCE));
+      const epoch = await repo.getEpoch();
+      const savedNote = (await db.notes.get([epoch, id(20)]))!;
+      await db.notes.bulkAdd(
+        Array.from({ length: 8 }, (_, n) => ({ ...savedNote, id: id(21 + n) })),
+      );
+      const oldRecovery = {
+        id: id(30),
+        kind: 'source' as const,
+        itemId: id(31),
+        markdown: 'an unrelated earlier submission',
+        originEpoch: epoch,
+        recordedAt: Date.now(),
+        reason: 'unknown' as const,
+      };
+      await db.recovery.add(oldRecovery);
+      for (let n = 0; n < 10; n++)
+        await repo.reserveCapture({
+          location: root,
+          id: id(n + 1),
+          markdown: 'a'.repeat(MAX_SOURCE - (n === 9 ? 8192 : 0)),
+          draft: { key: 'compose', revision: n + 1 },
+        });
+      const request = {
+        location: root,
+        id: id(15),
+        markdown: 'b'.repeat(768 * 1024),
+        draft: { key: 'compose', revision: 12 },
+      };
+      await rejects(
+        () => repo.reserveCapture(request),
+        'Local input recovery is full. Your visible input is retained.',
+      );
+      if (draftBacked) {
+        await repo.checkpointDraft(
+          request.draft.key,
+          request.markdown,
+          request.draft.revision,
+        );
+        await rejects(
+          () =>
+            repo.captureItem({
+              ...request,
+              markdown: 'c' + request.markdown.slice(1),
+            }),
+          'Backup exceeds the 10 MiB capacity.',
+        );
+        await rejects(
+          () =>
+            repo.captureItem({
+              ...request,
+              draft: { ...request.draft, revision: request.draft.revision - 1 },
+            }),
+          'Backup exceeds the 10 MiB capacity.',
+        );
+      }
+      const fail = () => {
+        throw new Error('injected capture failure');
+      };
+      db.notes.hook('creating', fail);
+      try {
+        await rejects(
+          () => repo.captureItem(request),
+          'injected capture failure',
+        );
+      } finally {
+        db.notes.hook('creating').unsubscribe(fail);
+      }
+      const reopened = await repo.loadWorkspace();
+      assert(
+        reopened.items.length === 9,
+        'failed save leaves the library usable',
+      );
+      if (draftBacked) {
+        assert(
+          reopened.drafts.length === 1 &&
+            reopened.drafts[0].key === request.draft.key &&
+            reopened.drafts[0].revision === request.draft.revision &&
+            reopened.drafts[0].markdown === request.markdown,
+          'interrupted fallback keeps the exact draft recoverable',
+        );
+      } else {
+        const interrupted = await ordinaryRecovery(db);
+        assert(
+          interrupted.recovery.some(
+            (row) =>
+              row.kind === 'source' &&
+              row.itemId === request.id &&
+              row.markdown === request.markdown,
+          ),
+          'interrupted fallback keeps the exact source recoverable',
+        );
+      }
+      const saved = await repo.captureItem(request);
+      assert(
+        saved.items.length === 10 &&
+          !saved.drafts.length &&
+          saved.items.find((item) => item.id === request.id)?.markdown ===
+            request.markdown,
+        'full reserve still allows a valid save',
+      );
+      const archive = await ordinaryRecovery(db);
+      assert(
+        archive.buffers.length === 10 &&
+          archive.buffers.every(
+            (row) =>
+              row.captureId === id(row.revision) &&
+              row.markdown ===
+                'a'.repeat(MAX_SOURCE - (row.revision === 10 ? 8192 : 0)),
+          ),
+        'old protective rows never evicted',
+      );
+      assert(
+        archive.recovery.length === 1 &&
+          archive.recovery[0].id === oldRecovery.id &&
+          'markdown' in archive.recovery[0] &&
+          archive.recovery[0].markdown === oldRecovery.markdown &&
+          !(await db.pending.count()),
+        'only the acknowledged source checkpoint is retired',
+      );
+    } else if (scenario === 'local-capture-overflow') {
+      repo = new DexieRepository(db, files, undefined, true);
+      await repo.loadWorkspace();
+      const epoch = await repo.getEpoch();
+      const now = Date.now();
+      await db.notes.bulkAdd(
+        Array.from({ length: 9 }, (_, n) => ({
+          id: id(10 + n),
+          epoch,
+          kind: 'note' as const,
+          color: null,
+          done: false,
+          createdAt: now,
+          updatedAt: now,
+          markdown: 'a'.repeat(MAX_SOURCE),
+          placement: {
+            parentId: null,
+            restoreParentId: null,
+            deletedAt: null,
+            restoreIndex: null,
+          },
+        })),
+      );
+      const request = {
+        location: root,
+        id: id(5),
+        markdown: 'b'.repeat(MAX_SOURCE),
+        draft: { key: 'compose', revision: 1 },
+      };
+      await rejects(
+        () => repo.captureItem(request),
+        'Backup exceeds the 10 MiB capacity.',
+      );
+      const reopened = await repo.loadWorkspace();
+      assert(
+        reopened.items.length === 9,
+        'uncommitted overflow cannot lock out saved notes',
+      );
+      const archive = await ordinaryRecovery(db);
+      assert(
+        archive.buffers.some(
+          (row) =>
+            row.captureId === request.id && row.markdown === request.markdown,
+        ),
+        'overflow input in recovery export',
+      );
+      await rejects(() => repo.readTransfer());
+      await db.notes.delete([epoch, id(10)]);
+      await repo.captureItem(request);
+      assert(
+        !(await ordinaryRecovery(db)).buffers.length,
+        'recovered after freeing space',
+      );
+    } else if (scenario === 'local-capture-restore') {
+      repo = new DexieRepository(db, files, undefined, true);
+      await repo.loadWorkspace();
+      const request = {
+        location: root,
+        id: id(5),
+        markdown: 'late text',
+        draft: { key: 'compose', revision: 1 },
+      };
+      read = encodeCloudBackup({
+        library: { items: [], purgedIds: [] },
+        device: { drafts: [], undoDeleteIds: [], recovery: [] },
+      });
+      const preview = await repo.previewRestore();
+      assert(preview, 'valid preview');
+      files.writeSafety = () => repo.reserveCapture(request);
+      await rejects(() => repo.confirmRestore(preview.token, true));
+      assert(
+        (await ordinaryRecovery(db)).buffers[0]?.markdown === request.markdown,
+        'interrupted restore protects new text',
+      );
+      files.writeSafety = async () => {};
+      await repo.confirmRestore(preview.token, true);
+      const archive = await ordinaryRecovery(db);
+      assert(
+        !archive.buffers.length &&
+          archive.recovery.some(
+            (r) => r.kind === 'source' && r.markdown === request.markdown,
+          ),
+        'restore retains protected text',
+      );
+    } else if (scenario === 'local-capture-activation') {
+      repo = new DexieRepository(db, files, undefined, true);
+      await repo.loadWorkspace();
+      const request = {
+        location: root,
+        id: id(5),
+        markdown: 'late text',
+        draft: { key: 'compose', revision: 1 },
+      };
+      const next = {
+        version: 1 as const,
+        mode: 'attached' as const,
+        account: 'a'.repeat(64),
+        cleanupNeeded: false,
+        baseline: null,
+      };
+      const prior = await repo.readTransfer();
+      const cache = new ScratchtreeDatabase({ name: name + '-handoff' });
+      const destination = new DexieRepository(cache, files, next.account);
+      try {
+        await repo.reserveCapture(request);
+        await rejects(() =>
+          repo.finishTransfer(prior, next, cache, prior.epoch, async () => {
+            throw Error('stale install');
+          }),
+        );
+        const ready = await repo.readTransfer();
+        await new Promise((resolve) => setTimeout(resolve, 10));
+        await rejects(
+          () =>
+            repo.finishTransfer(ready, next, cache, ready.epoch, async () => {
+              throw Error('install failed');
+            }),
+          'install failed',
+        );
+        assert(
+          !(await db.device.get('session-activation')) &&
+            (await ordinaryRecovery(db)).buffers.length === 1,
+          'aborted cache activation rolls back checkpoint removal',
+        );
+        await repo.finishTransfer(ready, next, cache, ready.epoch, (h) =>
+          destination.adoptTransfer(null, ready, [], h),
+        );
+        assert(
+          !(await ordinaryRecovery(db)).buffers.length &&
+            !!(await db.device.get('session-activation')),
+          'fresh transfer retires the captured request',
+        );
+        await rejects(() => repo.captureItem(request));
+      } finally {
+        await cache.delete();
+      }
+    } else if (scenario === 'device-observer') {
+      const { SyncEngine } = await import('../../src/lib/sync/engine');
+      const peer = new ScratchtreeDatabase({ name });
+      const epoch = await repo.getEpoch();
+      await peer.drafts.put({
+        key: 'compose',
+        epoch,
+        markdown: 'first',
+        updatedAt: 1,
+        revision: 1,
+      });
+      let materialized = 0,
+        turns = 0;
+      const read = <T>(row: T) => {
+        materialized++;
+        return row;
+      };
+      db.drafts.hook('reading', read);
+      db.recovery.hook('reading', read);
+      const engine = new SyncEngine({
+        db,
+        repository: repo,
+        files,
+        serialize: async () => {
+          turns++;
+          return undefined as never;
+        },
+        onInvalidation: () => {},
+      });
+      try {
+        engine.start();
+        await new Promise((resolve) => setTimeout(resolve, 150));
+        const prior = turns;
+        await peer.drafts.update([epoch, 'compose'], {
+          markdown: 'edited',
+          revision: 2,
+        });
+        for (let n = 0; n < 100 && turns === prior; n++)
+          await new Promise((resolve) => setTimeout(resolve, 10));
+        assert(turns > prior, 'same-key device update triggers assessment');
+        assert(!materialized, 'observer must not read stored draft bodies');
+      } finally {
+        engine.close();
+        peer.close();
+      }
+    } else if (scenario === 'local-capture-handoff') {
+      repo = new DexieRepository(db, files, undefined, true);
+      await repo.loadWorkspace();
+      const request = {
+        location: root,
+        id: id(5),
+        markdown: 'held',
+        draft: { key: 'compose', revision: 1 },
+      };
+      await repo.reserveCapture(request);
+      await rejects(() =>
+        repo.reserveCapture({ ...request, markdown: 'replacement' }),
+      );
+      await rejects(() =>
+        setActivation(db, {
+          version: 1,
+          mode: 'attached',
+          account: 'a'.repeat(64),
+          cleanupNeeded: false,
+          baseline: null,
+        }),
+      );
+      assert(
+        !(await db.device.get('session-activation')),
+        'new input blocks stale sign-in handoff',
+      );
+      const transfer = await repo.readTransfer();
+      assert(
+        transfer.backup.device.recovery.some(
+          (r) => r.kind === 'source' && r.markdown === 'held',
+        ),
+        'captured in transfer',
+      );
+      await repo.captureItem(request);
+      assert(
+        !(await db.recovery.count()),
+        'successful replay consumes provisional source',
+      );
+    } else if (scenario === 'local-capture-abandoned') {
+      repo = new DexieRepository(db, files, undefined, true);
+      await repo.loadWorkspace();
+      const request = {
+        location: root,
+        id: id(7),
+        markdown: 'protected',
+        draft: { key: 'compose', revision: 1 },
+      };
+      await repo.reserveCapture(request);
+      await repo.exportBackup();
+      const backup = validateCloudBackup(written!);
+      assert(
+        !('code' in backup) &&
+          backup.device.recovery.some(
+            (r) =>
+              r.kind === 'source' &&
+              r.itemId === request.id &&
+              r.markdown === 'protected',
+          ),
+        'unapplied input exported',
+      );
+      await repo.loadWorkspace();
+      await rejects(() =>
+        repo.captureItem({ ...request, markdown: 'silent replacement' }),
+      );
+      await repo.captureItem(request);
+      await repo.captureItem(request);
+      assert(
+        (await db.notes.count()) === 1 && !(await db.recovery.count()),
+        'exact retry accepted once',
+      );
+    } else if (scenario === 'local-capture-binding') {
+      repo = new DexieRepository(db, files, undefined, true);
+      await repo.loadWorkspace();
+      await attach();
+      await rejects(() => capture(1));
+      assert(
+        !(await db.notes.count()) &&
+          !(await db.pending.count()) &&
+          !(await db.recovery.count()),
+        'no work entered an attached profile',
+      );
+      await db.device.delete('session-activation');
+      const epoch = await repo.getEpoch();
+      await db.libraries.put({ id: 'local', epoch: crypto.randomUUID() });
+      await rejects(() => capture(2));
+      assert(
+        !(await db.notes.count()) &&
+          !(await db.pending.count()) &&
+          !(await db.recovery.count()),
+        'no work entered a replacement',
+      );
+      await db.libraries.put({ id: 'local', epoch });
     } else if (scenario === 'local-history-guards') {
       // Simulate an unresolved write left behind on a never-bound device.
       await capture(1);

@@ -5,6 +5,7 @@ pub mod files;
 pub mod model;
 #[cfg(target_os = "macos")]
 mod plain_paste;
+mod profile_lock;
 pub mod recovery;
 #[cfg(target_os = "macos")]
 mod support_menu;
@@ -17,6 +18,61 @@ use tauri::{Manager, State};
 use tauri_plugin_clipboard_manager::ClipboardExt;
 use tauri_plugin_dialog::DialogExt;
 use tauri_plugin_opener::OpenerExt;
+
+fn catalog_identity(identifier: &str) -> bool {
+    identifier
+        .strip_prefix("tech.barbajoe.scratchtree.scale")
+        .is_some_and(|suffix| {
+            suffix.len() == 32
+                && suffix
+                    .bytes()
+                    .all(|c| c.is_ascii_digit() || (b'a'..=b'f').contains(&c))
+        })
+}
+
+fn require_catalog(app: &tauri::AppHandle) -> Result<()> {
+    if cfg!(debug_assertions) && catalog_identity(&app.config().identifier) {
+        Ok(())
+    } else {
+        Err(error("file_error", "Use a disposable catalog test app."))
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn catalog_identity_requires_exact_disposable_suffix() {
+    let base = "tech.barbajoe.scratchtree";
+    let suffix = "0123456789abcdef0123456789abcdef";
+    assert!(catalog_identity(&format!("{base}.scale{suffix}")));
+    for id in [
+        base.to_string(),
+        format!("{base}.preview"),
+        format!("{base}.scale"),
+        format!("{base}.scale{suffix}a"),
+        format!("{base}.scale{}", suffix.to_uppercase()),
+        format!("{base}.scale{}", &suffix[..31]),
+        format!("{base}.scale{}g", &suffix[..31]),
+    ] {
+        assert!(!catalog_identity(&id));
+    }
+}
+
+#[tauri::command]
+fn claim_profile(
+    catalog: Option<bool>,
+    app: tauri::AppHandle,
+    owner: State<'_, profile_lock::ProfileLock>,
+) -> Result<bool> {
+    if catalog == Some(true) {
+        require_catalog(&app)?;
+    }
+    let directory = app.path().app_data_dir().map_err(storage_error)?;
+    match owner.claim(&directory) {
+        Ok(()) => Ok(true),
+        Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => Ok(false),
+        Err(e) => Err(storage_error(e)),
+    }
+}
 
 #[tauri::command]
 fn external_open_url(app: tauri::AppHandle, url: String) -> Result<()> {
@@ -98,17 +154,29 @@ async fn backup_safety_text(app: tauri::AppHandle, text: String) -> Result<()> {
 
 #[tauri::command]
 async fn recovery_begin(
+    catalog: Option<bool>,
+    previous: Option<bool>,
     app: tauri::AppHandle,
     state: State<'_, Arc<recovery::RecoveryExports>>,
 ) -> Result<Option<String>> {
     let exports = Arc::clone(state.inner());
     tauri::async_runtime::spawn_blocking(move || {
-        let path = app
-            .dialog()
-            .file()
-            .add_filter("Scratchtree recovery archive", &["json"])
-            .set_file_name("scratchtree-recovery.json")
-            .blocking_save_file();
+        let picker = app.dialog().file();
+        let picker = if catalog == Some(true) {
+            require_catalog(&app)?;
+            picker
+                .add_filter("Scratchtree backup", &["jsonl"])
+                .set_file_name(if previous == Some(true) {
+                    "scratchtree-previous-notes.jsonl"
+                } else {
+                    "scratchtree-backup.jsonl"
+                })
+        } else {
+            picker
+                .add_filter("Scratchtree recovery archive", &["json"])
+                .set_file_name("scratchtree-recovery.json")
+        };
+        let path = picker.blocking_save_file();
         let Some(path) = path else { return Ok(None) };
         exports
             .begin(path.into_path().map_err(storage_error)?)
@@ -212,10 +280,70 @@ fn reveal_main_window(app: &tauri::AppHandle) {
     }
 }
 
+// Check the embedded SvelteKit build before Tauri creates windows or reads
+// window preferences. A catalog must never claim an ordinary profile.
+fn compatible_frontend(version: Option<&[u8]>, identifier: &str, debug: bool) -> bool {
+    let Some(version) = version else {
+        return tauri::is_dev() && !catalog_identity(identifier);
+    };
+    let Ok(manifest) = serde_json::from_slice::<serde_json::Value>(version) else {
+        return false;
+    };
+    match manifest.get("version").and_then(|v| v.as_str()) {
+        Some("native-catalog") => debug && catalog_identity(identifier),
+        Some("public-web-catalog") | Some("") | None => false,
+        Some(_) => !catalog_identity(identifier),
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn refuse_mismatched_catalog_before_native_setup() {
+    let catalog = Some(br#"{"version":"native-catalog"}"#.as_slice());
+    let ordinary = "tech.barbajoe.scratchtree";
+    let probe = "tech.barbajoe.scratchtree.scale0123456789abcdef0123456789abcdef";
+    assert!(!compatible_frontend(catalog, ordinary, true));
+    assert!(!compatible_frontend(
+        catalog,
+        "tech.barbajoe.scratchtree.preview",
+        true
+    ));
+    assert!(!compatible_frontend(catalog, probe, false));
+    assert!(compatible_frontend(catalog, probe, true));
+    assert!(!compatible_frontend(
+        Some(br#"{"version":"public-web-catalog"}"#),
+        probe,
+        true
+    ));
+    assert!(compatible_frontend(
+        Some(br#"{"version":"1798645978359"}"#),
+        ordinary,
+        false
+    ));
+    assert_eq!(compatible_frontend(None, ordinary, true), tauri::is_dev());
+    assert!(!compatible_frontend(None, probe, true));
+    assert!(!compatible_frontend(
+        Some(br#"{"version":"1798645978359"}"#),
+        probe,
+        true
+    ));
+}
+
 pub fn run() {
-    let builder = tauri::Builder::default();
+    let builder = tauri::Builder::default().manage(profile_lock::ProfileLock::default());
     #[allow(unused_mut)]
     let mut context = tauri::generate_context!();
+    if !compatible_frontend(
+        context
+            .assets()
+            .get(&"/_app/version.json".into())
+            .as_deref(),
+        &context.config().identifier,
+        cfg!(debug_assertions),
+    ) {
+        eprintln!("Scratchtree refused an incompatible frontend before opening a profile.");
+        return;
+    }
     #[cfg(target_os = "macos")]
     for window in &mut context.config_mut().app.windows {
         if window.label == "main" {
@@ -280,6 +408,7 @@ pub fn run() {
         .on_window_event(window_geometry::event)
         .invoke_handler(tauri::generate_handler![
             startup_show,
+            claim_profile,
             diagnostic_size::diagnostic_disk_bytes,
             external_open_url,
             clipboard_write_text,

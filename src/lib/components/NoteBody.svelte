@@ -1,4 +1,5 @@
 <script lang="ts">
+  import type { SearchPreviews } from '../workspace/search-preview';
   import { onMount, untrack } from 'svelte';
   import type { EditorState } from '@codemirror/state';
   import MarkdownEditor from './MarkdownEditor.svelte';
@@ -36,12 +37,14 @@
     oncopycode,
     oncontext,
     expanded,
+    previews,
     matchedLine,
     onexpand,
     onfirstline,
     onmarkerlayout,
   }: {
     expanded: boolean;
+    previews?: SearchPreviews;
     matchedLine?: number;
     onexpand: (expanded: boolean) => void;
     onfirstline: (center: number | undefined) => void;
@@ -70,7 +73,12 @@
   let baselineMirror: HTMLDivElement | undefined = $state();
   let savedRows = $state(0);
   let singleEditRowHeight = $state<number>();
-  let blocks = $derived(renderMarkdownBlocks(markdown));
+  let prepared = $derived(
+    matchedLine === undefined
+      ? undefined
+      : (previews?.prepare(id, markdown) ?? prepareMarkdownContext(markdown)),
+  );
+  let blocks = $derived(prepared?.full() ?? renderMarkdownBlocks(markdown));
   let alignedSource = $derived(
     alignSingleRow
       ? editing
@@ -81,20 +89,25 @@
   let showOriginal = $state(false);
   let titleProbe = $state<HTMLDivElement>();
   let firstLineWrapped = $state(false);
-  let prepared = $derived(
-    matchedLine === undefined ? undefined : prepareMarkdownContext(markdown),
-  );
-  let knownLong = $derived(prepared?.long ?? false);
+  let wrapProbe = $state<HTMLDivElement>();
+  let sampleFits = $state(false);
+  let sample = $derived(!editing ? prepared?.wrapSample : undefined);
+  // Lay out the actual excerpt first when a long paragraph is likely to
+  // overflow. Verify synchronously at this width, before the first paint.
+  let sampleOverflows = $derived(!!sample && !sampleFits);
+  let knownLong = $derived(prepared?.long || sampleOverflows);
   let context = $derived(
     !editing &&
       (savedRows > PREVIEW_ROWS || knownLong) &&
       matchedLine !== undefined &&
       (matchedLine > 0 || firstLineWrapped),
   );
+  let originalContext: { id: string; line: number | undefined } | undefined;
   $effect(() => {
-    id;
-    matchedLine;
-    showOriginal = false;
+    if (originalContext?.id !== id || originalContext.line !== matchedLine) {
+      originalContext = { id, line: matchedLine };
+      showOriginal = false;
+    }
   });
   $effect(() => {
     const probe = titleProbe;
@@ -136,7 +149,7 @@
             mode: 'saved',
             compact: alignSingleRow,
             source: alignedSource,
-            rows: savedRows,
+            rows: sampleOverflows ? PREVIEW_ROWS + 1 : savedRows,
             expanded,
             context,
           },
@@ -169,6 +182,7 @@
   });
   function measure() {
     if (!body) return;
+    if (wrapProbe) sampleFits = countRenderedRows(wrapProbe) <= PREVIEW_ROWS;
     const bodyRect = body.getBoundingClientRect();
     const content = editing
       ? body.querySelector<HTMLElement>('.cm-content')
@@ -182,10 +196,12 @@
     }
 
     if (!editing && rendered && content) {
+      savedRows = sampleOverflows
+        ? PREVIEW_ROWS + 1
+        : countRenderedRows(content);
       const first = firstPreviewLine(rendered);
       firstLineHeight = first.height;
       firstLineOffset = first.offset;
-      savedRows = countRenderedRows(content);
       publishCenter(savedLineCenter(content, first, layout.previewCollapsed));
       if (!overflow && expanded) onexpand(false);
       // Match the text slice even before its collapse transform has settled.
@@ -214,8 +230,12 @@
       measureEditorMarker(content, bodyRect);
       return;
     } else {
-      // A search excerpt can replace the entire measured Markdown view.
-      publishCenter(undefined);
+      // A wrapped paragraph previously anchored the gutter in a second,
+      // hidden copy of the note. Its visible title has the same first row.
+      const title = sampleOverflows
+        ? body.querySelector<HTMLElement>('.match-title')
+        : null;
+      publishCenter(title ? firstPreviewLine(title).center : undefined);
     }
     onmarkerlayout?.(layout.multilineMarker, body.offsetTop + bodyRect.height);
   }
@@ -243,11 +263,25 @@
     const node = rendered;
     // These boxes often resize together. A single observer measures their
     // shared geometry once per delivery.
-    const observer = new ResizeObserver(measure);
+    let frame = 0;
+    const observer = new ResizeObserver(() => {
+      if (!wrapProbe) return measure();
+      // Switching between an excerpt and the whole note can resize this
+      // same body. Avoid changing the observed boxes during delivery.
+      if (!frame)
+        frame = requestAnimationFrame(() => {
+          frame = 0;
+          measure();
+        });
+    });
     observer.observe(body);
     observer.observe(document.documentElement);
     if (node) observer.observe(node);
-    return () => observer.disconnect();
+    if (wrapProbe) observer.observe(wrapProbe);
+    return () => {
+      cancelAnimationFrame(frame);
+      observer.disconnect();
+    };
   });
   $effect(() => {
     markdown;
@@ -284,6 +318,7 @@
     return () => observer.disconnect();
   });
   onMount(() => {
+    if (document.fonts.status === 'loaded') return;
     let disposed = false;
     void document.fonts.ready.then(() => {
       if (!disposed) measure();
@@ -356,8 +391,21 @@
       ongeometry={grow}
     />
   {:else}
+    {#if sample}
+      <div class="wrap-probe" bind:this={wrapProbe} aria-hidden="true" inert>
+        {sample}
+      </div>
+    {/if}
     {#if matchedLine === 0 && (overflow || knownLong)}
-      <div class="title-probe" bind:this={titleProbe} aria-hidden="true" inert>
+      <!-- A wrapped first line is itself the excerpt. Reuse the measured
+        title so a very large source line has only one visible layout. -->
+      <div
+        class:title-probe={!context}
+        class:match-title={context}
+        bind:this={titleProbe}
+        aria-hidden={context ? undefined : true}
+        inert={!context}
+      >
         <MarkdownView rendered={prepared!.render(0, 1)} {onopen} {oncopycode} />
       </div>
     {/if}
@@ -371,10 +419,15 @@
         <MarkdownView rendered={blocks} {onopen} {oncopycode} />
       </div>{/if}
     {#if context && matchedLine !== undefined}
-      <div class="match-title">
-        <MarkdownView rendered={prepared!.render(0, 1)} {onopen} {oncopycode} />
-      </div>
-      {#if matchedLine > 0}<div class="match-context">
+      {#if matchedLine > 0}
+        <div class="match-title">
+          <MarkdownView
+            rendered={prepared!.render(0, 1)}
+            {onopen}
+            {oncopycode}
+          />
+        </div>
+        <div class="match-context">
           <MarkdownView
             rendered={prepared!.render(
               Math.max(1, matchedLine - 1),
@@ -419,6 +472,12 @@
     max-height: none;
     overflow: visible;
   }
+  .wrap-probe {
+    /* Measure wrapped text without extending the note or stream scroll range. */
+    height: 0;
+    overflow: hidden;
+  }
+  .wrap-probe,
   .title-probe {
     position: absolute;
     width: 100%;

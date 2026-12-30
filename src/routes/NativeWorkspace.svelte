@@ -45,6 +45,12 @@
   );
   let openingController: AbortController | undefined;
   let session: PersistentSession | undefined;
+  const catalogTest = import.meta.env.MODE === 'native-catalog';
+  let catalog =
+    $state.raw<import('../lib/platform/web-workspace').WebWorkspace>();
+  let restoreCommitted = $state(false);
+  let profileBusy = $state(false);
+  let releaseProfile: (() => void) | undefined;
   let noticeTimer: ReturnType<typeof setTimeout> | undefined;
   const mac = isTauri() && !isLinuxDesktop();
   let startupReveal: Promise<void> | undefined;
@@ -96,6 +102,7 @@
         signal: controller.signal,
       });
 
+    profileBusy = false;
     showOpening = phase === 'failed';
     explainKeychain = false;
     phase = 'opening';
@@ -134,42 +141,104 @@
             import('../lib/platform/native-backup-files'),
           ]);
         controller.signal.throwIfAborted();
-        const candidate = await PersistentSession.open({
-          ...(syncProfile ?? cloudConfiguration),
-          useLocalRecovery,
-          files: nativeBackupFiles,
-          signal: controller.signal,
-          beforeOpenCloudCache: mac
-            ? async () => {
-                controller.signal.throwIfAborted();
-                showOpening = true;
-                explainKeychain = true;
-                await tick();
-                await revealStartup();
-                controller.signal.throwIfAborted();
-              }
-            : undefined,
-        });
-        if (controller.signal.aborted) {
-          candidate.close();
-          return;
+        if (isTauri()) {
+          // A relaunch may start before the old process finishes exiting.
+          let acquired = false;
+          for (let attempt = 0; attempt <= 25; attempt++) {
+            if (attempt)
+              await new Promise((resolve) => setTimeout(resolve, 80));
+            controller.signal.throwIfAborted();
+            if (
+              await invoke<boolean>(
+                'claim_profile',
+                catalogTest ? { catalog: true } : undefined,
+              )
+            ) {
+              acquired = true;
+              break;
+            }
+          }
+          if (!acquired) {
+            profileBusy = true;
+            throw Error('Profile in use.');
+          }
         }
-        session = candidate;
-        if (mac)
-          stopUpdateAccess = candidate.observeDesktopUpdateAccess(
-            updateAccess.set,
-          );
-        repository = candidate.repository;
-        auth = candidate.auth;
-        billing = candidate.billing;
-        sync = candidate.sync;
-        ready = (workspace) => candidate.attachController(workspace);
+        controller.signal.throwIfAborted();
+        if (!isTauri() || navigator.locks) {
+          const { acquireEditor } = await import('../lib/platform/editor-lock');
+          const release = await acquireEditor(controller.signal);
+          if (!release) {
+            profileBusy = true;
+            throw Error('Another window is using this editor.');
+          }
+          releaseProfile = release;
+        }
+        controller.signal.throwIfAborted();
+        if (catalogTest) {
+          if (!isTauri() || !navigator.locks)
+            throw Error('Missing native storage lock.');
+          const { openLocalCatalog } =
+            await import('../lib/catalog/local-editor');
+          const current = await openLocalCatalog(controller.signal);
+          if (controller.signal.aborted) {
+            current.close();
+            releaseProfile?.();
+            return;
+          }
+          catalog = current;
+          repository = current.repository;
+          current.onRestoreReadFailure?.(() => {
+            if (catalog !== current || controller.signal.aborted) return;
+            restoreCommitted = true;
+            current.close();
+            catalog = undefined;
+            releaseProfile?.();
+            releaseProfile = undefined;
+            workspaceSettled = false;
+            phase = 'failed';
+            void tick().then(() => retryButton?.focus());
+          });
+        } else {
+          const candidate = await PersistentSession.open({
+            ...(syncProfile ?? cloudConfiguration),
+            useLocalRecovery,
+            files: nativeBackupFiles,
+            signal: controller.signal,
+            beforeOpenCloudCache: mac
+              ? async () => {
+                  controller.signal.throwIfAborted();
+                  showOpening = true;
+                  explainKeychain = true;
+                  await tick();
+                  await revealStartup();
+                  controller.signal.throwIfAborted();
+                }
+              : undefined,
+          });
+          if (controller.signal.aborted) {
+            candidate.close();
+            releaseProfile?.();
+            return;
+          }
+          session = candidate;
+          if (mac)
+            stopUpdateAccess = candidate.observeDesktopUpdateAccess(
+              updateAccess.set,
+            );
+          repository = candidate.repository;
+          auth = candidate.auth;
+          billing = candidate.billing;
+          sync = candidate.sync;
+          ready = (workspace) => candidate.attachController(workspace);
+        }
       }
       phase = 'ready';
     } catch {
+      releaseProfile?.();
+      releaseProfile = undefined;
       clearTimeout(noticeTimer);
       if (!controller.signal.aborted) {
-        incident(useLocalRecovery ? 'recovery' : 'open');
+        if (!profileBusy) incident(useLocalRecovery ? 'recovery' : 'open');
         phase = 'failed';
       }
     } finally {
@@ -187,14 +256,14 @@
     }
   }
   onMount(() => {
-    if (mac)
+    if (!catalogTest && mac)
       desktopUpdates = macDesktopUpdates(
         updateAccess.subscribe,
         async (account) => {
           await session?.refreshDesktopUpdateAccess(account);
         },
       );
-    else if (isTauri() && !syncProfile)
+    else if (!catalogTest && isTauri() && !syncProfile)
       desktopUpdates = { ...desktopUpdatePort, checkOnMount: true };
     void open();
     return () => {
@@ -202,6 +271,8 @@
       openingController?.abort();
       stopUpdateAccess?.();
       session?.close();
+      catalog?.close();
+      releaseProfile?.();
     };
   });
 </script>
@@ -230,6 +301,7 @@
 {#snippet shell(updateFooter: Snippet | undefined)}
   {#if phase === 'ready' && repository}<Workspace
       {repository}
+      desktopCatalogFiles={catalog?.backup}
       {auth}
       {billing}
       {sync}
@@ -268,8 +340,16 @@
       {/if}
       {#if phase === 'failed'}
         <div role="alert">
-          <h1 id="startup-title">Couldn’t open your notes</h1>
-          <p>Scratchtree kept your existing library in place.</p>
+          {#if profileBusy}
+            <h1 id="startup-title">Scratchtree is already open</h1>
+            <p>Quit the other copy of Scratchtree, then try again.</p>
+          {:else if restoreCommitted}
+            <h1 id="startup-title">
+              Your notes were restored. Try again to reopen them.
+            </h1>
+          {:else}
+            <h1 id="startup-title">Couldn’t open your notes</h1>
+            <p>Scratchtree kept your existing library in place.</p>{/if}
         </div>
         <button
           type="button"
@@ -277,18 +357,18 @@
           bind:this={retryButton}
           onclick={() => void open()}>Try again</button
         >
-        <hr />
-        <p>
-          You can open a separate set of local notes. Scratchtree will remember
-          this choice for future launches, and your existing library will stay
-          in place.
-        </p>
-        <button
-          type="button"
-          class="startup-local"
-          bind:this={localRecoveryButton}
-          onclick={() => void open(true)}>Use separate local notes</button
-        >
+        {#if !profileBusy && !catalogTest}<hr />
+          <p>
+            You can open a separate set of local notes. Scratchtree will
+            remember this choice for future launches, and your existing library
+            will stay in place.
+          </p>
+          <button
+            type="button"
+            class="startup-local"
+            bind:this={localRecoveryButton}
+            onclick={() => void open(true)}>Use separate local notes</button
+          >{/if}
       {/if}
     </main>{/if}
 {/snippet}

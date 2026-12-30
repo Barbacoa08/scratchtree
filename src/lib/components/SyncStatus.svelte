@@ -3,6 +3,7 @@
   import type { SyncPort, SyncState } from '../sync/service-types';
   import { timestampPresentation } from '../domain/timestamps';
   import Icon from './Icon.svelte';
+  import CopyRecovery from './CopyRecovery.svelte';
   import RecoveryDialog from './RecoveryDialog.svelte';
   import { tick, onDestroy, type Snippet } from 'svelte';
   let {
@@ -134,7 +135,7 @@
     await perform(async () => {
       if (!sync.purgeOverflow || !sync.inspectOverflow) return;
       await sync.purgeOverflow(structuredClone(request));
-      inspection = await sync.inspectOverflow();
+      inspection = await sync.inspectOverflow(request.epoch);
     });
   }
   const icons = {
@@ -156,12 +157,14 @@
 <div class="sync-status">
   <p
     class="sync-status-summary"
-    class:sync-warning={value.state === 'needs-sync'}
+    class:sync-warning={value.state === 'needs-sync' || value.copyConflict}
     bind:this={summary}
     tabindex="-1"
     role="status"
   >
-    {#if value.state !== 'syncing' || syncingLabel !== null}
+    {#if value.copyConflict}
+      <Icon name="warning" /> Local changes need review
+    {:else if value.state !== 'syncing' || syncingLabel !== null}
       <Icon name={icons[value.state]} />
       {value.state === 'syncing' ? syncingLabel : labels[value.state]}
     {/if}
@@ -180,7 +183,13 @@
     <p>{value.detail}</p>
   {/if}
 
-  {#if activity || value.lastConfirmed !== null || hasRecovery}
+  {#if sync.prepareCopyRecovery && (value.copyConflict || value.copyResolved)}
+    {#key value.scope}
+      <CopyRecovery {sync} {value} browser={browserBackup} {busy} {perform} />
+    {/key}
+  {/if}
+
+  {#if activity || value.lastConfirmed !== null || hasRecovery || value.hasCopyArchives}
     <details
       class="sync-confirmation"
       ontoggle={(event) => {
@@ -237,6 +246,18 @@
                 >
               </p>
             {/if}
+            {#if value.hasCopyArchives && sync.exportCopyArchives}
+              {#key value.scope}
+                <CopyRecovery
+                  {sync}
+                  {value}
+                  browser={browserBackup}
+                  archives
+                  {busy}
+                  {perform}
+                />
+              {/key}
+            {/if}
             {@render activity?.()}
           {/if}
         </div>
@@ -249,7 +270,8 @@
       <h3>Raw library recovery</h3>
       <button
         aria-disabled={busy}
-        onclick={() => void perform(() => sync.exportOverflow())}
+        onclick={() =>
+          void perform(() => sync.exportOverflow(value.overflow?.epoch))}
         >Export full raw library</button
       >
       {#if value.overflow.correctable !== false && sync.inspectOverflow && sync.purgeOverflow}
@@ -258,7 +280,7 @@
           aria-disabled={busy}
           onclick={() =>
             void perform(async () => {
-              const result = await sync.inspectOverflow!();
+              const result = await sync.inspectOverflow!(value.overflow?.epoch);
               if (!alive) return;
               onmodalchange(true);
               inspection = result;

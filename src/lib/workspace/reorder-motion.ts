@@ -45,14 +45,19 @@ export function createReorderMotion(getStream: () => HTMLElement | undefined) {
         { node: row, rect: row.getBoundingClientRect() },
       ]),
     );
+    // A large stream animates only the keyed cards retained in its viewport.
+    // An order that mounts different cards settles immediately below.
+    const renderedOrder = stream.classList.contains('windowed-stream')
+      ? order.filter((id) => before.has(id))
+      : order;
     // Read current visual positions before cancelling an interrupted movement.
     cancel();
     if (
       reduced.matches ||
       document.hidden ||
-      order.length !== rows.length ||
-      order.some((id) => !before.has(id)) ||
-      rows.every((row, index) => row.dataset.entryId === order[index])
+      renderedOrder.length !== rows.length ||
+      renderedOrder.some((id) => !before.has(id)) ||
+      rows.every((row, index) => row.dataset.entryId === renderedOrder[index])
     )
       return;
     const token = generation;
@@ -82,8 +87,10 @@ export function createReorderMotion(getStream: () => HTMLElement | undefined) {
           stream.querySelectorAll<HTMLElement>(':scope > [data-entry-id]'),
         );
         if (
-          after.length !== order.length ||
-          after.some((row, index) => row !== before.get(order[index])?.node)
+          after.length !== renderedOrder.length ||
+          after.some(
+            (row, index) => row !== before.get(renderedOrder[index])?.node,
+          )
         )
           return;
         const rects = after.map((row) => row.getBoundingClientRect());

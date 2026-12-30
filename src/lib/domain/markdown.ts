@@ -28,6 +28,8 @@ const parser = new MarkdownIt({
   breaks: true,
 });
 export const PREVIEW_ROWS = 5;
+// Limit the first layout probe, never the text shown to the reader.
+export const PREVIEW_PROBE_CHARS = 1024;
 export type SingleRowSource = 'paragraph' | 'link' | 'rule';
 
 /** Source eligible for compact card alignment when it fits on one row. */
@@ -207,7 +209,14 @@ function sourceLines(source: string) {
 
 export function renderMarkdownBlocks(source: string) {
   const env: CodeEnvironment = { code: [], lines: sourceLines(source) };
-  const tokens = parser.parse(source, env);
+  return renderFull(source, parser.parse(source, env), env);
+}
+
+function renderFull(
+  source: string,
+  tokens: ReturnType<typeof parser.parse>,
+  env: CodeEnvironment,
+) {
   return {
     singleRow: isSingleLine(source) ? classifyRow(tokens) : undefined,
     html: parser.renderer.render(tokens, parser.options, env),
@@ -216,6 +225,40 @@ export function renderMarkdownBlocks(source: string) {
 }
 export function renderMarkdown(source: string): string {
   return renderMarkdownBlocks(source).html;
+}
+
+/**
+ * A run of ordinary paragraph text, starting on a new rendered line.
+ * Measuring this prefix at the full note width can establish overflow.
+ * A shorter result is inconclusive and still needs the complete layout.
+ */
+function wrapSample(tokens: ReturnType<typeof parser.parse>) {
+  // Only an ordinary leading paragraph shares its first-line geometry with
+  // the excerpt title. Leading rules, margins, and empty lines need the full view.
+  if (tokens[0]?.type !== 'paragraph_open' || tokens[0].map?.[0] !== 0) return;
+  for (let i = 1; i < tokens.length; i++) {
+    const token = tokens[i];
+    if (tokens[i - 1].type !== 'paragraph_open' || token.type !== 'inline')
+      continue;
+    let lineStart = true;
+    for (const child of token.children ?? []) {
+      if (
+        lineStart &&
+        child.type === 'text' &&
+        child.level === 0 &&
+        child.content.length >= PREVIEW_PROBE_CHARS / 2
+      ) {
+        // Stop at a word boundary. Leave directional runs and joining
+        // scripts to the unabridged Markdown measurement.
+        const end = child.content.lastIndexOf(' ', PREVIEW_PROBE_CHARS);
+        if (end >= PREVIEW_PROBE_CHARS / 2) {
+          const sample = child.content.slice(0, end);
+          if (/^[ -~]+$/.test(sample)) return sample;
+        }
+      }
+      lineStart = child.type === 'softbreak' || child.type === 'hardbreak';
+    }
+  }
 }
 
 /** Parse once and retain full Markdown structure for bounded projections. */
@@ -250,6 +293,8 @@ export function prepareMarkdownContext(source: string) {
   }
   return {
     long: rows > PREVIEW_ROWS,
+    wrapSample: rows > PREVIEW_ROWS ? undefined : wrapSample(tokens),
+    full: () => renderFull(source, tokens, { code: [], lines }),
     render: (start: number, end: number) => {
       const env: CodeEnvironment = { code: [], lines, excerpt: true };
       const result: typeof tokens = [];
@@ -281,8 +326,18 @@ export function prepareMarkdownContext(source: string) {
           const links: InlineSpan[] = [];
           const images: InlineSpan[] = [];
           const lineStarts = [0];
-          for (let i = 0; i < token.content.length; i++)
-            if (token.content[i] === '\n') lineStarts.push(i + 1);
+          // Markdown-it records ordinary line breaks, even inside emphasis and
+          // link labels. Only parse source spans when code, images, or link
+          // destinations swallow line breaks that the token stream can't show.
+          for (
+            let i = token.content.indexOf('\n');
+            i >= 0;
+            i = token.content.indexOf('\n', i + 1)
+          )
+            lineStarts.push(i + 1);
+          const breaks = token.children!.filter(
+            (child) => child.type === 'softbreak' || child.type === 'hardbreak',
+          ).length;
           const sourceLine = (offset: number) => {
             let low = 0,
               high = lineStarts.length;
@@ -293,55 +348,56 @@ export function prepareMarkdownContext(source: string) {
             }
             return token.map![0] + low;
           };
-          markdownParser.parse(token.content).iterate({
-            enter(node) {
-              if (
-                node.name === 'Link' ||
-                node.name === 'Image' ||
-                node.name === 'Autolink'
-              ) {
-                const kind = node.name === 'Image' ? 'image' : 'link_open';
-                const parsed = parser.parseInline(
-                  token.content.slice(node.from, node.to),
-                  parseEnv,
-                );
-                const rendered = parsed[0]?.children?.find(
-                  (child) => child.type === kind,
-                );
-                if (!rendered) return;
-                let labelEnd = node.from;
-                for (
-                  let marker = node.node.firstChild;
-                  marker;
-                  marker = marker.nextSibling
+          if (breaks + 1 !== lineStarts.length)
+            markdownParser.parse(token.content).iterate({
+              enter(node) {
+                if (
+                  node.name === 'Link' ||
+                  node.name === 'Image' ||
+                  node.name === 'Autolink'
                 ) {
-                  if (
-                    marker.name === 'LinkMark' &&
-                    token.content.slice(marker.from, marker.to) === ']'
+                  const kind = node.name === 'Image' ? 'image' : 'link_open';
+                  const parsed = parser.parseInline(
+                    token.content.slice(node.from, node.to),
+                    parseEnv,
+                  );
+                  const rendered = parsed[0]?.children?.find(
+                    (child) => child.type === kind,
+                  );
+                  if (!rendered) return;
+                  let labelEnd = node.from;
+                  for (
+                    let marker = node.node.firstChild;
+                    marker;
+                    marker = marker.nextSibling
                   ) {
-                    labelEnd = marker.from;
-                    break;
+                    if (
+                      marker.name === 'LinkMark' &&
+                      token.content.slice(marker.from, marker.to) === ']'
+                    ) {
+                      labelEnd = marker.from;
+                      break;
+                    }
                   }
+                  const span = {
+                    first: sourceLine(node.from),
+                    last: sourceLine(node.to),
+                    labelLast: sourceLine(labelEnd),
+                  };
+                  (node.name === 'Image' ? images : links).push(span);
+                  if (node.name === 'Image') return false;
                 }
-                const span = {
-                  first: sourceLine(node.from),
-                  last: sourceLine(node.to),
-                  labelLast: sourceLine(labelEnd),
-                };
-                (node.name === 'Image' ? images : links).push(span);
-                if (node.name === 'Image') return false;
-              }
-              if (node.name !== 'InlineCode') return;
-              const first = node.node.firstChild;
-              const last = node.node.lastChild;
-              if (first && last && first !== last)
-                codeSpans.push({
-                  from: node.from,
-                  content: token.content.slice(first.to, last.from),
-                });
-              return false;
-            },
-          });
+                if (node.name !== 'InlineCode') return;
+                const first = node.node.firstChild;
+                const last = node.node.lastChild;
+                if (first && last && first !== last)
+                  codeSpans.push({
+                    from: node.from,
+                    content: token.content.slice(first.to, last.from),
+                  });
+                return false;
+              },
+            });
           let linkIndex = 0;
           let imageIndex = 0;
           const activeLinks: (InlineSpan | undefined)[] = [];

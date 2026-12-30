@@ -3,6 +3,7 @@ import { WorkspaceController } from '../../src/lib/workspace/controller';
 import { PersistentSession } from '../../src/lib/sync/session';
 import { ScratchtreeDatabase } from '../../src/lib/sync/database';
 import { resolveIntent } from '../../src/lib/sync/recovery';
+import type { RemoteBuffer } from '../../src/lib/platform/workspace';
 import { readJournalMetadata, digest } from '../../src/lib/sync/intents';
 import type { AuthState, SyncState } from '../../src/lib/sync/service-types';
 import type { UserLogin, DXCUserInteraction } from 'dexie-cloud-addon';
@@ -38,6 +39,7 @@ export async function run(which: string) {
     failBarrier = false,
     pulls = 0,
     failAuto = false;
+  let beforeSafety: (() => Promise<void>) | undefined;
   let failSafety = false;
   let safety = '';
   let released!: () => void,
@@ -109,6 +111,7 @@ export async function run(which: string) {
     chooseWrite: async () => null,
     writeSafety: async (text: string) => {
       if (failSafety) throw Error('Synthetic safety backup failure');
+      await beforeSafety?.();
       safety = text;
     },
   };
@@ -116,6 +119,9 @@ export async function run(which: string) {
     remote = new ScratchtreeDatabase({ name: cloudName });
   let exported = '',
     input: string | null = null;
+  let interruptActivation = false;
+  let failCopyArchive = false;
+  let cancelCopyExport = false;
   const factory = (opts: {
     name: string;
     databaseUrl?: string;
@@ -245,7 +251,13 @@ export async function run(which: string) {
           if (row.key === 'startup-local-recovery')
             throw Error('Synthetic recovery preference failure');
         });
-      db.device.hook('updating', (changes) => {
+      db.device.hook('updating', (changes, key) => {
+        // Fail after the archive insert and release of the reviewed input.
+        if (failCopyArchive && key === 'draft-recovery:retired-local-source')
+          throw Error('Synthetic archive quota failure');
+        if (interruptActivation && JSON.stringify(changes).includes('attached'))
+          throw Error('Simulated interrupted activation');
+
         if (failBarrier && JSON.stringify(changes).includes('detached'))
           throw Error('Simulated disk full');
       });
@@ -263,6 +275,7 @@ export async function run(which: string) {
         chooseRecoveryWrite: async (chunks) => {
           exported = '';
           for await (const chunk of chunks) exported += chunk;
+          if (cancelCopyExport) return null;
           return 'saved';
         },
         chooseWrite: async (text) => {
@@ -473,6 +486,19 @@ export async function run(which: string) {
     });
   observe();
   const load = () => s.repository.loadWorkspace();
+  function syncStatus() {
+    let result!: SyncState;
+    s.sync.subscribe((value) => (result = value))();
+    return result;
+  }
+  async function refuses(action: Promise<unknown>, message: string) {
+    await action.then(
+      () => {
+        throw Error(message);
+      },
+      () => {},
+    );
+  }
   const capture = (note: string, key = id) =>
     s.repository.captureItem({
       id: key,
@@ -1466,6 +1492,158 @@ export async function run(which: string) {
       );
       return 'ok';
     }
+    if (which === 'peer-late-source' || which === 'peer-cancelled-join') {
+      const peer = await open();
+      const editor = new WorkspaceController(peer.repository);
+      peer.attachController(editor);
+      const epoch = s.repository.viewEpoch!;
+      const draft = 'late **composer**  \r\n🪴';
+      const edit = 'late `inline`  \r\n';
+      const expected: RemoteBuffer[] = [
+        { key: 'compose', markdown: draft, revision: 1 },
+      ];
+      async function verify() {
+        await s.sync.exportRecovery();
+        const { buffers } = JSON.parse(exported);
+        assert(
+          buffers.length === expected.length &&
+            expected.every((row) =>
+              buffers.some(
+                (buffer: typeof row & { epoch: string }) =>
+                  buffer.epoch === epoch &&
+                  buffer.key === row.key &&
+                  buffer.markdown === row.markdown &&
+                  buffer.revision === row.revision &&
+                  buffer.captureId === row.captureId,
+              ),
+            ),
+          'ordinary export lost or duplicated late input',
+        );
+        let count = 0;
+        const stop = s.sync.subscribe((state) => (count = state.recoveries));
+        try {
+          for (let n = 0; n < 100 && count < expected.length; n++)
+            await new Promise((resolve) => setTimeout(resolve, 10));
+          assert(count >= expected.length, 'missing recovery disclosure');
+        } finally {
+          stop();
+        }
+        const snapshot = await load();
+        assert(
+          snapshot.items.length === 1 &&
+            snapshot.items[0].markdown === 'local' &&
+            !snapshot.drafts.length,
+          'late input replayed into the active library',
+        );
+      }
+      try {
+        await editor.start();
+        if (which === 'peer-cancelled-join') {
+          const repo = s['repo'];
+          const finish = repo.finishTransfer.bind(repo);
+          repo.finishTransfer = (source, next, cache, epoch) =>
+            finish(source, next, cache, epoch, async () => {
+              editor.editSource(draft);
+              assert(
+                !(await editor.flush()),
+                'checkpoint passed the pending handoff',
+              );
+              throw Error('Synthetic installation failure');
+            });
+          await sign();
+          assert(
+            state.error === 'Synthetic installation failure',
+            'cache failure was not reached',
+          );
+        } else {
+          await sign();
+          assert(
+            state.phase === 'signed-in' && s.repository.viewEpoch === epoch,
+            'first attach should reuse the local epoch',
+          );
+          editor.editSource(draft);
+          assert(
+            !(await editor.flush()),
+            'peer checkpoint acknowledged after attach',
+          );
+          await verify();
+          await peer.repository
+            .saveItemSource(id, edit, { key: id, revision: 2 })
+            .then(
+              () => {
+                throw Error('peer edit acknowledged after attach');
+              },
+              () => {},
+            );
+          expected.push({ key: id, markdown: edit, revision: 2 });
+          await verify();
+          const alternative = {
+            key: id,
+            markdown: 'other window, same revision',
+            revision: 2,
+          };
+          await peer.repository.refreshFromRemote!([
+            expected[1],
+            alternative,
+          ]).then(
+            () => {
+              throw Error('retired refresh adopted a new view');
+            },
+            () => {},
+          );
+          expected.push(alternative);
+          await verify();
+          const queued = ['first late capture', 'second late capture'].map(
+            (markdown) => {
+              editor.editSource(markdown);
+              const { capture, saved } = editor.submit('compose');
+              expected.push({
+                key: 'compose',
+                markdown,
+                revision: capture!.draft.revision,
+                captureId: capture!.id,
+              });
+              return saved;
+            },
+          );
+          assert(
+            (await Promise.all(queued)).every((ok) => !ok),
+            'peer capture acknowledged after attach',
+          );
+          await verify();
+          assert(
+            !JSON.stringify(await remote.notes.toArray()).includes('late') &&
+              !(await local.pending.count()) &&
+              !(await local.drafts.count()),
+            'peer changed the retired branch or cache',
+          );
+          s.close();
+          s = await open();
+          observe();
+          await verify();
+          await s.auth.signOut();
+          assert(
+            !state.authenticated,
+            'could not detach after late peer input',
+          );
+          await peer.sync.exportRecovery().then(
+            () => {
+              throw Error('stale local session exported detached recovery');
+            },
+            () => {},
+          );
+        }
+        await verify();
+      } finally {
+        editor.dispose();
+        peer.close();
+      }
+      s.close();
+      s = await open();
+      observe();
+      await verify();
+      return 'ok';
+    }
     if (which === 'ordinary-export') {
       const epoch = (await local.libraries.get('local'))!.epoch;
       await local.recovery.add({
@@ -1490,6 +1668,286 @@ export async function run(which: string) {
           !('pending' in ordinary) &&
           !('journal' in ordinary),
         'ordinary recovery excludes unrelated library and journal',
+      );
+      return 'ok';
+    }
+    if (which === 'local-peer-recovery' || which === 'local-stalled-writer') {
+      const request = {
+        location: { scope: 'live' as const, itemId: null },
+        id: other,
+        markdown: 'unapplied',
+        draft: { key: 'compose', revision: 4 },
+      };
+      await new Promise((resolve) => setTimeout(resolve, 200));
+      if (which === 'local-stalled-writer') {
+        let release!: () => void;
+        const gate = new Promise<void>((resolve) => (release = resolve));
+        const stalled = s['writes'](() => gate);
+        try {
+          const reserved = s.repository.reserveCapture!(request).then(
+            () => true,
+          );
+          assert(
+            await Promise.race([
+              reserved,
+              new Promise<false>((resolve) =>
+                setTimeout(() => resolve(false), 600),
+              ),
+            ]),
+            'protection blocked by unrelated session work',
+          );
+        } finally {
+          release();
+          await stalled;
+        }
+      } else {
+        const peer = await open();
+        let recovery = 0;
+        const unsubscribe = s.sync.subscribe(
+          (status) => (recovery = status.recoveries),
+        );
+        try {
+          await peer.repository.loadWorkspace();
+          await peer.repository.reserveCapture!(request);
+          await observed(1);
+          await peer.repository.captureItem(request);
+          await observed(0);
+        } finally {
+          unsubscribe();
+          peer.close();
+        }
+        async function observed(count: number) {
+          for (let n = 0; n < 150; n++) {
+            if (recovery === count) return;
+            await new Promise((resolve) => setTimeout(resolve, 10));
+          }
+          throw Error('wrong peer recovery count ' + recovery);
+        }
+      }
+      return 'ok';
+    }
+    if (which === 'local-observer') {
+      s.close();
+      s = await open();
+      const repo = s['repo'];
+      const editor = new WorkspaceController(s.repository);
+      let reads = 0;
+      repo.db.notes.hook('reading', (row) => {
+        reads++;
+        return row;
+      });
+      assert(await editor.start(), 'opened local controller');
+      s.attachController(editor);
+      await new Promise((resolve) => setTimeout(resolve, 170));
+      assert(reads === 1, 'startup read saved sources ' + reads + ' times');
+      const epoch = await repo.getEpoch();
+      await local.notes.update([epoch, id], { markdown: 'peer' });
+      await waitForSource('peer');
+      editor.editSource('kept draft');
+      await local.notes.update([epoch, id], { markdown: 'next' });
+      await waitForSource('next');
+      assert(
+        editor.state.source === 'kept draft',
+        'peer refresh keeps dirty text',
+      );
+      async function waitForSource(source: string) {
+        for (let i = 0; i < 150; i++) {
+          if (
+            editor.state.snapshot.items.find((x) => x.id === id)?.markdown ===
+            source
+          )
+            return;
+          await new Promise((resolve) => setTimeout(resolve, 10));
+        }
+        throw Error('missed local peer update');
+      }
+      editor.dispose();
+      return 'ok';
+    }
+    if (which === 'stale-prepare') {
+      const attached = {
+        mode: 'attached',
+        cleanupNeeded: false,
+        baseline: null,
+        version: 1,
+        account: libraryId,
+      };
+      await local.device.put({ key: 'session-activation', value: attached });
+      const opened = constructs;
+      s.auth.showSignIn();
+      await s.auth.submitEmail('peer@example.invalid');
+      assert(
+        constructs === opened && !pulls && !atLogout,
+        'stale session opened a cloud candidate',
+      );
+      assert(
+        JSON.stringify(
+          (await local.device.get('session-activation'))?.value,
+        ) === JSON.stringify(attached),
+        'stale session overwrote attached profile',
+      );
+      return 'ok';
+    }
+    if (which.startsWith('login-interrupted-')) {
+      // Durable state after an SDK pull and process loss before finishSignIn.
+      s.close();
+      await local.device.put({
+        key: 'session-activation',
+        value: {
+          version: 1,
+          mode: 'local',
+          account: null,
+          baseline: null,
+          cleanupNeeded: true,
+        },
+      });
+      const epoch = crypto.randomUUID();
+      await seedRemote('Awaiting account verification', epoch);
+      user.isLoggedIn = true;
+      if (which !== 'login-interrupted-account') {
+        await remote.libraries.delete(libraryId);
+        const note = (await remote.notes.get([epoch, id]))!;
+        const tagged = { ...note, owner: who, realmId: who };
+        await remote.notes.put(tagged);
+        if (which === 'login-interrupted-ambiguous') {
+          await remote.notes.add({ ...note, epoch: crypto.randomUUID() });
+        }
+        user.userId = who;
+        const earlier = constructs;
+        s = await open();
+        observe();
+        await load();
+        assert(constructs === earlier, 'reopen touched the SDK');
+        await sign();
+        s.auth.dismiss();
+        assert(
+          !logouts &&
+            !state.authenticated &&
+            (await remote.notes.get([epoch, id]))?.markdown === note.markdown,
+          'unreviewed cache lost',
+        );
+        if (which === 'login-interrupted-ambiguous') {
+          await refuses(
+            s.sync.prepareCopyRecovery!(false),
+            'unattributed rows in export',
+          );
+          assert(
+            !logouts &&
+              !exported.includes(note.markdown) &&
+              (await remote.notes.count()) === 2,
+            'released ambiguous data',
+          );
+          return 'ok';
+        }
+        assert(syncStatus().copyConflict, 'no recovery for verified rows');
+        const review = (await s.sync.prepareCopyRecovery!(false))!;
+        assert(
+          JSON.parse(exported).current.notes[0].markdown === note.markdown,
+          'export omitted the only copy',
+        );
+        await review.archive();
+        await sign();
+        assert(
+          logouts === 1 && state.authenticated && !syncStatus().copyConflict,
+          'verified interrupted login could not resume',
+        );
+        await s.sync.exportCopyArchives!(false);
+        assert(
+          JSON.parse(exported).copies[0].current.notes[0].markdown ===
+            note.markdown,
+          'source missing after retry',
+        );
+        return 'ok';
+      }
+      user.userId = 'other-user';
+      const earlier = constructs;
+      s = await open();
+      observe();
+      await load();
+      assert(earlier === constructs, 'unbound reopen started SDK');
+      await sign();
+      assert(
+        !logouts &&
+          !!state.error &&
+          (await remote.notes.get([epoch, id]))?.markdown ===
+            'Awaiting account verification',
+        'interrupted login cleared a different cache',
+      );
+      s.auth.dismiss();
+      // The same login and exact pointer can be verified on retry.
+      user.userId = who;
+      await sign();
+      assert(
+        logouts === 1 && state.authenticated,
+        'matching isolated cache could not retry',
+      );
+      return 'ok';
+    }
+    if (which.startsWith('join-cancelled') || which === 'join-missing') {
+      const { stageHandoff, commitHandoff, fenceLocalTransfer } =
+        await import('../../src/lib/sync/handoff');
+      const previous = JSON.stringify(await load());
+      const h = {
+        id: crypto.randomUUID(),
+        account: libraryId,
+        epoch: crypto.randomUUID(),
+      };
+      if (which === 'join-cancelled-cleanup')
+        await local.device.put({
+          key: 'session-activation',
+          value: {
+            version: 1,
+            mode: 'local',
+            account: null,
+            baseline: null,
+            cleanupNeeded: true,
+          },
+        });
+      const activationBefore = await local.device.get('session-activation');
+      await stageHandoff(remote, h);
+      await local.transaction('rw', local.tables, () =>
+        fenceLocalTransfer(local, h),
+      );
+      s.close();
+      if (which === 'join-missing') {
+        await remote.device.delete('session-joining:' + h.id);
+        await open().then(
+          () => {
+            throw Error('unverified receipt opened');
+          },
+          () => {},
+        );
+        assert(
+          !!(await local.device.get('session-joining')) && !pulls && !atLogout,
+          'missing decision was discarded',
+        );
+        return 'ok';
+      }
+      s = await open();
+      const activationAfter = await local.device.get('session-activation');
+      assert(
+        (await digest(activationBefore ?? null)) ===
+          (await digest(activationAfter ?? null)),
+        'cancellation changed the previous cleanup requirement',
+      );
+      assert(
+        JSON.stringify(await load()) === previous && !pulls && !atLogout,
+        'unfinished installation changed original data',
+      );
+      await remote
+        .transaction('rw', remote.device, remote.libraries, async () => {
+          await remote.libraries.put({ id: libraryId, epoch: h.epoch });
+          await commitHandoff(remote, h, libraryId, h.epoch);
+        })
+        .then(
+          () => {
+            throw Error('late installer bypassed cancellation');
+          },
+          () => {},
+        );
+      assert(
+        !(await remote.libraries.get(libraryId)),
+        'delayed install changed cloud state',
       );
       return 'ok';
     }
@@ -1529,7 +1987,22 @@ export async function run(which: string) {
       );
       return 'ok';
     }
-    if (['join', 'changed-join', 'join-conflicts'].includes(which)) {
+    if (
+      [
+        'join',
+        'changed-join',
+        'join-conflicts',
+        'join-peer',
+        'join-foreign-safety',
+        'join-cache-draft',
+        'join-cache-no-pointer',
+        'join-interrupted',
+        'join-older-writer',
+        'join-older-favorites',
+        'join-late-draft',
+        'join-late-expired',
+      ].includes(which)
+    ) {
       const epoch = 'new';
       const collision = which === 'join-conflicts';
       const sharedId = collision ? id : crypto.randomUUID();
@@ -1623,8 +2096,543 @@ export async function run(which: string) {
         'safety backup failure preserves both libraries',
       );
       failSafety = false;
+      if (which === 'join-cache-draft' || which === 'join-cache-no-pointer') {
+        const late = {
+          epoch,
+          key: 'compose',
+          revision: 202,
+          updatedAt: Date.now(),
+          markdown: 'Late cache only',
+        };
+        beforeSafety = async () => {
+          if (which === 'join-cache-no-pointer') {
+            await remote.libraries.delete(libraryId);
+            for (const row of await remote.notes.toArray()) {
+              const tagged = { ...row, owner: who, realmId: who };
+              await remote.notes.put(tagged);
+            }
+          }
+          await remote.drafts.put(late);
+        };
+        await s.auth.mergeNotes();
+        assert(
+          !!state.error &&
+            (await remote.drafts.get([epoch, late.key]))?.markdown ===
+              late.markdown,
+          'adoption replaced the newer cache draft',
+        );
+        assert(
+          JSON.stringify(await load()) === JSON.stringify(before),
+          'changed cache activated',
+        );
+        beforeSafety = undefined;
+        s.auth.dismiss();
+        // Cancellation may have failed before the original session was closed.
+        for (let i = 0; i < 100 && !syncStatus().copyConflict; i++)
+          await new Promise((r) => setTimeout(r, 10));
+        const prior = constructs;
+        s.close();
+        s = await open();
+        observe();
+        await load();
+        assert(
+          constructs === prior,
+          'opening the original notes opened a candidate',
+        );
+        await sign();
+        assert(
+          !state.authenticated && syncStatus().copyConflict && !logouts,
+          'cancelled merge stranded the late draft',
+        );
+        s.auth.dismiss();
+        if (which === 'join-cache-no-pointer') {
+          const orphan = {
+            ...(await remote.notes.toArray())[0],
+            epoch: crypto.randomUUID(),
+            owner: 'different-user',
+            realmId: 'different-user',
+            markdown: 'Foreign retained row',
+          };
+          const { owner: _owner, realmId: _realm, ...unknown } = orphan;
+          await remote.notes.add(unknown);
+          await refuses(
+            s.sync.prepareCopyRecovery!(false),
+            'exported an orphan with no owner or epoch binding',
+          );
+          assert(
+            !logouts &&
+              !exported.includes(orphan.markdown) &&
+              !!(await remote.notes.get([orphan.epoch, orphan.id])),
+            'ambiguous orphan was released',
+          );
+          await remote.notes.put(orphan);
+          await refuses(
+            s.sync.prepareCopyRecovery!(false),
+            'exported foreign row without a pointer',
+          );
+          assert(
+            !exported.includes(orphan.markdown) &&
+              !logouts &&
+              !!(await remote.notes.get([orphan.epoch, orphan.id])),
+            'foreign row escaped',
+          );
+          await remote.notes.put({
+            ...orphan,
+            owner: who,
+            realmId: who,
+          } as typeof orphan);
+        }
+        const review = (await s.sync.prepareCopyRecovery!(false))!;
+        assert(
+          JSON.parse(exported).current.drafts.some(
+            (d: { markdown: string }) => d.markdown === late.markdown,
+          ),
+          'candidate export omitted the late draft',
+        );
+        user.userId = 'other-account';
+        await refuses(
+          review.archive(),
+          'candidate archive accepted a changed account',
+        );
+        user.userId = who;
+        const second = (await s.sync.prepareCopyRecovery!(false))!;
+        await second.archive();
+        s.close();
+        const beforeRestart = constructs;
+        s = await open();
+        observe();
+        await load();
+        for (let i = 0; i < 100 && !syncStatus().hasCopyArchives; i++)
+          await new Promise((r) => setTimeout(r, 10));
+        assert(
+          constructs === beforeRestart && syncStatus().hasCopyArchives,
+          'archive hidden after local restart',
+        );
+        await s.sync.exportCopyArchives!(false);
+        assert(
+          JSON.parse(exported).copies[0].current.drafts[0].markdown ===
+            late.markdown,
+          'candidate archive lost late draft',
+        );
+        assert(
+          JSON.stringify(await load()) === JSON.stringify(before),
+          'archive changed original',
+        );
+        await sign();
+        assert(
+          logouts === 1 && state.authenticated && !syncStatus().copyConflict,
+          'same-account retry did not complete',
+        );
+        await s.sync.exportCopyArchives!(false);
+        assert(
+          JSON.parse(exported).copies[0].current.drafts[0].markdown ===
+            late.markdown,
+          'archive unavailable after sign-in',
+        );
+        return 'ok';
+      }
+      if (which === 'join-foreign-safety') {
+        beforeSafety = async () => {
+          user.userId = 'different-account';
+        };
+        await s.auth.mergeNotes();
+        assert(
+          JSON.stringify(await remote.notes.toArray()) === syncedBefore,
+          'foreign SDK identity wrote the original library into the cache',
+        );
+        assert(
+          JSON.stringify(await load()) === JSON.stringify(before),
+          'foreign SDK identity activated the transferred branch',
+        );
+        await refuses(
+          s['cleanup'](),
+          'logged out a different candidate before review',
+        );
+        assert(
+          !logouts &&
+            JSON.stringify(await remote.notes.toArray()) === syncedBefore,
+          'cleared a different candidate',
+        );
+        return 'ok';
+      }
+      if (which === 'join-peer') {
+        beforeSafety = async () => {
+          const localEpoch = (await local.libraries.get('local'))!.epoch;
+          await local.notes.update([localEpoch, id], {
+            markdown: 'peer changed while saving safety copy',
+          });
+        };
+        await s.auth.mergeNotes();
+        assert(
+          JSON.stringify(await remote.notes.toArray()) === syncedBefore,
+          'stale handoff must leave no writes in remote cache',
+        );
+        assert(
+          !(await remote.device
+            .where('key')
+            .startsWith('session-joining:')
+            .count()),
+          'stale transfer left an unused receipt',
+        );
+        assert(
+          (await load()).items.some(
+            (item) => item.markdown === 'peer changed while saving safety copy',
+          ),
+          'peer text retained locally',
+        );
+        beforeSafety = undefined;
+        return 'ok';
+      }
+      interruptActivation =
+        which === 'join-interrupted' || which.startsWith('join-older-');
       await s.auth.mergeNotes();
+      if (interruptActivation) {
+        assert(
+          (await remote.notes.get([epoch, id]))?.markdown === 'local',
+          'cache commit did not complete before interruption',
+        );
+        if (which.startsWith('join-older-')) {
+          s.close();
+          interruptActivation = false;
+          const marker = (await local.device.get('session-activation'))
+            ?.value as { version: number; mode: string };
+          // A previously opened client can still commit without checking the
+          // current activation. Its newer text must not vanish on restart.
+          const before = pulls;
+          const groups = 'note-groups:' + localEpoch;
+          const member = 'm_favorites_' + id;
+          const favorite = which === 'join-older-favorites';
+          if (favorite)
+            await local.libraries.put({
+              id: groups,
+              epoch: localEpoch,
+              [member]: 1,
+            });
+          else
+            await local.notes.update([localEpoch, id], {
+              markdown: 'unmerged change from earlier client',
+            });
+          s = await open();
+          const status = syncStatus();
+          assert(
+            status.copyConflict && status.readOnlyRecovery,
+            'interrupted sign-in must expose read-only recovery',
+          );
+          await refuses(load(), 'interrupted sign-in became editable');
+          await refuses(
+            capture('unreviewed change'),
+            'recovery admitted a local writer',
+          );
+          const review = await s.sync.prepareCopyRecovery!(true);
+          const bundle = JSON.parse(await review!.file!.text());
+          assert(
+            bundle.current.notes.some(
+              (n: { markdown: string }) => n.markdown === 'local',
+            ) &&
+              (favorite
+                ? bundle.original.libraries.some(
+                    (g: Record<string, number>) => g[member] === 1,
+                  )
+                : bundle.original.notes.some(
+                    (n: { markdown: string }) =>
+                      n.markdown === 'unmerged change from earlier client',
+                  )),
+            'missing either copy in download',
+          );
+          assert(
+            marker?.version !== 1 && marker?.mode === 'joining',
+            'a previous cold opener could admit writes',
+          );
+          assert(
+            !!(await local.device.get('session-joining')) &&
+              (favorite
+                ? Reflect.get(
+                    (await local.libraries.get(groups)) ?? {},
+                    member,
+                  ) === 1
+                : (await local.notes.get([localEpoch, id]))?.markdown ===
+                  'unmerged change from earlier client') &&
+              (await remote.notes.get([epoch, id]))?.markdown === 'local' &&
+              pulls === before,
+            'recovery changed a source or opened transport',
+          );
+          const decision = (await local.device.get('session-joining'))!
+            .value as { id: string };
+          const receipt = (await remote.device.get(
+            'session-joining:' + decision.id,
+          ))!;
+          await remote.device.delete(receipt.key);
+          await refuses(
+            review!.archive(),
+            'a missing receipt allowed activation',
+          );
+          await remote.device.add(receipt);
+          await (await s.sync.prepareCopyRecovery!(true))!.archive();
+          assert(
+            pulls === before && !atLogout && syncStatus().copyResolved,
+            'resolution unexpectedly opened transport',
+          );
+          s.close();
+          user.userId = 'different-account';
+          await refuses(open(), 'a foreign login opened the reviewed branch');
+          assert(
+            !!(await local.device.get('session-joining')),
+            'a foreign login authorized activation of the reviewed branch',
+          );
+          user.userId = who;
+          s = await open();
+          observe();
+          assert(
+            (await load()).items.find((i) => i.id === id)?.markdown === 'local',
+            'resolved handoff lost installed source',
+          );
+          await s.auth.signOut();
+          assert(
+            state.phase === 'signed-out',
+            'resolved handoff still blocked sign-out',
+          );
+          await s.sync.exportCopyArchives!(false);
+          assert(
+            JSON.stringify(JSON.parse(exported).copies[0].original) ===
+              JSON.stringify(bundle.original),
+            'archive inaccessible after sign-out',
+          );
+          return 'ok';
+        }
+        const lateId = crypto.randomUUID();
+        await capture('late writer', lateId).then(
+          () => {
+            throw Error('stale local writer admitted');
+          },
+          () => {},
+        );
+        s.close();
+        interruptActivation = false;
+        const before = pulls;
+        s = await open();
+        observe();
+        assert(
+          (await local.device.get('session-activation'))?.value &&
+            JSON.stringify(
+              (await local.device.get('session-activation'))?.value,
+            ).includes('attached'),
+          'missing durable activation',
+        );
+        assert(pulls === before, 'unverified transport before activation');
+        await s.sync.exportRecovery();
+        const { buffers } = JSON.parse(exported);
+        assert(
+          buffers.length === 1 &&
+            buffers[0].captureId === lateId &&
+            buffers[0].epoch === localEpoch &&
+            buffers[0].markdown === 'late writer',
+          'missing original capture after interrupted handoff',
+        );
+      }
       assert(state.phase === 'signed-in', 'merge failed: ' + state.error);
+      if (which === 'join-late-draft' || which === 'join-late-expired') {
+        const row = {
+          key: id,
+          epoch: localEpoch,
+          markdown: 'newer input from an older editor',
+          revision: 101,
+          updatedAt: Date.now(),
+        };
+        await local.drafts.put(row);
+        await s.auth.signOut();
+        assert(
+          !atLogout &&
+            !!state.error &&
+            (await local.drafts.get([localEpoch, id]))?.markdown ===
+              row.markdown &&
+            (await remote.notes.get([epoch, id]))?.markdown === 'local',
+          'sign-out cleared newer drafts or the shared cache',
+        );
+        assert(
+          syncStatus().copyConflict,
+          'sign-out failure needs actionable recovery',
+        );
+        const held = {
+          epoch: localEpoch,
+          recordedAt: Date.now(),
+          request: {
+            id: crypto.randomUUID(),
+            markdown: 'unfinished submission',
+            location: { scope: 'live', itemId: null },
+            draft: { key: 'compose', revision: 8 },
+          },
+        };
+        const holdKey =
+          'local-capture:' + JSON.stringify([localEpoch, held.request.id]);
+        await local.device.add({ key: holdKey, value: held });
+        await local.device.add({
+          key: 'unrelated-setting',
+          value: 'never export this setting',
+        });
+        if (which === 'join-late-expired') {
+          s.close();
+          user.isLoggedIn = false;
+          const network = pulls;
+          s = await open();
+          assert(
+            syncStatus().copyConflict && syncStatus().readOnlyRecovery,
+            'expired startup lacks recovery',
+          );
+          await refuses(load(), 'expired cache became editable');
+          const review = (await s.sync.prepareCopyRecovery!(false))!;
+          await review.archive();
+          assert(
+            pulls === network && !atLogout,
+            'unexpected cloud operation in recovery',
+          );
+          s.close();
+          s = await open();
+          observe();
+          assert(
+            state.phase === 'signed-out' &&
+              (await load()).items.some((i) => i.id === id),
+            'expired cache failed to detach',
+          );
+          return 'ok';
+        }
+        await s.repository.setItemDone(id, true);
+        assert(
+          (await remote.pending.count()) > 0,
+          'fixture lacks a pending account edit',
+        );
+        const prepare = () => s.sync.prepareCopyRecovery!(false);
+        const superseded = (await prepare())!;
+        cancelCopyExport = true;
+        assert((await prepare()) === null, 'cancelled export allowed archival');
+        cancelCopyExport = false;
+        await refuses(
+          superseded.archive(),
+          'superseded review allowed archival',
+        );
+        user.userId = 'different-account';
+        await refuses(prepare(), 'different account exported copies');
+        user.userId = who;
+        const foreign = await digest('foreign-account');
+        await remote.libraries.add({ id: foreign, epoch: 'foreign' });
+        await refuses(prepare(), 'mixed cache could export other account data');
+        await remote.libraries.delete(foreign);
+        await remote.device.put({
+          key: 'auth-private',
+          value: 'never export this secret',
+        });
+        await remote.recovery.add({
+          id: crypto.randomUUID(),
+          kind: 'source',
+          reason: 'rejected',
+          originEpoch: epoch,
+          itemId: id,
+          recordedAt: Date.now(),
+          markdown: 'unconfirmed prior source',
+        });
+        const first = (await prepare())!;
+        const active = JSON.parse(exported);
+        assert(
+          active.original.drafts.some(
+            (d: { markdown: string }) => d.markdown === row.markdown,
+          ) &&
+            active.original.inputs.some(
+              (d: typeof held) => d.request.id === held.request.id,
+            ) &&
+            !exported.includes('never export this setting') &&
+            !exported.includes('never export this secret') &&
+            exported.includes('unconfirmed prior source') &&
+            JSON.stringify(active.current.pending) ===
+              JSON.stringify(await remote.pending.toArray()) &&
+            JSON.stringify(active.current.recovery) ===
+              JSON.stringify(await remote.recovery.toArray()),
+          'incomplete or unsafe conflict export',
+        );
+        await local.drafts.update([localEpoch, id], {
+          markdown: 'changed while reviewing',
+        });
+        await refuses(first.archive(), 'archived stale plain copy');
+        const second = (await prepare())!;
+        await remote.notes.update([epoch, id], {
+          markdown: 'new account edit',
+        });
+        await refuses(second.archive(), 'archived stale account copy');
+        const third = (await prepare())!;
+        user.userId = 'different-account';
+        await refuses(third.archive(), 'different account approved recovery');
+        user.userId = who;
+        const fourth = (await prepare())!;
+        failCopyArchive = true;
+        await refuses(fourth.archive(), 'quota failure pretended to archive');
+        failCopyArchive = false;
+        await s.auth.signOut();
+        assert(
+          !atLogout &&
+            (await local.device.get(holdKey)) &&
+            !(await local.device
+              .where('key')
+              .startsWith('copy-archive:')
+              .count()) &&
+            syncStatus().copyConflict,
+          'failed recovery consumed held work or authorized detach',
+        );
+        await (await prepare())!.archive();
+        assert(
+          !atLogout &&
+            !syncStatus().copyConflict &&
+            state.phase === 'signed-in',
+          'archival must never sign out or merge',
+        );
+        const originalExport = JSON.parse(exported);
+        await local.drafts.update([localEpoch, id], {
+          markdown: 'yet another input',
+        });
+        await s.auth.signOut();
+        assert(
+          !atLogout && syncStatus().copyConflict,
+          'later writes bypassed sign-out guard',
+        );
+        await (await prepare())!.archive();
+        const pending = await remote.pending.toArray();
+        user.userId = 'different-account';
+        await s.auth.signOut();
+        assert(
+          !atLogout && state.phase === 'signed-in',
+          'a different account authorized detach',
+        );
+        user.userId = who;
+        await s.auth.signOut();
+        assert(
+          state.phase === 'signed-out' &&
+            logouts === 1 &&
+            JSON.stringify(await local.pending.toArray()) ===
+              JSON.stringify(pending),
+          'sign-out did not retain pending account operations',
+        );
+        s.close();
+        s = await open();
+        await load();
+        await s.sync.exportCopyArchives!(false);
+        const copies = JSON.parse(exported).copies;
+        assert(
+          copies.length === 2 &&
+            copies.some(
+              (copy: unknown) =>
+                JSON.stringify(copy) === JSON.stringify(originalExport),
+            ),
+          'detached restart lost exact earlier copy',
+        );
+        const activated = (await local.device.get('session-activation'))!
+          .value as Record<string, unknown>;
+        await local.device.put({
+          key: 'session-activation',
+          value: { ...activated, account: await digest('different-account') },
+        });
+        await refuses(
+          s.sync.exportCopyArchives!(false),
+          'stale profile leaked archived notes',
+        );
+        return 'ok';
+      }
       const merged = await load();
       const find = (key: string) => merged.items.find((i) => i.id === key);
       assert(
@@ -1747,6 +2755,372 @@ export async function run(which: string) {
     await sign();
     assert(state.phase === 'signed-in', 'sign in: ' + state.error);
     const epoch = (await remote.libraries.get(libraryId))!.epoch;
+    if (which.startsWith('cache-race-')) {
+      const key = 'compose';
+      const markdown = 'Late account draft  \r\nsecond line';
+      const write = () =>
+        remote.drafts.put({
+          epoch,
+          key,
+          markdown,
+          revision: 100,
+          updatedAt: Date.now(),
+        });
+      const saved = async () =>
+        (await remote.drafts.get([epoch, key]))?.markdown;
+      const activation = async () =>
+        (await local.device.get('session-activation'))?.value as {
+          mode: string;
+          cleanupNeeded: boolean;
+        };
+      if (which === 'cache-race-live' || which === 'cache-race-expired') {
+        // The second connection commits just after the original cache read.
+        const repo = s['repo'];
+        const prototype = Object.getPrototypeOf(repo) as typeof repo;
+        const original = prototype.readTransfer;
+        prototype.readTransfer = async function (...args) {
+          const transfer = await original.apply(this, args);
+          await write();
+          return transfer;
+        };
+        try {
+          if (which === 'cache-race-live') {
+            await s.auth.signOut();
+            assert(
+              state.authenticated && !!state.error,
+              'sign-out accepted a stale snapshot',
+            );
+          } else {
+            s.close();
+            user.isLoggedIn = false;
+            await refuses(
+              open().then((session) => session.close()),
+              'startup accepted a stale snapshot',
+            );
+          }
+        } finally {
+          prototype.readTransfer = original;
+        }
+        assert(
+          !logouts &&
+            (await activation()).mode === 'attached' &&
+            (await saved()) === markdown,
+          'stale snapshot changed active data or cleared the late draft',
+        );
+        if (which === 'cache-race-live') await s.auth.signOut();
+        else s = await open();
+        assert(
+          (await activation()).mode === 'detached' &&
+            (await local.drafts.get([epoch, key]))?.markdown === markdown,
+          'fresh detach did not protect the draft',
+        );
+        return 'ok';
+      }
+      if (which === 'cache-race-before-logout') {
+        const original = s['logoutCache'].bind(s);
+        s['logoutCache'] = async (...args) => {
+          await write();
+          return original(...args);
+        };
+        await s.auth.signOut();
+        assert(
+          !logouts && (await saved()) === markdown,
+          'SDK cleared a newer account draft',
+        );
+      } else if (which === 'cache-race-expired-cleanup') {
+        s.close();
+        user.isLoggedIn = false;
+        s = await open();
+        await write();
+      } else {
+        hang = true;
+        await s.auth.signOut();
+        assert(logouts === 1, 'expected an interrupted cleanup');
+        hang = false;
+        if (which === 'cache-race-cleanup-account') user.userId = 'other-user';
+        else await write();
+        if (which === 'cache-race-new-epoch') {
+          const otherEpoch = crypto.randomUUID();
+          await seedRemote('changed epoch source', otherEpoch);
+          const tagged = {
+            ...(await remote.notes.get([otherEpoch, id]))!,
+            epoch: crypto.randomUUID(),
+            markdown: 'older epoch source',
+            owner: who,
+            realmId: who,
+          };
+          await remote.notes.add(tagged);
+        }
+      }
+      assert(
+        (await activation()).cleanupNeeded,
+        'lost the durable cleanup barrier',
+      );
+      s.close();
+      const before = { constructs, logouts };
+      s = await open();
+      observe();
+      await load();
+      assert(
+        constructs === before.constructs,
+        'local reopen started the cloud SDK',
+      );
+      await sign();
+      assert(
+        logouts === before.logouts &&
+          !state.authenticated &&
+          !!state.error &&
+          (await activation()).cleanupNeeded,
+        'cleanup accepted a stale cache or different account',
+      );
+      if (which !== 'cache-race-cleanup-account')
+        assert(
+          (await saved()) === markdown,
+          'cleanup retry lost the late draft',
+        );
+      if (which !== 'cache-race-cleanup-account') {
+        assert(
+          syncStatus().copyConflict,
+          'detached conflict has no review path',
+        );
+        s.auth.dismiss();
+        const previous = (await s.sync.prepareCopyRecovery!(false))!;
+        if (which === 'cache-race-new-epoch')
+          assert(
+            exported.includes('older epoch source') &&
+              exported.includes('changed epoch source'),
+            'review omitted a saved epoch',
+          );
+        assert(
+          JSON.parse(exported).current.drafts.some(
+            (d: { markdown: string }) => d.markdown === markdown,
+          ),
+          'review omitted the late draft',
+        );
+        await remote.drafts.update([epoch, key], {
+          markdown: markdown + 'newer',
+        });
+        await refuses(
+          previous.archive(),
+          'a changed cache was cleared by an obsolete review',
+        );
+        const latest = (await s.sync.prepareCopyRecovery!(false))!;
+        await latest.archive();
+        assert(
+          syncStatus().copyResolved && syncStatus().detachedCopy,
+          'missing continuation after review',
+        );
+        await s.sync.exportCopyArchives!(false);
+        assert(
+          JSON.parse(exported).copies.some(
+            (copy: { current: { drafts: { markdown: string }[] } }) =>
+              copy.current.drafts.some(
+                (d) => d.markdown === markdown + 'newer',
+              ),
+          ),
+          'archive missing newest draft',
+        );
+        await s['cleanup']();
+        assert(
+          !(await activation()).cleanupNeeded,
+          'reviewed cleanup did not finish',
+        );
+      }
+      return 'ok';
+    }
+    if (which === 'paused-raw-recovery') {
+      // A remote replacement can land before the engine announces overflow.
+      // The closed cache still has the previous adopted view in memory.
+      s['pauseTransport']();
+      const incoming = 'over-capacity-replacement';
+      await seedRemote('new epoch', incoming);
+      const template = (await remote.notes.get([incoming, id]))!;
+      const body = 'q'.repeat(1024 * 1024);
+      await remote.notes.bulkAdd(
+        Array.from({ length: 11 }, () => ({
+          ...template,
+          id: crypto.randomUUID(),
+          markdown: body,
+        })),
+      );
+      const traffic = { pulls, fetches, logouts };
+      const opens = transportModes.length;
+      await s.sync.exportOverflow();
+      const raw = JSON.parse(exported);
+      assert(
+        raw.epoch === incoming &&
+          raw.retired?.epoch === epoch &&
+          raw.notes.length === 12 &&
+          raw.notes.filter((n: { markdown: string }) => n.markdown === body)
+            .length === 11,
+        'paused export lost overflow rows',
+      );
+      const inspected = await s.sync.inspectOverflow!();
+      assert(
+        inspected.overflow &&
+          inspected.epoch === incoming &&
+          inspected.rows.length === 12,
+        'paused inspection lost rows',
+      );
+      assert(
+        s['needsCacheReopen'] &&
+          !s['automatic'] &&
+          !transportModes.slice(opens).some(Boolean) &&
+          pulls === traffic.pulls &&
+          fetches === traffic.fetches &&
+          logouts === traffic.logouts,
+        'recovery re-enabled transport',
+      );
+      return 'ok';
+    }
+    if (which === 'queued-recovery-export') {
+      const markdown = 'preserve this exact alternative';
+      await remote.recovery.add({
+        id: crypto.randomUUID(),
+        kind: 'draft',
+        draftKey: id,
+        originEpoch: epoch,
+        reason: 'rejected',
+        markdown,
+        recordedAt: 1,
+      });
+      // A rebind queued immediately after the request must not slip between
+      // picking the connection and reading its recovery data.
+      const ordinary = s.sync.exportRecovery();
+      const pause = s['lifecycle'](() =>
+        s['rebindTransport'](libraryId, false),
+      );
+      const [result] = await Promise.all([ordinary, pause]);
+      assert(
+        result === 'saved' &&
+          JSON.parse(exported).recovery[0]?.markdown === markdown,
+        'same-view rebind dropped the ordinary export',
+      );
+      exported = '';
+      const raw = s.sync.exportOverflow();
+      const resume = s['lifecycle'](() =>
+        s['rebindTransport'](libraryId, true),
+      );
+      const inspect = s.sync.inspectOverflow!();
+      const [, , inspection] = await Promise.all([raw, resume, inspect]);
+      assert(
+        inspection.epoch === epoch &&
+          inspection.rows.some((row) => row.id === id),
+        'inspection missed the rebound view',
+      );
+      assert(
+        exported &&
+          JSON.parse(exported).epoch === epoch &&
+          JSON.parse(exported).recovery[0]?.markdown === markdown,
+        'same-view rebind dropped the raw export',
+      );
+      exported = '';
+      const gate = latch(),
+        release = latch();
+      const options = s['engine']['options'];
+      const peer = options.peerBuffers!;
+      options.peerBuffers = async () => {
+        const buffers = await peer();
+        gate.release();
+        await release.wait;
+        return buffers;
+      };
+      const interrupted = s.sync.exportRecovery().then(
+        () => '',
+        (error: Error) => error.message,
+      );
+      await gate.wait;
+      s['pauseTransport']();
+      release.release();
+      assert(
+        (await interrupted).includes('Retry') && !exported,
+        'transport cutoff looked like a cancelled export',
+      );
+      assert(
+        (await s.sync.exportRecovery()) === 'saved' &&
+          JSON.parse(exported).recovery[0].markdown === markdown,
+        'recovery retry lost text',
+      );
+      await s['restorePausedCache']();
+      // The SDK can replace the pointer before the editor adopts that epoch.
+      exported = '';
+      const resumeRead = latch();
+      const held = s['lifecycle'](async () => {
+        await resumeRead.wait;
+      });
+      const pendingReads = [
+        s.sync.exportRecovery(),
+        s.sync.exportOverflow(),
+        s.sync.inspectOverflow!(),
+      ].map((request) =>
+        request.then(
+          () => false,
+          () => true,
+        ),
+      );
+      try {
+        await remote.libraries.put({ id: libraryId, epoch: 'incoming' });
+      } finally {
+        resumeRead.release();
+      }
+      await held;
+      const stale = await Promise.all(pendingReads);
+      assert(
+        stale.every(Boolean) && !exported,
+        'stale reads used an incoming pointer ' + stale,
+      );
+      const prior = s['receiptState'];
+      s['publish']({ ...prior, overflow: { epoch, items: 1 } });
+      assert(
+        (await s.sync.exportOverflow().then(
+          () => false,
+          () => true,
+        )) && !exported,
+        'stale displayed overflow exported a new library',
+      );
+      assert(
+        (await s.sync.exportRecovery()) === 'saved',
+        'ordinary recovery should be independent of stale overflow',
+      );
+      exported = '';
+      s['publish'](prior);
+      assert(
+        (await s.sync.exportOverflow(epoch).then(
+          () => false,
+          () => true,
+        )) && !exported,
+        'stale clicked export followed the new status',
+      );
+      assert(
+        await s.sync.inspectOverflow!(epoch).then(
+          () => false,
+          () => true,
+        ),
+        'stale clicked inspection followed the new status',
+      );
+      await s.sync.exportOverflow();
+      assert(
+        JSON.parse(exported).epoch === 'incoming',
+        'new recovery request could not inspect incoming data',
+      );
+      await remote.libraries.put({ id: libraryId, epoch });
+      // A queued change to a different epoch must not retarget the request.
+      exported = '';
+      const replace = s['lifecycle'](async () => {
+        await seedRemote('replacement', 'new-epoch');
+        await s['rebindTransport'](libraryId, false);
+      });
+      const refused = s.sync.exportRecovery().then(
+        () => false,
+        () => true,
+      );
+      await replace;
+      assert(
+        (await refused) && !exported,
+        'stale export followed a replacement library',
+      );
+      return 'ok';
+    }
     if (staleRetry) {
       const entered = new Promise<void>((r) => {
         started = r;
@@ -2485,6 +3859,29 @@ export async function run(which: string) {
       'remote change',
       which === 'epoch' ? 'replacement' : epoch,
     );
+    if (which === 'rejoin-interrupted') {
+      interruptActivation = true;
+      await sign();
+      assert(
+        !!(await local.device.get('session-joining')),
+        'missing durable rejoin fence',
+      );
+      s.close();
+      interruptActivation = false;
+      s = await open();
+      observe();
+      const reopened = await load();
+      assert(
+        !(await local.device.get('session-joining')) &&
+          reopened.items[0].markdown === 'remote change',
+        'rejoin did not finish on startup',
+      );
+      assert(
+        !!(await local.device.get('draft-recovery:retired-local-source')),
+        'rejoin missing late-draft baseline',
+      );
+      return 'ok';
+    }
     if (which === 'account') who = 'different';
     await sign();
     if (which === 'account') {
@@ -2502,6 +3899,34 @@ export async function run(which: string) {
     );
     await s.repository.exportBackup();
     assert(exported.includes('detached'), 'source backup recovery');
+    if (which === 'rejoin-late-draft' || which === 'rejoin-no-marker') {
+      const localEpoch = (await local.libraries.get('local'))!.epoch;
+      if (which === 'rejoin-no-marker')
+        await local.device.delete('draft-recovery:retired-local-source');
+      const row = {
+        key: 'compose',
+        epoch: localEpoch,
+        markdown: 'Later draft after rejoin',
+        revision: 318,
+        updatedAt: Date.now(),
+      };
+      await local.drafts.put(row);
+      await s.auth.signOut();
+      assert(
+        syncStatus().copyConflict &&
+          (await local.drafts.get([localEpoch, 'compose']))?.markdown ===
+            row.markdown,
+        'later local input must block sign-out after reattachment',
+      );
+      const reviewed = (await s.sync.prepareCopyRecovery!(false))!;
+      await reviewed.archive();
+      await s.auth.signOut();
+      assert(
+        state.phase === 'signed-out',
+        'failed to sign out after reviewing both copies',
+      );
+      return 'ok';
+    }
     if (which === 'archives') {
       await s.auth.signOut();
       await s.sync.exportRecovery();

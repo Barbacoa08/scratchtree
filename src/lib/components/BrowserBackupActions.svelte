@@ -25,6 +25,9 @@
     hasPreviousNotes: false,
   });
   let { download, hasPreviousNotes } = $derived(backupState);
+  const recoveryDownload = $derived(
+    download?.kind === 'recovery' ? download : backupState.overflowRecovery,
+  );
   let working = $state(false);
   let downloadError = $state('');
 
@@ -38,10 +41,19 @@
     files: BrowserBackupFiles,
     trigger?: HTMLButtonElement,
   ) {
+    if (trigger && (blocked || working)) return;
     const ownedFocus = document.activeElement === trigger;
     downloadError = '';
     try {
-      await files.preparePreviousNotesDownload();
+      if ('preparePreviousNotesDownload' in files) {
+        await files.preparePreviousNotesDownload();
+      } else if (!trigger) {
+        await files.discoverPreviousNotes();
+      } else {
+        const ok = await exportBackup('previous');
+        if (!ok && !hasPreviousNotes)
+          downloadError = 'Could not prepare the previous notes for download.';
+      }
       await tick();
       if (ownedFocus && document.activeElement === document.body)
         previousLink?.focus();
@@ -72,11 +84,17 @@
     }
   }
 
-  async function exportBackup() {
-    if (blocked || working) return;
+  async function exportBackup(kind: 'backup' | 'previous') {
+    if (blocked || working) return false;
     working = true;
     try {
-      await controller.export('Backup ready to download');
+      const name = kind === 'backup' ? 'Backup' : 'Previous notes';
+      return await controller.export(
+        backup.writesDirectly
+          ? `${name} exported`
+          : `${name} ready to download`,
+        kind,
+      );
     } finally {
       working = false;
     }
@@ -84,7 +102,7 @@
 </script>
 
 <button
-  onclick={exportBackup}
+  onclick={() => exportBackup('backup')}
   disabled={blocked && !working}
   aria-disabled={working || undefined}
 >
@@ -103,10 +121,16 @@
     <Icon name="download" /> Download backup
   </a>
 {/if}
-{#if download?.kind === 'recovery'}
+{#if recoveryDownload}
+  {#if backupState.overflowRecovery}
+    <p class="previous-description" role="status">
+      Unfinished submissions are in a separate recovery file. Download both
+      files.
+    </p>
+  {/if}
   <a
-    href={download.url}
-    download={download.filename}
+    href={recoveryDownload.url}
+    download={recoveryDownload.filename}
     class="backup-download"
     inert={blocked}
   >
@@ -123,7 +147,7 @@
 <input
   bind:this={picker}
   type="file"
-  accept=".json,application/json"
+  accept={backup.accept ?? '.json,application/json'}
   onchange={preview}
   hidden
 />
@@ -141,10 +165,12 @@
 {:else if hasPreviousNotes || downloadError}
   <button
     onclick={(event) => preparePrevious(backup, event.currentTarget)}
-    disabled={blocked || working}
+    disabled={blocked && !working}
+    aria-disabled={working || undefined}
     aria-describedby={hasPreviousNotes ? previousDescription : undefined}
   >
-    <Icon name="download" /> Prepare previous notes
+    <Icon name="download" />
+    {backup.writesDirectly ? 'Export previous notes' : 'Prepare previous notes'}
   </button>
 {/if}
 {#if hasPreviousNotes}

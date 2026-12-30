@@ -43,10 +43,15 @@ async function alternateAppearance() {
 }
 
 async function readRelease() {
-  return /** @type {{ release: string, files: { path: string, sha256: string }[] }} */ (
+  return /** @type {{ release: string, storage: string | number, files: { path: string, sha256: string }[] }} */ (
     JSON.parse(await readFile(resolve(directory, 'app-release.json'), 'utf8'))
   );
 }
+
+// Direct launches also need a separate origin for the catalog worker.
+const port =
+  process.env.SCRATCHTREE_WEB_TEST_PORT ??
+  ((await readRelease()).storage === 'synthetic-catalog-v1' ? '4614' : '4612');
 
 createServer(async (request, response) => {
   try {
@@ -136,4 +141,4 @@ createServer(async (request, response) => {
   } catch {
     response.writeHead(404).end();
   }
-}).listen(Number(process.env.SCRATCHTREE_WEB_TEST_PORT ?? '4612'), '127.0.0.1');
+}).listen(Number(port), '127.0.0.1');

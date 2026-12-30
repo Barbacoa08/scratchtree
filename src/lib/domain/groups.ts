@@ -4,6 +4,7 @@ import {
   FAVORITES_GROUP_NAME,
   groupNameKey,
   type NoteGroup,
+  type Location,
   type WorkspaceSnapshot,
 } from './notes';
 import { uuid, validNoteGroup } from './validation';
@@ -59,6 +60,7 @@ export interface GroupHistoryEdit {
 }
 
 type GroupState = Pick<WorkspaceSnapshot, 'groups'>;
+type GroupScopes = ReadonlyMap<string, Location['scope']>;
 
 /** Existing V8 libraries may omit group data. Each view gets its own default. */
 export function workspaceGroups(snapshot: GroupState): NoteGroup[] {
@@ -116,6 +118,7 @@ export function membershipOrderMatches(
 function editMemberships(
   snapshot: WorkspaceSnapshot,
   command: Extract<GroupCommand, { type: 'editGroupMemberships' }>,
+  resolvedScopes?: GroupScopes,
 ) {
   const { edits, liveIds } = command;
   const next = new Map(edits.map((edit) => [edit.groupId, edit.after]));
@@ -124,7 +127,7 @@ function editMemberships(
   if (membershipOrderMatches(snapshot, edits, 'after')) return false;
   if (!membershipOrderMatches(snapshot, edits, 'before'))
     throw new GroupChangedError();
-  const scopes = scopeIndex(snapshot.items);
+  const scopes = resolvedScopes ?? scopeIndex(snapshot.items);
   if (
     liveIds?.some((id) => scopes.get(id) !== 'live') ||
     edits.some(
@@ -157,9 +160,10 @@ export function reverseMembershipEdit(
 export function captureGroupHistory(
   snapshot: WorkspaceSnapshot,
   command: GroupCommand,
+  scopes?: GroupScopes,
 ): GroupHistoryEdit | null {
   const expected = { ...snapshot };
-  if (!applyGroupCommand(expected, command)) return null;
+  if (!applyGroupCommand(expected, command, scopes)) return null;
   const groups = workspaceGroups(snapshot);
   const after = workspaceGroups(expected);
   const order = groups.map(({ id }) => id);
@@ -217,11 +221,12 @@ export function applyGroupWrite(
   command: GroupCommand,
   attempt: GroupWriteAttempt | undefined,
   replay: boolean,
+  scopes?: GroupScopes,
 ) {
   const effective = attempt?.membership
     ? { type: 'editGroupMemberships' as const, edits: [attempt.membership] }
     : command;
-  if (!attempt) return applyGroupCommand(snapshot, command);
+  if (!attempt) return applyGroupCommand(snapshot, command, scopes);
   if (replay) {
     if (groupStateMatches(snapshot, effective)) return false;
     throw new GroupChangedError();
@@ -240,7 +245,8 @@ export function applyGroupWrite(
     )
   )
     throw new GroupChangedError();
-  if (!applyGroupCommand(snapshot, command)) throw new GroupChangedError();
+  if (!applyGroupCommand(snapshot, command, scopes))
+    throw new GroupChangedError();
   return true;
 }
 
@@ -275,9 +281,10 @@ export function groupStateMatches(snapshot: GroupState, command: GroupCommand) {
 export function applyGroupCommand(
   snapshot: WorkspaceSnapshot,
   command: GroupCommand,
+  resolvedScopes?: GroupScopes,
 ): boolean {
   if (command.type === 'editGroupMemberships')
-    return editMemberships(snapshot, command);
+    return editMemberships(snapshot, command, resolvedScopes);
   const groups = workspaceGroups(snapshot);
   const order = groups.map(({ id }) => id);
 
@@ -290,7 +297,7 @@ export function applyGroupCommand(
       !command.itemIds.length
     )
       throw new GroupChangedError();
-    const scopes = scopeIndex(snapshot.items);
+    const scopes = resolvedScopes ?? scopeIndex(snapshot.items);
     const targets = new Set<string>();
     for (const id of command.itemIds) {
       const scope = scopes.get(id);
@@ -358,7 +365,7 @@ export function applyGroupCommand(
     )
   )
     throw new GroupChangedError();
-  const scopes = scopeIndex(snapshot.items);
+  const scopes = resolvedScopes ?? scopeIndex(snapshot.items);
   for (const id of group.itemIds) {
     const scope = scopes.get(id);
     if (!scope || (command.type === 'createGroup' && scope === 'trash'))

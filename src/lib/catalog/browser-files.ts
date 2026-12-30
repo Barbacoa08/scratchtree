@@ -1,0 +1,265 @@
+import type {
+  BrowserBackupControls,
+  BrowserBackupState,
+} from '../platform/browser-backup-files';
+import type { Repository } from '../platform/workspace';
+import type { WorkspaceSnapshot } from '../domain/notes';
+import type { CatalogDatabase, Manifest, Profile } from './database';
+import type { CatalogSession } from './session';
+import {
+  stageLibrary,
+  exportLibrary,
+  exportRetiredLibrary,
+  previewLibrary,
+  restoreLibrary,
+  retiredLibraries,
+  type TransferSummary,
+} from './transfer';
+import { reviewV8 } from './import-v8';
+import { maxPinned } from './workspace-windows';
+
+type Capabilities = Pick<
+  Repository,
+  'exportBackup' | 'exportPreviousNotes' | 'previewRestore' | 'confirmRestore'
+>;
+type Selection = {
+  file: File;
+  format: 'v8' | 'catalog';
+  token: string;
+  checksum: string;
+  epoch: string;
+  revision: number;
+};
+
+export interface CatalogFiles extends BrowserBackupControls {
+  discoverPreviousNotes(): Promise<void>;
+  bind(
+    session: CatalogSession,
+    adopt: (next: Manifest) => Promise<WorkspaceSnapshot>,
+  ): Capabilities;
+}
+
+function checkView(summary: TransferSummary) {
+  if (summary.pinned > maxPinned)
+    throw Error(
+      'This backup has more sidebar entries than this build supports.',
+    );
+}
+
+// Read bounded slices on both passes. The first validates without staging.
+// The second must match the exact preview before the generation can change.
+async function* read(file: File, check: () => void) {
+  const chunk = 1024 * 1024;
+  for (let offset = 0; offset < file.size; offset += chunk) {
+    check();
+    const bytes = await file.slice(offset, offset + chunk).arrayBuffer();
+    check();
+    yield new Uint8Array(bytes);
+  }
+}
+
+export function catalogFiles(
+  db: CatalogDatabase,
+  profile: Profile,
+  saveFile?: (
+    stream: AsyncIterable<Uint8Array>,
+    kind: 'backup' | 'previous',
+  ) => Promise<string | null>,
+): CatalogFiles {
+  const listeners = new Set<(next: BrowserBackupState) => void>();
+  let current: BrowserBackupState = { download: null, hasPreviousNotes: false };
+  let staged: File | undefined;
+  let preview: Selection | undefined;
+  let disposed = false;
+  let generation = 0;
+  let exporting = false;
+
+  function active() {
+    if (disposed) throw Error('The workspace closed.');
+  }
+
+  function publish(next: BrowserBackupState) {
+    if (current.download && current.download !== next.download)
+      URL.revokeObjectURL(current.download.url);
+    current = next;
+    for (const listener of listeners) listener(next);
+  }
+
+  async function prepare(kind: 'previous' | 'backup', session: CatalogSession) {
+    active();
+    if (exporting) throw Error('A backup is already in progress.');
+    exporting = true;
+    const owner = generation;
+    function check() {
+      active();
+      if (owner !== generation)
+        throw Error('The library changed during export.');
+    }
+    try {
+      let input: AsyncIterable<Uint8Array>;
+      if (kind === 'previous') {
+        const [last] = await retiredLibraries(db, profile);
+        check();
+        publish({ ...current, hasPreviousNotes: !!last });
+        if (!last) return null;
+        input = exportRetiredLibrary(db, profile, last);
+      } else {
+        input = exportLibrary(db, profile, session.bound);
+      }
+      // Recheck after the save dialog and each write, including the trailer.
+      // Throwing before stream completion aborts the native temporary file.
+      async function* owned() {
+        check();
+        for await (const bytes of input) {
+          check();
+          yield bytes;
+          check();
+        }
+        check();
+      }
+      if (saveFile) {
+        const path = await saveFile(owned(), kind);
+        check();
+        return path;
+      }
+      const parts: Blob[] = [];
+      // Release each JS byte array after handing it to the browser's Blob store.
+      // No URL becomes visible until the generator has checked its trailer.
+      for await (const bytes of owned())
+        parts.push(new Blob([new Uint8Array(bytes)]));
+      check();
+      const filename =
+        kind === 'previous'
+          ? 'scratchtree-previous-notes.jsonl'
+          : 'scratchtree-backup.jsonl';
+      const url = URL.createObjectURL(
+        new Blob(parts, { type: 'application/x-ndjson' }),
+      );
+      publish({ ...current, download: { kind, filename, url } });
+      return filename;
+    } finally {
+      exporting = false;
+    }
+  }
+
+  async function unsupported(): Promise<never> {
+    throw Error('Use the streaming backup controls for this profile.');
+  }
+
+  return {
+    chooseRead: unsupported,
+    chooseWrite: unsupported,
+    writeSafety: unsupported,
+    accept: '.json,.jsonl,application/json,application/x-ndjson',
+    writesDirectly: !!saveFile,
+    async stageRestoreFile(file) {
+      active();
+      staged = file;
+    },
+    discardRestoreFile() {
+      staged = undefined;
+    },
+    subscribe(listener) {
+      if (disposed) return () => {};
+      listeners.add(listener);
+      listener(current);
+      return () => listeners.delete(listener);
+    },
+    async discoverPreviousNotes() {
+      active();
+      const owner = generation;
+      const [last] = await retiredLibraries(db, profile);
+      if (!disposed && owner === generation)
+        publish({ ...current, hasPreviousNotes: !!last });
+    },
+    dispose() {
+      disposed = true;
+      generation++;
+      staged = preview = undefined;
+      listeners.clear();
+      publish({ download: null, hasPreviousNotes: false });
+    },
+    bind(session, adopt) {
+      return {
+        exportBackup: () => prepare('backup', session),
+        exportPreviousNotes: () => prepare('previous', session),
+        async previewRestore() {
+          active();
+          const file = staged;
+          staged = preview = undefined;
+          if (!file) return null;
+          const { epoch, revision } = session.bound;
+          // Catalog frames start with a literal array opener. V8 accepts
+          // objects with a UTF-8 BOM or leading JSON whitespace.
+          const format =
+            (await file.slice(0, 1).text()) === '[' ? 'catalog' : 'v8';
+          active();
+          const summary =
+            format === 'v8'
+              ? (await reviewV8(file)).summary
+              : await previewLibrary(read(file, active), profile);
+          checkView(summary);
+          active();
+          const token = crypto.randomUUID();
+          preview = {
+            file,
+            format,
+            token,
+            checksum: summary.checksum,
+            epoch,
+            revision,
+          };
+          return {
+            token,
+            notes: summary.items,
+            drafts: summary.drafts,
+            trees: summary.trees,
+            warning:
+              (saveFile
+                ? 'This replaces the notes on this device. A copy of the current notes will remain on this device.'
+                : 'This replaces the notes in this browser. A copy of the current notes will remain on this device.') +
+              (summary.expiredTrash
+                ? ' Imported Trash older than 180 days can be permanently deleted during automatic cleanup.'
+                : ''),
+          };
+        },
+        async confirmRestore(token, confirm) {
+          active();
+          if (!preview || token !== preview.token)
+            throw Error('Review the backup again.');
+          if (!confirm) {
+            preview = undefined;
+            return null;
+          }
+          const { file, format, checksum, epoch, revision } = preview;
+          const v8 = format === 'v8' ? await reviewV8(file) : null;
+          if (v8 && v8.summary.checksum !== checksum)
+            throw Error('The backup changed after preview.');
+          active();
+          const next = v8
+            ? await stageLibrary(db, profile, v8.input, { epoch, revision })
+            : await restoreLibrary(
+                db,
+                profile,
+                read(file, active),
+                { epoch, revision },
+                {
+                  checksum,
+                  validate(summary) {
+                    active();
+                    checkView(summary);
+                  },
+                },
+              );
+          // Publication is atomic. A reload following a lost reply opens the
+          // new generation. Never replay the replacement on its successor.
+          preview = undefined;
+          generation++;
+          const result = await adopt(next);
+          publish({ download: null, hasPreviousNotes: true });
+          return result;
+        },
+      };
+    },
+  };
+}

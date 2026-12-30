@@ -301,6 +301,7 @@ test('slow native startup names the Keychain item before opening and continues w
     (window as any).__TAURI_INTERNALS__ = {
       metadata: { currentWindow: { label: 'main' } },
       invoke: async (command: string) => {
+        if (command === 'claim_profile') return true;
         if (command === 'startup_show') {
           (window as any).__releaseReveal = await new Promise((resolve) => {
             (window as any).__ackReveal = () => resolve(true);
@@ -357,6 +358,93 @@ test('slow native startup names the Keychain item before opening and continues w
   ).toBeFocused();
 });
 
+for (const persistent of [false, true]) {
+  test(`native profile contention blocks session opening and recovers, persistent=${persistent}`, async ({
+    page,
+  }) => {
+    await page.addInitScript(() => {
+      Object.defineProperty(navigator, 'platform', { value: 'MacIntel' });
+      Object.assign(window, {
+        isTauri: true,
+        __claimAllowed: false,
+        __claims: 0,
+        __TAURI_INTERNALS__: {
+          metadata: { currentWindow: { label: 'main' } },
+          invoke: async (command: string) => {
+            if (command === 'claim_profile') {
+              (window as any).__claims++;
+              return (window as any).__claimAllowed;
+            }
+          },
+          transformCallback: () => 0,
+        },
+      });
+    });
+    await page.route('**/src/lib/sync/session.ts*', async (route) => {
+      const response = await route.fetch();
+      await route.fulfill({
+        response,
+        body:
+          (await response.text()) +
+          `
+          const originalOpen = PersistentSession.open.bind(PersistentSession);
+          window.__profileSessionOpens = 0;
+          PersistentSession.open = async options => {
+            window.__profileSessionOpens++;
+            return originalOpen(options);
+          };
+        `,
+      });
+    });
+    await page.goto('/');
+    await expect
+      .poll(() => page.evaluate(() => (window as any).__claims))
+      .toBeGreaterThan(0);
+    expect(
+      await page.evaluate(() => (window as any).__profileSessionOpens),
+    ).toBe(0);
+    await expect(composer(page)).toHaveCount(0);
+
+    if (persistent) {
+      const alert = page.getByRole('alert');
+      await expect(
+        alert.getByRole('heading', { name: 'Scratchtree is already open' }),
+      ).toBeVisible();
+      await expect(alert).toContainText(
+        'Quit the other copy of Scratchtree, then try again.',
+      );
+      await expect(
+        page.getByRole('main', { name: 'Scratchtree is already open' }),
+      ).toBeVisible();
+      await expect(
+        page.getByRole('button', { name: 'Use separate local notes' }),
+      ).toHaveCount(0);
+      expect(
+        await page.evaluate(() => (window as any).__profileSessionOpens),
+      ).toBe(0);
+      const retry = page.getByRole('button', { name: 'Try again' });
+      await retry.focus();
+      await expect(retry).toBeFocused();
+      await page.evaluate(() => {
+        (window as any).__claimAllowed = true;
+      });
+      await page.keyboard.press('Enter');
+    } else {
+      await page.evaluate(() => {
+        (window as any).__claimAllowed = true;
+      });
+    }
+    await expect(composer(page)).toBeVisible();
+    expect(
+      await page.evaluate(() => (window as any).__profileSessionOpens),
+    ).toBe(1);
+    expect(await page.evaluate(() => (window as any).__claims)).toBeGreaterThan(
+      1,
+    );
+    await expect(page.getByRole('alert')).toHaveCount(0);
+  });
+}
+
 test('a long pending startup stays in progress and opens notes automatically', async ({
   page,
 }) => {
@@ -409,6 +497,7 @@ test('failed window reveal stops protected cache access until startup retries', 
       __TAURI_INTERNALS__: {
         metadata: { currentWindow: { label: 'main' } },
         invoke: async (command: string) => {
+          if (command === 'claim_profile') return true;
           if (command === 'startup_show' && ++revealAttempts === 1)
             throw new Error('Synthetic window reveal failure');
         },
@@ -647,6 +736,7 @@ test('a native menu update check waits until startup guidance is no longer neede
           command: string,
           args: { event?: string; handler?: number },
         ) => {
+          if (command === 'claim_profile') return true;
           if (
             command === 'plugin:event|listen' &&
             args.event === 'scratchtree-check-for-updates'

@@ -1,3 +1,4 @@
+import { hasLocalInput, localInputs } from './local-capture';
 import { uuid } from '../domain/validation';
 import { groupRowId, groupWritesOverlap } from './group-metadata';
 import { snapshotOf } from './detached';
@@ -254,15 +255,42 @@ export async function resolveIntent(
     )
     .finally(() => signal?.removeEventListener('abort', onAbort));
 }
-export async function ordinaryRecovery(db: ScratchtreeDatabase) {
-  return db.transaction('r', [db.recovery, db.device], async () => ({
-    format: 'scratchtree-recovery' as const,
-    version: 1,
-    exportedAt: new Date().toISOString(),
-    recovery: await db.recovery.toArray(),
-    archived: await readArchive(db),
-    buffers: await readRawBuffers(db),
-  }));
+async function recoveryBuffers(db: ScratchtreeDatabase): Promise<RawBuffer[]> {
+  const buffers = await readRawBuffers(db);
+  for (const { epoch, request, recordedAt } of await localInputs(db))
+    buffers.push({
+      epoch,
+      captureId: request.id,
+      key: request.draft.key,
+      markdown: request.markdown,
+      revision: request.draft.revision,
+      recordedAt,
+    });
+  return buffers;
+}
+export async function ordinaryRecovery(
+  db: ScratchtreeDatabase,
+  expected?: { libraryId: string; epoch: string },
+) {
+  return db.transaction(
+    'r',
+    [db.recovery, db.device, ...(expected ? [db.libraries] : [])],
+    async () => {
+      if (
+        expected &&
+        (await db.libraries.get(expected.libraryId))?.epoch !== expected.epoch
+      )
+        throw Error('The library changed. Retry recovery.');
+      return {
+        format: 'scratchtree-recovery' as const,
+        version: 1,
+        exportedAt: new Date().toISOString(),
+        recovery: await db.recovery.toArray(),
+        archived: await readArchive(db),
+        buffers: await recoveryBuffers(db),
+      };
+    },
+  );
 }
 export interface RawRecovery {
   format: 'scratchtree-raw-recovery';
@@ -292,6 +320,7 @@ export interface RawRecovery {
 export async function rawRecovery(
   db: ScratchtreeDatabase,
   libraryId: string,
+  expectedEpoch?: string,
 ): Promise<RawRecovery> {
   return db.transaction(
     'r',
@@ -310,6 +339,8 @@ export async function rawRecovery(
       const pointer = await db.libraries.get(libraryId);
       if (!pointer) throw new Error('The library is unavailable.');
       const epoch = pointer.epoch;
+      if (expectedEpoch !== undefined && expectedEpoch !== epoch)
+        throw Error('The library changed. Retry recovery.');
       const marker = (await db.device.get(`library-view:${libraryId}`))
         ?.value as
         | {
@@ -354,7 +385,7 @@ export async function rawRecovery(
         undo: await db.undo.toArray(),
         pending: await db.pending.toArray(),
         recovery: await db.recovery.toArray(),
-        buffers: await readRawBuffers(db),
+        buffers: await recoveryBuffers(db),
         journal: await readJournalMetadata(db),
         archived: await readArchive(db),
       };
@@ -411,30 +442,50 @@ export async function cleanupResolvedWitness(
 
 /** Row-wise JSON keeps native IPC chunks bounded, including supplementary Unicode. */
 export async function* recoveryChunks(
-  raw: RawRecovery | Awaited<ReturnType<typeof ordinaryRecovery>>,
+  raw:
+    | RawRecovery
+    | Awaited<ReturnType<typeof ordinaryRecovery>>
+    | Record<string, unknown>,
 ): AsyncGenerator<string> {
-  function* fragments() {
-    yield '{';
-    let first = true;
-    for (const [key, value] of Object.entries(raw)) {
-      if (!first) yield ',';
-      first = false;
-      yield JSON.stringify(key) + ':';
-      if (Array.isArray(value)) {
-        yield '[';
-        for (let i = 0; i < value.length; i++) {
-          if (i) yield ',';
-          yield JSON.stringify(value[i]);
-        }
-        yield ']';
-      } else yield JSON.stringify(value);
-    }
-    yield '}';
+  // Archived pairs nest several arrays of notes, receipts, and drafts.
+  // Serialize JSON primitives individually so the first IPC chunk can leave
+  // before the final note in an earlier profile has even been visited.
+  function* fragments(value: unknown): Generator<string> {
+    if (Array.isArray(value)) {
+      yield '[';
+      for (let i = 0; i < value.length; i++) {
+        if (i) yield ',';
+        yield* fragments(value[i]);
+      }
+      yield ']';
+    } else if (
+      value !== null &&
+      typeof value === 'object' &&
+      (Object.getPrototypeOf(value) === Object.prototype ||
+        Object.getPrototypeOf(value) === null)
+    ) {
+      yield '{';
+      let first = true;
+      for (const key of Object.keys(value)) {
+        const child = (value as Record<string, unknown>)[key];
+        if (
+          child === undefined ||
+          typeof child === 'function' ||
+          typeof child === 'symbol'
+        )
+          continue;
+        if (!first) yield ',';
+        first = false;
+        yield JSON.stringify(key) + ':';
+        yield* fragments(child);
+      }
+      yield '}';
+    } else yield JSON.stringify(value) ?? 'null';
   }
   const limit = 1024 * 1024;
   let parts: string[] = [],
     bytes = 0;
-  for (const fragment of fragments()) {
+  for (const fragment of fragments(raw)) {
     let start = 0,
       index = 0;
     for (const character of fragment) {
@@ -468,7 +519,7 @@ export const RAW_BUFFER_PREFIX = 'raw-buffer:';
 export const rawBufferKey = ({ epoch, key, captureId }: RawBuffer) =>
   RAW_BUFFER_PREFIX +
   canonicalJson(captureId ? [epoch, key, captureId] : [epoch, key]);
-function validateRawBuffer(value: unknown): asserts value is RawBuffer {
+export function validateRawBuffer(value: unknown): asserts value is RawBuffer {
   if (!value || typeof value !== 'object' || Array.isArray(value))
     throw new Error('Invalid raw recovery input.');
   const row = value as RawBuffer;
@@ -535,6 +586,7 @@ export async function retainRawBuffers(
         recordedAt: Date.now(),
       };
       validateRawBuffer(candidate);
+      if (await hasLocalInput(db, candidate.epoch, input)) continue;
       const key = rawBufferKey(candidate),
         old = next.get(key);
       if (!old || old.revision < candidate.revision) next.set(key, candidate);

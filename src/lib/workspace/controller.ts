@@ -1,3 +1,4 @@
+import { captureLeafTrashHistory, siblingOrder } from './window';
 import {
   captureGroupHistory,
   GroupChangedError,
@@ -35,12 +36,14 @@ import {
   composeKey,
   composeOwner,
   effectiveScope,
+  navigationEntries,
   itemLocation,
   directEntries,
   itemLabel,
 } from '../domain/hierarchy';
 import { ScopedNoteSearch } from '../domain/search';
 import { reorderSelected } from './mouse-selection';
+import type { WorkspaceIndex, WorkspaceSearchResults } from './workspace-index';
 import type {
   Repository,
   RemoteBuffer,
@@ -54,6 +57,7 @@ import type {
   PurgeResult,
   MoveItems,
   TransitionLocation,
+  WindowEdit,
 } from '../platform/workspace';
 /** Save acknowledgments allow editing; other in-flight mutations lock editors. */
 export type WorkspaceOperation =
@@ -89,8 +93,18 @@ type HistoryEntry =
   | { id: string; action: GroupHistoryAction; groupEdit: GroupHistoryEdit };
 const WORKSPACE_HISTORY_LIMIT = 100;
 
+type NavigationOptions = {
+  clearQuery?: boolean;
+  promoteDestination?: boolean;
+  reveal?: { id: string; queryRevision: number; indexed?: boolean };
+  windowFocus?: string;
+  edit?: { target: WindowEdit; index: WorkspaceIndex; queryRevision: number };
+};
+
 type CompletionIntent =
-  { id: string; done: boolean } | { ids: string[]; done: boolean };
+  | { id: string; done: boolean }
+  | { ids: string[]; done: boolean }
+  | { ids: string[]; revision: number };
 
 type KeyboardReorder = {
   location: Location;
@@ -107,6 +121,20 @@ const sameLocation = (a: Location, b: Location) =>
   a.scope === b.scope && a.itemId === b.itemId;
 const sameOrder = (a: readonly string[], b: readonly string[]) =>
   a.length === b.length && a.every((id, index) => id === b[index]);
+function sameWindow(
+  view: NonNullable<WorkspaceSnapshot['window']>,
+  next: WorkspaceSnapshot['window'],
+) {
+  return (
+    next &&
+    next.epoch === view.epoch &&
+    next.revision === view.revision &&
+    next.generation === view.generation &&
+    sameLocation(next.location, view.location) &&
+    sameOrder(next.order, view.order) &&
+    sameOrder(next.trash, view.trash)
+  );
+}
 const changedKeyboardOrder =
   'The library structure changed before the reorder finished. Review the saved order and reorder again.';
 const replacedKeyboardLibrary =
@@ -120,9 +148,15 @@ function isReplacedLibrary(error: unknown) {
   );
 }
 function errorMessage(error: unknown) {
-  return typeof error === 'object' && error && 'message' in error
-    ? String(error.message)
-    : '';
+  if (!error || typeof error !== 'object') return '';
+  const message = 'message' in error ? String(error.message) : '';
+  // IndexedDB may wrap the quota error in a transaction abort.
+  if (
+    ('name' in error && error.name === 'QuotaExceededError') ||
+    message.trim() === 'QuotaExceededError'
+  )
+    return 'Local storage is full. Keep this window open, free up space, and try again.';
+  return message;
 }
 
 export interface MoveConfirmation {
@@ -135,6 +169,7 @@ export interface MoveConfirmation {
 }
 
 export interface ViewState {
+  windowError?: { ids: readonly string[] };
   groupFeedback: { message: string } | null;
   snapshot: WorkspaceSnapshot;
   moveConfirmation: MoveConfirmation | null;
@@ -158,7 +193,11 @@ export interface ViewState {
   source: string;
   revision: number;
   query: string;
-  searchResults: ReturnType<ScopedNoteSearch['search']> | null;
+  searchResults: WorkspaceSearchResults | null;
+  // The previous cards may remain mounted during a same-query refresh.
+  refreshingMatches: WorkspaceSearchResults['matches'] | null;
+  searchPending: boolean;
+  searchError: string;
   loaded: boolean;
   operation: WorkspaceOperation | null;
   status: string;
@@ -195,6 +234,9 @@ export class WorkspaceController {
     revision: 0,
     query: '',
     searchResults: null,
+    refreshingMatches: null,
+    searchPending: false,
+    searchError: '',
     loaded: false,
     operation: null,
     status: 'Loading…',
@@ -214,6 +256,19 @@ export class WorkspaceController {
   private dirty = new Set<string>();
   private pendingRemoteOrigin: string | undefined;
   private queryRevision = 0;
+  private indexedSearch?: AbortController;
+  private searchCompletion?: Promise<void>;
+  async waitForCurrentSearch() {
+    const request = this.indexedSearch;
+    await this.searchCompletion;
+    return (
+      !this.disposed &&
+      request === this.indexedSearch &&
+      !this.state.searchPending &&
+      !this.state.searchError
+    );
+  }
+  private searchBinding?: WorkspaceIndex;
   private sidebarSearch = new ScopedNoteSearch();
   private editIntentRevision = 0;
   private completionIntent = 0;
@@ -289,29 +344,128 @@ export class WorkspaceController {
       p.keyboardReorderError !== undefined
     )
       next.outcome = p.outcome ?? null;
+    if (p.snapshot && p.snapshot !== previous.snapshot)
+      next.windowError = undefined;
     const replaced = next.cacheGeneration !== previous.cacheGeneration;
     if (replaced) {
       this.sidebarSearch = new ScopedNoteSearch();
       next.groupFeedback = null;
     }
-    if (
+    const index = this.repo.workspaceIndex;
+    const bindingChanged = this.searchBinding !== index;
+    this.searchBinding = index;
+    const queryChanged =
+      bindingChanged ||
       next.query !== previous.query ||
-      next.snapshot.items !== previous.snapshot.items ||
       next.location.scope !== previous.location.scope ||
-      replaced
-    ) {
-      next.searchResults = next.query.trim()
-        ? this.sidebarSearch.search(
-            next.snapshot.items,
-            next.location.scope,
-            next.query,
+      replaced;
+    const indexRevision = next.snapshot.window?.revision;
+    const reloadSearch =
+      queryChanged ||
+      (index
+        ? indexRevision !== previous.snapshot.window?.revision ||
+          next.snapshot.window?.epoch !== previous.snapshot.window?.epoch
+        : next.snapshot.items !== previous.snapshot.items);
+    if (reloadSearch) {
+      const query = next.query.trim();
+      this.indexedSearch?.abort();
+      this.indexedSearch = undefined;
+      next.refreshingMatches = null;
+      next.searchPending = false;
+      next.searchError = '';
+      if (
+        next.snapshot.window &&
+        (!index ||
+          indexRevision === undefined ||
+          next.snapshot.window.epoch !== this.repo.viewEpoch)
+      ) {
+        next.searchResults = null;
+        if (query) next.searchError = 'Search is unavailable.';
+      } else if (index) {
+        next.searchResults = null;
+        if (query && indexRevision !== undefined) {
+          if (
+            !queryChanged &&
+            next.snapshot.window?.epoch === previous.snapshot.window?.epoch
           )
-        : null;
+            next.refreshingMatches =
+              previous.searchResults?.matches ?? previous.refreshingMatches;
+          next.searchPending = true;
+          const search = new AbortController();
+          this.indexedSearch = search;
+          this.searchCompletion = this.completeIndexedSearch(
+            index,
+            query,
+            next.location.scope,
+            indexRevision,
+            search.signal,
+          );
+        }
+      } else {
+        next.searchResults = query
+          ? this.sidebarSearch.search(
+              next.snapshot.items,
+              next.location.scope,
+              next.query,
+            )
+          : null;
+      }
     }
     this.state = next;
     if (this.commandObserver)
       this.observe(() => this.commandObserver?.(previous, next));
     for (const fn of this.listeners) fn(this.state);
+  }
+  private async completeIndexedSearch(
+    index: WorkspaceIndex,
+    query: string,
+    scope: Location['scope'],
+    revision: number,
+    signal: AbortSignal,
+  ) {
+    const epoch = this.repo.viewEpoch;
+    const current = () => {
+      if (signal.aborted || this.disposed) return false;
+      if (this.repo.viewEpoch === epoch && this.repo.workspaceIndex === index)
+        return true;
+      // A rebind can happen without a view update. Let patch restart the
+      // query only when the new index still serves this window’s epoch.
+      this.patch({
+        searchResults: null,
+        refreshingMatches: null,
+        searchPending: false,
+        searchError: 'Search is unavailable.',
+      });
+      return false;
+    };
+    try {
+      // Dispatch after publishing pending state, including for a synchronous
+      // failure or a query superseded by another subscriber's patch.
+      await Promise.resolve();
+      if (!current()) return;
+      const searchResults = await index.search(query, scope, revision, signal);
+      if (current())
+        this.patch({
+          searchResults,
+          refreshingMatches: null,
+          searchPending: false,
+        });
+    } catch {
+      if (current())
+        this.patch({
+          refreshingMatches: null,
+          searchPending: false,
+          searchError: 'Search failed. Change the search to try again.',
+        });
+    }
+  }
+  openIndexedMove(ids: readonly string[]) {
+    const index = this.repo.workspaceIndex;
+    const revision = this.state.snapshot.window?.revision;
+    if (!index) return undefined;
+    if (revision === undefined)
+      return Promise.reject(Error('Move destinations are unavailable.'));
+    return index.openMove(ids, revision);
   }
   private error(
     e: unknown,
@@ -350,6 +504,45 @@ export class WorkspaceController {
     this.queue = task.catch(() => {});
     return task;
   }
+  private windowRequest = 0;
+  retryVisibleRows() {
+    if (this.state.windowError) this.patch({ windowError: undefined });
+  }
+  loadVisibleRows(ids: string[], signal?: AbortSignal) {
+    const snapshot = this.state.snapshot;
+    const view = snapshot.window;
+    const hydrate = this.repo.hydrateWindow?.bind(this.repo);
+    if (!hydrate || !view || !ids.length) return Promise.resolve(false);
+    const requested = [...ids];
+    const request = ++this.windowRequest;
+    const current = () =>
+      !this.disposed &&
+      !signal?.aborted &&
+      request === this.windowRequest &&
+      this.state.snapshot === snapshot &&
+      this.repo.viewEpoch === view.epoch &&
+      sameLocation(this.state.location, view.location);
+    return this.run(async () => {
+      if (!current()) return false;
+      try {
+        const result = await hydrate(snapshot, requested);
+        if (!current()) return false;
+        const page = result.snapshot;
+        if (
+          !sameWindow(view, page.window) ||
+          !requested.every((id) => page.items.some((item) => item.id === id))
+        )
+          throw Error('The requested notes have changed.');
+        result.accept();
+        this.patch({ snapshot: page });
+        return true;
+      } catch {
+        if (current()) this.patch({ windowError: { ids: requested } });
+
+        return false;
+      }
+    });
+  }
   private snapshot(
     s: WorkspaceSnapshot,
     presentation: Partial<ViewState> = {},
@@ -367,19 +560,50 @@ export class WorkspaceController {
         presentation = this.clearKeyboardReorder(changedKeyboardOrder);
     }
     const current = this.state.location;
+    if (s.window) {
+      const at = s.window.location;
+      if (!sameLocation(at, current)) {
+        // A checkpoint can publish a structural write's pending window before
+        // Retry. Expose its composer with the new owner, preserving inline edits.
+        const key = composeKey(at);
+        const buffer = this.bufferFor(key, s) ?? { source: '', revision: 0 };
+        presentation = {
+          ...presentation,
+          buffers: { ...this.state.buffers, [key]: buffer },
+          ...(composeOwner(this.state.activeKey) && {
+            activeKey: key,
+            ...buffer,
+          }),
+        };
+      }
+      this.patch({
+        snapshot: s,
+        location: at,
+        ownerId: at.itemId,
+        ...presentation,
+      });
+      return;
+    }
     if (
       current.itemId === null ||
-      s.items.some((x) => x.id === current.itemId && x.kind === 'tree')
+      navigationEntries(s).some(
+        (x) => x.id === current.itemId && x.kind === 'tree',
+      )
     ) {
       const location =
         current.itemId === null
           ? current
-          : { ...current, scope: effectiveScope(s.items, current.itemId) };
+          : {
+              ...current,
+              scope: effectiveScope(navigationEntries(s), current.itemId),
+            };
       this.patch({ snapshot: s, location, ...presentation });
       return;
     }
-    const prior = new Map(this.state.snapshot.items.map((x) => [x.id, x]));
-    const index = new Map(s.items.map((x) => [x.id, x]));
+    const prior = new Map(
+      navigationEntries(this.state.snapshot).map((x) => [x.id, x]),
+    );
+    const index = new Map(navigationEntries(s).map((x) => [x.id, x]));
     let parent =
       prior.get(current.itemId)?.parentId ??
       index.get(current.itemId)?.parentId ??
@@ -388,7 +612,7 @@ export class WorkspaceController {
       const candidate = index.get(parent);
       if (
         candidate?.kind === 'tree' &&
-        effectiveScope(s.items, parent) === current.scope
+        effectiveScope(navigationEntries(s), parent) === current.scope
       )
         break;
       parent = prior.get(parent)?.parentId ?? candidate?.parentId ?? null;
@@ -425,6 +649,10 @@ export class WorkspaceController {
     return this.run(async () => {
       try {
         const prior = this.state.snapshot;
+        // The full-snapshot reconciliation below treats absent IDs as removed.
+        // A partial page cannot prove removal or an epoch replacement.
+        if (prior.window)
+          throw Error('Reopen the workspace to refresh these notes.');
         let captured: RemoteBuffer[] = [];
         let originEpoch: string | undefined = this.pendingRemoteOrigin;
         // Several submissions and the fresh draft can share one composer. Archive
@@ -466,6 +694,7 @@ export class WorkspaceController {
             originEpoch: this.pendingRemoteOrigin,
           };
         let s = refresh?.workspace ?? (await this.repo.loadWorkspace());
+        if (s.window) throw Error('A complete refresh is required.');
         originEpoch = this.pendingRemoteOrigin ?? refresh?.originEpoch;
         if (refresh?.replaced) this.pendingRemoteOrigin = originEpoch;
         // Input remains editable during IO. Preserve each newer revision before losing
@@ -482,6 +711,8 @@ export class WorkspaceController {
               ...new Set([...refresh!.removedIds, ...newer.removedIds]),
             ],
           };
+          if (newer.workspace.window)
+            throw Error('A complete refresh is required.');
           s = newer.workspace;
         }
         if (this.disposed) return false;
@@ -582,16 +813,26 @@ export class WorkspaceController {
   private resetBuffers(snapshot: WorkspaceSnapshot) {
     this.dirty.clear();
     this.patch({
-      buffers: Object.fromEntries(
-        snapshot.drafts.map((d) => [
-          d.key,
-          { source: d.markdown, revision: d.revision },
-        ]),
-      ),
+      buffers: snapshot.window
+        ? {}
+        : Object.fromEntries(
+            snapshot.drafts.map((d) => [
+              d.key,
+              { source: d.markdown, revision: d.revision },
+            ]),
+          ),
     });
   }
+  // A passive window read must not retain every draft ever scrolled past.
+  // Materialize a durable draft as a buffer only when its editor needs it.
+  private bufferFor(key: string, snapshot = this.state.snapshot) {
+    const current = this.state.buffers[key];
+    if (current || !snapshot.window) return current;
+    const draft = snapshot.drafts.find((draft) => draft.key === key);
+    return draft && { source: draft.markdown, revision: draft.revision };
+  }
   private context(key: string) {
-    const buffer = this.state.buffers[key];
+    const buffer = this.bufferFor(key);
     const note = this.state.snapshot.items.find((n) => n.id === key);
     const source = buffer?.source ?? note?.markdown ?? '';
     const revision = buffer?.revision ?? 0;
@@ -605,7 +846,7 @@ export class WorkspaceController {
   }
   sourceFor(key: string) {
     return (
-      this.state.buffers[key]?.source ??
+      this.bufferFor(key)?.source ??
       this.state.snapshot.items.find((n) => n.id === key)?.markdown ??
       ''
     );
@@ -615,7 +856,7 @@ export class WorkspaceController {
   }
   editContext(key: string, source: string) {
     if (this.disposed || !this.state.loaded) return;
-    const revision = (this.state.buffers[key]?.revision ?? 0) + 1;
+    const revision = (this.bufferFor(key)?.revision ?? 0) + 1;
     this.dirty.add(key);
     this.patch({
       buffers: { ...this.state.buffers, [key]: { source, revision } },
@@ -646,7 +887,20 @@ export class WorkspaceController {
       try {
         if (composeOwner(key)) {
           const started = performance.now();
-          const saved = await this.repo.checkpointDraft(key, source, revision);
+          const waiting = this.state.snapshot.window
+            ? this.state.pendingCaptures.filter(
+                (pending) =>
+                  pending.draft.key === key && this.ownsCapture(pending),
+              )
+            : undefined;
+          const saved = waiting?.length
+            ? await this.repo.checkpointDraft(
+                key,
+                source,
+                revision,
+                waiting.map(({ epoch: _, ...request }) => request),
+              )
+            : await this.repo.checkpointDraft(key, source, revision);
           this.observe(() => this.health!.writeResult('draft', started));
           if (ownsView?.() === false) return false;
           this.snapshot(saved);
@@ -726,7 +980,7 @@ export class WorkspaceController {
       throw new Error('The library changed before the note finished saving.');
     const current =
       capture.epoch != null && this.repo.readBoundWorkspace
-        ? await this.repo.readBoundWorkspace(capture.epoch)
+        ? await this.repo.readBoundWorkspace(capture.epoch, capture.id)
         : await this.repo.loadWorkspace();
     if (!this.ownsCapture(capture))
       throw new Error('The library changed before the note finished saving.');
@@ -750,7 +1004,7 @@ export class WorkspaceController {
     ) {
       request.location = {
         ...request.location,
-        scope: effectiveScope(current.items, existing.parentId),
+        scope: effectiveScope(navigationEntries(current), existing.parentId),
       };
     }
     return { request, existing };
@@ -832,6 +1086,7 @@ export class WorkspaceController {
       return null;
 
     const { location, snapshot } = this.state;
+    if (snapshot.window && !this.repo.readStructure) return null;
     const pending = this.keyboardReorder;
     if (
       pending &&
@@ -839,9 +1094,7 @@ export class WorkspaceController {
         !sameLocation(pending.location, location))
     )
       return null;
-    const before =
-      pending?.desired ??
-      directEntries(snapshot, location).map((item) => item.id);
+    const before = pending?.desired ?? siblingOrder(snapshot, location);
     const selected = new Set(ids);
     const group = before.filter((id) => selected.has(id));
     if (
@@ -903,12 +1156,17 @@ export class WorkspaceController {
   }
 
   private keyboardOrderIn(snapshot: WorkspaceSnapshot, location: Location) {
+    if (snapshot.window)
+      return sameLocation(snapshot.window.location, location)
+        ? snapshot.window.order
+        : null;
     if (
       location.itemId !== null &&
       (!snapshot.items.some(
         (item) => item.id === location.itemId && item.kind === 'tree',
       ) ||
-        effectiveScope(snapshot.items, location.itemId) !== location.scope)
+        effectiveScope(navigationEntries(snapshot), location.itemId) !==
+          location.scope)
     )
       return null;
     return directEntries(snapshot, location).map((item) => item.id);
@@ -992,9 +1250,13 @@ export class WorkspaceController {
           this.patch(this.clearKeyboardReorder(changedKeyboardOrder));
           return false;
         }
+        const source = this.state.snapshot;
+        const evidence = source.window ? await this.structure(source) : source;
+        if (!ownsView()) return false;
         attempt.request = this.captureReorder(
           [...batch.ids],
           [...attempt.after],
+          evidence,
         );
       }
       const result = await this.repo.moveItems(attempt.request);
@@ -1004,7 +1266,10 @@ export class WorkspaceController {
         this.snapshot(result, this.clearKeyboardReorder(changedKeyboardOrder));
         return false;
       }
-      this.recordMove(attempt.request, result);
+      this.recordMove(
+        attempt.request,
+        result.window ? await this.structure(result) : result,
+      );
       batch.before = attempt.after;
       batch.attempt = null;
       if (sameOrder(batch.desired, batch.before)) {
@@ -1032,10 +1297,15 @@ export class WorkspaceController {
         if (!ownsView()) return false;
         if (current) {
           try {
-            validateMove(structuredClone(current), {
-              ...attempt.request,
-              operationId: undefined,
-            });
+            validateMove(
+              structuredClone(await this.structure(current)),
+              {
+                ...attempt.request,
+                operationId: undefined,
+              },
+              false,
+              this.repo.structuralPolicy,
+            );
           } catch {
             this.snapshot(
               current,
@@ -1055,18 +1325,25 @@ export class WorkspaceController {
       return false;
     }
   }
-  private navigate(
-    key: string,
-    at: Location,
-    clearQuery = false,
-    promoteDestination = false,
-    reveal?: { id: string; queryRevision: number },
-  ) {
+  private navigate(key: string, at: Location, options: NavigationOptions = {}) {
+    const {
+      clearQuery,
+      promoteDestination = false,
+      reveal,
+      windowFocus,
+      edit,
+    } = options;
     const queryRevision = reveal?.queryRevision ?? this.queryRevision,
       intent = ++this.viewIntent;
     const to = { ...at };
-    const retry = () =>
-      this.navigate(key, to, clearQuery, promoteDestination, reveal);
+    const retry = () => this.navigate(key, to, options);
+    const ownsEdit = () =>
+      !edit ||
+      (!this.disposed &&
+        intent === this.viewIntent &&
+        edit.queryRevision === this.queryRevision &&
+        this.repo.workspaceIndex === edit.index &&
+        sameLocation(this.state.location, to));
     return this.run(async () => {
       // Prior queued acknowledgments can publish an intermediate location. Capture
       // this action's actual departure once, before awaits; its destination stays
@@ -1077,15 +1354,19 @@ export class WorkspaceController {
         to,
         promoteDestination,
         ...(reveal ? { expectedChildId: reveal.id } : {}),
+        ...(windowFocus && this.state.snapshot.window ? { windowFocus } : {}),
       };
       try {
+        if (!ownsEdit()) return false;
         if (
           to.itemId !== null &&
-          !this.state.snapshot.items.some(
+          !reveal?.indexed &&
+          !navigationEntries(this.state.snapshot).some(
             (x) =>
               x.id === to.itemId &&
               (promoteDestination || x.kind === 'tree') &&
-              effectiveScope(this.state.snapshot.items, x.id) === to.scope,
+              effectiveScope(navigationEntries(this.state.snapshot), x.id) ===
+                to.scope,
           )
         )
           throw new Error('This tree is unavailable.');
@@ -1106,19 +1387,45 @@ export class WorkspaceController {
           return false;
         }
         if (intent !== this.viewIntent) return false;
-        // An in-place reveal skips the repository transition.
-        if (
+        const missingInPlace =
           reveal &&
           !leaving &&
           !directEntries(this.state.snapshot, to).some(
             ({ id }) => id === reveal.id,
-          )
+          );
+        if (
+          missingInPlace &&
+          !reveal.indexed &&
+          !this.state.snapshot.window?.order.includes(reveal.id)
         )
           throw new Error('This search result is no longer in that location.');
-        const snapshot =
-          leaving || promoteDestination
-            ? await this.repo.transitionLocation(request)
-            : this.state.snapshot;
+        // Editing an indexed result must fetch its exact draft even when
+        // the sidebar already has the saved note. Keep the capture location.
+        let snapshot = this.state.snapshot;
+        if (edit) {
+          if (!ownsEdit()) return false;
+          const view = snapshot.window;
+          const hydrate = this.repo.hydrateWindow?.bind(this.repo);
+          if (!view || !hydrate)
+            throw Error('This search result is unavailable.');
+          const result = await hydrate(snapshot, [], edit.target);
+          if (!ownsEdit() || this.state.snapshot !== snapshot) return false;
+          const page = result.snapshot;
+          if (
+            this.repo.viewEpoch !== view.epoch ||
+            !sameWindow(view, page.window) ||
+            !page.items.some(
+              (item) =>
+                item.id === key && item.parentId === edit.target.parentId,
+            ) ||
+            effectiveScope(navigationEntries(page), key) !== to.scope
+          )
+            throw Error('This search result has changed.');
+          result.accept();
+          snapshot = page;
+        } else if (leaving || promoteDestination || missingInPlace) {
+          snapshot = await this.repo.transitionLocation(request);
+        }
         // The queue prevents another successful navigation while awaiting storage.
         // Publish the valid destination with a demotion snapshot, even if a newer
         // queued view intent now owns the next location/focus continuation.
@@ -1155,6 +1462,7 @@ export class WorkspaceController {
         });
         return true;
       } catch (e) {
+        if (!ownsEdit()) return false;
         this.error(e);
         this.retryIntent = retry;
         this.patch({ mutationRetry: true });
@@ -1172,43 +1480,71 @@ export class WorkspaceController {
   openTree(id: string | null) {
     if (
       id !== null &&
-      !this.state.snapshot.items.some((x) => x.id === id && x.kind === 'tree')
+      !navigationEntries(this.state.snapshot).some(
+        (x) => x.id === id && x.kind === 'tree',
+      )
     ) {
       this.error(new Error('This tree is unavailable.'));
       return Promise.resolve(false);
     }
     const at: Location = {
       scope:
-        id === null ? 'live' : effectiveScope(this.state.snapshot.items, id),
+        id === null
+          ? 'live'
+          : effectiveScope(navigationEntries(this.state.snapshot), id),
       itemId: id,
     };
-    return this.navigate(composeKey(at), at, true);
+    return this.navigate(composeKey(at), at, { clearQuery: true });
   }
-  openLocation(at: Location) {
+  openLocation(at: Location, windowFocus?: string) {
     const captured = { ...at };
-    return this.navigate(composeKey(captured), captured, true);
+    return this.navigate(composeKey(captured), captured, {
+      clearQuery: true,
+      windowFocus,
+    });
   }
   revealSearchResult(id: string) {
-    const { snapshot } = this.state;
-    if (!snapshot.items.some((item) => item.id === id)) {
+    const { snapshot, searchResults, location } = this.state;
+    const match = this.repo.workspaceIndex
+      ? searchResults?.matches.find(({ item }) => item.id === id)
+      : undefined;
+    if (!match && !navigationEntries(snapshot).some((item) => item.id === id)) {
       this.error(new Error('This search result is unavailable.'));
       return Promise.resolve(false);
     }
-    const at = itemLocation(snapshot.items, id);
-    return this.navigate(composeKey(at), at, true, false, {
-      id,
-      queryRevision: this.queryRevision,
+    const at = match
+      ? { scope: location.scope, itemId: match.item.parentId }
+      : itemLocation(navigationEntries(snapshot), id);
+    return this.navigate(composeKey(at), at, {
+      clearQuery: true,
+      reveal: { id, queryRevision: this.queryRevision, indexed: !!match },
     });
   }
   selectNote(id: string) {
-    const item = this.state.snapshot.items.find((x) => x.id === id);
+    const { snapshot, searchResults, query, location } = this.state;
+    if (snapshot.window && query.trim()) {
+      const index = this.searchBinding;
+      const match = searchResults?.matches.find(({ item }) => item.id === id);
+      if (!match || !index || index !== this.repo.workspaceIndex) {
+        this.error(new Error('This search result is unavailable.'));
+        return Promise.resolve(false);
+      }
+      return this.navigate(id, location, {
+        edit: {
+          target: { id, parentId: match.item.parentId },
+          queryRevision: this.queryRevision,
+          index,
+        },
+      });
+    }
+    const item = snapshot.items.find((x) => x.id === id);
     if (!item) {
       this.error(new Error('This note is unavailable.'));
       return Promise.resolve(false);
     }
     const at = this.state.query.trim()
       ? { ...this.state.location }
-      : itemLocation(this.state.snapshot.items, id);
+      : itemLocation(navigationEntries(this.state.snapshot), id);
     return this.navigate(id, at);
   }
   createTree(selectedId?: string, retry?: CreateChildTree) {
@@ -1219,7 +1555,10 @@ export class WorkspaceController {
       : undefined;
     const parent: Location = selected
       ? {
-          scope: effectiveScope(this.state.snapshot.items, selected.id),
+          scope: effectiveScope(
+            navigationEntries(this.state.snapshot),
+            selected.id,
+          ),
           itemId: selected.id,
         }
       : { ...this.state.location };
@@ -1301,17 +1640,23 @@ export class WorkspaceController {
     }).finally(() => (this.creating = null));
     return this.creating;
   }
-  enterItem(id: string) {
-    const item = this.state.snapshot.items.find((x) => x.id === id);
+  enterItem(id: string, windowFocus?: string) {
+    const item = navigationEntries(this.state.snapshot).find(
+      (x) => x.id === id,
+    );
     if (!item) {
       this.error(new Error('This note is unavailable.'));
       return Promise.resolve(false);
     }
     const at: Location = {
-      scope: effectiveScope(this.state.snapshot.items, id),
+      scope: effectiveScope(navigationEntries(this.state.snapshot), id),
       itemId: id,
     };
-    return this.navigate(composeKey(at), at, true, true);
+    return this.navigate(composeKey(at), at, {
+      clearQuery: true,
+      promoteDestination: true,
+      windowFocus,
+    });
   }
   private get pendingMutationRetry() {
     const retries = [...this.uncertainPurgeRetries.values()];
@@ -1394,7 +1739,7 @@ export class WorkspaceController {
             ? { scope: 'live', itemId: null }
             : {
                 scope: effectiveScope(
-                  this.state.snapshot.items,
+                  navigationEntries(this.state.snapshot),
                   compose.ownerId,
                 ),
                 itemId: compose.ownerId,
@@ -1407,11 +1752,11 @@ export class WorkspaceController {
     // into this next revision, even if it contains identical Markdown.
     const fresh = { source: '', revision: buffer.revision + 1 };
     this.dirty.delete(key);
-    // The first write uses the ordinary repository journal. Protect waiting
-    // submissions separately, even if an earlier save has stalled or failed.
+    // Start protection before waiting on an earlier controller operation.
+    // The saved state still belongs exclusively to the note transaction.
     const protection = this.state.pendingCaptures.length
       ? this.protectCapture(capture)
-      : null;
+      : this.reserveCapture(capture);
     const scheduled = this.run(async () => {
       if (protection) await protection;
       return this.writeCapture(capture);
@@ -1422,6 +1767,17 @@ export class WorkspaceController {
       ...(this.state.activeKey === key ? fresh : {}),
     });
     return { capture, saved: scheduled };
+  }
+
+  private async reserveCapture(capture: QueuedCapture) {
+    if (!this.repo.reserveCapture || !this.ownsCapture(capture)) return;
+    const { epoch: _, ...request } = capture;
+    try {
+      await this.repo.reserveCapture(request);
+    } catch {
+      // A full device must not discard the pending card or prevent a
+      // normal save attempt. Only the latter can acknowledge this input.
+    }
   }
 
   private async protectCapture(capture: QueuedCapture) {
@@ -1537,6 +1893,17 @@ export class WorkspaceController {
       this.sourceFor(failed.draft.key) !== ''
     )
       return false;
+    try {
+      if (!this.ownsCapture(failed)) return false;
+      const { epoch: _, ...request } = failed;
+      this.repo.markCaptureReturned?.(
+        request,
+        (this.state.buffers[failed.draft.key]?.revision ?? 0) + 1,
+      );
+    } catch (error) {
+      this.error(error);
+      return false;
+    }
     this.editContext(failed.draft.key, failed.markdown);
     this.patch({
       pendingCaptures: waiting,
@@ -1577,12 +1944,40 @@ export class WorkspaceController {
       ? this.setNoteDone(ids[0], done)
       : this.applyCompletion({ ids: [...ids], done });
   }
+  toggleNotesDone(ids: string[], renderedDone: boolean) {
+    const window = this.state.snapshot.window;
+    if (!window || !this.repo.completionTarget)
+      return this.setNotesDone(ids, renderedDone);
+    return this.applyCompletion({ ids: [...ids], revision: window.revision });
+  }
+  private completionAttempts = new WeakMap<
+    CompletionIntent,
+    { id?: string; done?: boolean }
+  >();
   private applyCompletion(intent: CompletionIntent) {
+    const attempt = this.completionAttempts.get(intent) ?? {
+      id: this.state.snapshot.window ? crypto.randomUUID() : undefined,
+      done: 'done' in intent ? intent.done : undefined,
+    };
+    this.completionAttempts.set(intent, attempt);
+    const args: [] | [string] = attempt.id ? [attempt.id] : [];
     const revision = ++this.completionIntent;
-    this.completionGenerations.set(intent, this.state.cacheGeneration);
+    const generation = this.state.cacheGeneration;
+    this.completionGenerations.set(intent, generation);
     return this.run(async () => {
       this.patch({ operation: 'completion', error: '' });
       try {
+        if (this.state.cacheGeneration !== generation)
+          throw Error('The library changed. Select the notes again.');
+        if (attempt.done === undefined && 'revision' in intent) {
+          const read = this.repo.completionTarget?.bind(this.repo);
+          if (!read || this.state.snapshot.window?.revision !== intent.revision)
+            throw Error('The saved notes changed. Select the notes again.');
+          attempt.done = await read(intent.ids, intent.revision);
+        }
+        const done = attempt.done;
+        if (done === undefined)
+          throw Error('Completion could not be determined.');
         if (!(await this.checkpoint())) {
           if (revision === this.completionIntent)
             this.patch({
@@ -1591,16 +1986,18 @@ export class WorkspaceController {
             });
           return false;
         }
+        if (this.state.cacheGeneration !== generation)
+          throw Error('The library changed. Select the notes again.');
         this.snapshot(
           await ('id' in intent
-            ? this.repo.setItemDone(intent.id, intent.done)
-            : this.repo.setItemsDone(intent.ids, intent.done)),
+            ? this.repo.setItemDone(intent.id, done, ...args)
+            : this.repo.setItemsDone(intent.ids, done, ...args)),
         );
         if (revision === this.completionIntent)
           this.patch({
             completionRetry: null,
             error: '',
-            status: intent.done ? 'Marked done' : 'Marked not done',
+            status: done ? 'Marked done' : 'Marked not done',
           });
         return true;
       } catch (e) {
@@ -1634,26 +2031,51 @@ export class WorkspaceController {
   remove(id = this.state.activeKey) {
     if (composeOwner(id)) return Promise.resolve(false);
     if (this.historyBlocksStructure()) return Promise.resolve(false);
-    const from = this.state.snapshot.items.some((item) => item.id === id)
-      ? itemLocation(this.state.snapshot.items, id)
+    const source = this.state.snapshot;
+    const loaded = source.items.find((item) => item.id === id);
+    const mountedFrom = loaded
+      ? itemLocation(navigationEntries(source), id)
       : null;
-    const descendants = from
-      ? deletionDescendants(this.state.snapshot, id)
-      : [];
+    const needsStructure =
+      !!source.window &&
+      (!mountedFrom ||
+        !sameLocation(mountedFrom, source.window.location) ||
+        loaded?.kind !== 'note');
+    if (needsStructure && !this.repo.readStructure) {
+      this.error(Error('Deleting this entry requires the full structure.'));
+      return Promise.resolve(false);
+    }
     const view = this.viewIntent;
     const origin = { ...this.state.location };
-    const leave =
-      origin.scope === 'live' &&
-      origin.itemId !== null &&
-      subtreeIds(this.state.snapshot, id).includes(origin.itemId)
-        ? origin
-        : undefined;
+    let original = needsStructure
+      ? undefined
+      : {
+          snapshot: source,
+          from: mountedFrom,
+          descendants: mountedFrom ? deletionDescendants(source, id) : [],
+        };
     let before: WorkspaceSnapshot | undefined;
     let attempt: DeleteAttempt | undefined;
     const repeat = (): Promise<boolean> =>
       this.run(async () => {
         this.patch({ operation: 'delete' });
         try {
+          if (!original) {
+            // Search can target an ancestor outside the current window. Pin
+            // its subtree and former parent before flushing the composer.
+            const current = this.state.snapshot;
+            if (
+              current.window?.epoch !== source.window?.epoch ||
+              current.window?.revision !== source.window?.revision
+            )
+              throw new ChangedHistory();
+            const snapshot = await this.structure(current);
+            original = {
+              snapshot,
+              from: itemLocation(snapshot.items, id),
+              descendants: deletionDescendants(snapshot, id),
+            };
+          }
           if (!(await this.checkpoint())) {
             this.retryIntent = repeat;
             this.patch({ mutationRetry: true });
@@ -1666,60 +2088,101 @@ export class WorkspaceController {
           }
           const prior = this.state.snapshot;
           const current = this.state.location;
-          const target = prior.items.find((x) => x.id === id);
+          before ??= needsStructure
+            ? original.snapshot
+            : this.uncertainPurgeRetries.size
+              ? await this.repo.loadWorkspace()
+              : prior;
+          // A queued scroll can evict a leaf before the first attempt. Reuse
+          // its captured body only at the same saved revision and location.
+          const targetSnapshot =
+            needsStructure || (attempt && before.window) ? before : prior;
+          let target = targetSnapshot.items.find((item) => item.id === id);
+          if (
+            !target &&
+            source.window &&
+            before.window?.epoch === source.window.epoch &&
+            before.window.revision === source.window.revision &&
+            sameLocation(before.window.location, source.window.location)
+          )
+            target = loaded;
           if (!target) throw new Error('This note is unavailable.');
-          before ??= this.uncertainPurgeRetries.size
-            ? await this.repo.loadWorkspace()
-            : prior;
+          const { from, descendants } = original;
           if (!from || from.scope !== 'live')
             throw new Error('This live note is unavailable.');
           const captured = (attempt ??= {
             id: crypto.randomUUID(),
             from,
-            before: directEntries(before, from).map((item) => item.id),
-            trash: directEntries(before, { scope: 'trash', itemId: null }).map(
-              (item) => item.id,
-            ),
+            before: siblingOrder(before, from),
+            trash: siblingOrder(before, { scope: 'trash', itemId: null }),
             descendants,
-            deletedAt: Math.max(Date.now(), target.updatedAt + 1),
+            deletedAt: Math.max(
+              Date.now(),
+              (prior.items.find((item) => item.id === id)?.updatedAt ??
+                target.updatedAt) + 1,
+            ),
           });
+          const leave =
+            origin.scope === 'live' &&
+            origin.itemId !== null &&
+            (origin.itemId === id ||
+              captured.descendants.some((item) => item.id === origin.itemId))
+              ? origin
+              : undefined;
           const saved = await this.repo.deleteItem(id, leave, captured);
-          this.recordStructuralAction(
-            captured.id,
-            'Delete',
-            [id],
-            before,
-            saved,
-            (expected) => applyDelete(expected, id, leave, captured),
-          );
+          if (before.window && saved.window && this.repo.readStructure) {
+            // A visit can supersede a failed Delete before its exact Retry.
+            // Prove the original owner's order without changing the newer view.
+            const evidence = sameLocation(captured.from, saved.window.location)
+              ? saved
+              : await this.structure(saved);
+            const edit = captureLeafTrashHistory(target, captured, evidence);
+            if (!edit) this.resetHistory();
+            else if (evidence.window)
+              this.pushHistory({ id: captured.id, action: 'Delete', edit });
+            else this.recordHistory(captured.id, 'Delete', edit, evidence);
+          } else if (!before.window)
+            this.recordStructuralAction(
+              captured.id,
+              'Delete',
+              [id],
+              before,
+              saved.window ? await this.structure(saved) : saved,
+              (expected) => applyDelete(expected, id, leave, captured),
+            );
           this.snapshot(saved);
           if (view === this.viewIntent) {
-            let at = current;
+            let at = saved.window?.location ?? current;
             if (
+              !saved.window &&
               current.itemId !== null &&
-              effectiveScope(this.state.snapshot.items, current.itemId) !==
-                current.scope
+              effectiveScope(
+                navigationEntries(this.state.snapshot),
+                current.itemId,
+              ) !== current.scope
             ) {
               let parent = target.parentId;
               while (
                 parent !== null &&
-                effectiveScope(this.state.snapshot.items, parent) !==
-                  current.scope
+                effectiveScope(
+                  navigationEntries(this.state.snapshot),
+                  parent,
+                ) !== current.scope
               )
                 parent =
                   this.state.snapshot.items.find((x) => x.id === parent)
                     ?.parentId ?? null;
               at = { scope: current.scope, itemId: parent };
             }
-            this.patch({ ownerId: at.itemId, location: at });
+            if (!saved.window) this.patch({ ownerId: at.itemId, location: at });
+            const active = this.state.activeKey;
+            const entries = navigationEntries(saved);
             if (
-              this.state.activeKey === id ||
-              at !== current ||
-              (!composeOwner(this.state.activeKey) &&
-                effectiveScope(
-                  this.state.snapshot.items,
-                  this.state.activeKey,
-                ) !== at.scope)
+              active === id ||
+              (!sameLocation(at, current) && active !== composeKey(at)) ||
+              (!composeOwner(active) &&
+                (!entries.some((item) => item.id === active) ||
+                  effectiveScope(entries, active) !== at.scope))
             )
               this.context(composeKey(at));
           }
@@ -1744,24 +2207,40 @@ export class WorkspaceController {
       });
     return repeat();
   }
-  capturePurge(id: string): PurgeItem {
-    if (effectiveScope(this.state.snapshot.items, id) !== 'trash')
+  async purgeSelection(ids: string[]) {
+    const selected = [...ids];
+    const source = this.state.snapshot;
+    const structure = await this.structure(source);
+    if (
+      source.window?.generation !== this.state.snapshot.window?.generation ||
+      source.window?.epoch !== this.state.snapshot.window?.epoch
+    )
+      throw new ChangedHistory();
+    return this.purgeItem(this.capturePurgeGroup(selected, structure));
+  }
+  capturePurge(id: string, snapshot = this.state.snapshot): PurgeItem {
+    if (snapshot.window) throw Error('A complete subtree is required.');
+    if (effectiveScope(navigationEntries(snapshot), id) !== 'trash')
       throw new Error('Only notes in Trash can be permanently deleted.');
     return {
       id,
-      location: itemLocation(this.state.snapshot.items, id),
-      expectedSubtreeIds: subtreeIds(this.state.snapshot, id),
+      location: itemLocation(navigationEntries(snapshot), id),
+      expectedSubtreeIds: subtreeIds(snapshot, id),
     };
   }
-  capturePurgeGroup(ids: string[]): PurgeRequest {
-    if (ids.length === 1) return this.capturePurge(ids[0]);
-    const group = this.captureGroup(ids);
+  capturePurgeGroup(
+    ids: string[],
+    snapshot = this.state.snapshot,
+  ): PurgeRequest {
+    if (snapshot.window) throw Error('A complete subtree is required.');
+    if (ids.length === 1) return this.capturePurge(ids[0], snapshot);
+    const group = this.captureGroup(ids, snapshot);
     if (group.from.scope !== 'trash')
       throw new Error('Only notes in Trash can be permanently deleted.');
     return {
       ids: group.ids,
       location: group.from,
-      expectedSubtreeIds: subtreeIds(this.state.snapshot, group.ids),
+      expectedSubtreeIds: subtreeIds(snapshot, group.ids),
     };
   }
   purgeItem(request: PurgeRequest): Promise<boolean> {
@@ -1824,7 +2303,7 @@ export class WorkspaceController {
         let result: PurgeResult | undefined;
         const prior = this.state.snapshot;
         if (replay) {
-          const current = await this.repo.loadWorkspace();
+          const current = await this.structure(await this.repo.loadWorkspace());
           const roots = new Set(
             'id' in captured ? [captured.id] : captured.ids,
           );
@@ -1877,8 +2356,14 @@ export class WorkspaceController {
             this.childIntents.delete(id);
             if (this.creationIntent?.id === id) this.creationIntent = null;
           }
-        let at = this.state.location;
-        if (at.itemId !== null && removed.has(at.itemId)) {
+        // A window already follows the nearest surviving location. The
+        // loaded bodies can exclude both the current tree and its owner.
+        let at = result.workspace.window?.location ?? this.state.location;
+        if (
+          !result.workspace.window &&
+          at.itemId !== null &&
+          removed.has(at.itemId)
+        ) {
           const index = new Map(prior.items.map((x) => [x.id, x]));
           let parent = index.get(at.itemId)?.parentId ?? null;
           while (
@@ -1924,33 +2409,78 @@ export class WorkspaceController {
       }
     });
   }
-  private captureGroup(ids: string[]): {
+  // A page only establishes membership for its displayed rows. Structural
+  // commands use a complete metadata read at the original storage generation.
+  // Never publish the projection as the editor's saved Markdown.
+  private async structure(snapshot: WorkspaceSnapshot) {
+    const w = snapshot.window;
+    if (!w) return snapshot;
+    const read = this.repo.readStructure;
+    if (!read || this.repo.viewEpoch !== w.epoch) throw new ChangedHistory();
+    const result = await read(w.generation);
+    if (this.repo.viewEpoch !== w.epoch || result.window)
+      throw new ChangedHistory();
+    return result;
+  }
+
+  async prepareMove(ids: string[], to: Location, gap: number | 'append') {
+    const selection = [...ids],
+      destination = { ...to };
+    const snapshot = this.state.snapshot;
+    const structure = await this.structure(snapshot);
+    if (
+      this.state.snapshot.window?.generation !== snapshot.window?.generation ||
+      this.state.snapshot.window?.epoch !== snapshot.window?.epoch ||
+      (snapshot.window &&
+        !sameLocation(this.state.location, snapshot.window.location))
+    )
+      throw new ChangedHistory();
+    const selected = new Set(selection);
+    const index =
+      gap === 'append'
+        ? directEntries(structure, destination).filter(
+            (item) => !selected.has(item.id),
+          ).length
+        : gap;
+    return this.captureMove(selection, destination, index, structure);
+  }
+
+  private captureGroup(
+    ids: string[],
+    snapshot = this.state.snapshot,
+  ): {
     ids: string[];
     from: Location;
     order: string[];
   } {
     if (!ids.length || new Set(ids).size !== ids.length)
       throw new Error('Select unique sibling notes.');
-    const from = itemLocation(this.state.snapshot.items, ids[0]);
-    const order = directEntries(this.state.snapshot, from).map((x) => x.id),
+    const from = itemLocation(navigationEntries(snapshot), ids[0]);
+    const order = directEntries(snapshot, from).map((x) => x.id),
       selected = new Set(ids);
     const members = new Set(order);
     if (ids.some((id) => !members.has(id)))
       throw new Error('Select notes from one sibling group.');
     return { ids: order.filter((id) => selected.has(id)), from, order };
   }
-  captureMove(ids: string[], to: Location, toIndex: number): MoveItems {
-    const source = this.captureGroup(ids),
+  captureMove(
+    ids: string[],
+    to: Location,
+    toIndex: number,
+    snapshot = this.state.snapshot,
+  ): MoveItems {
+    if (snapshot.window) throw Error('A complete sibling order is required.');
+    const source = this.captureGroup(ids, snapshot),
       selected = new Set(source.ids),
       same = source.from.scope === to.scope && source.from.itemId === to.itemId;
     if (to.itemId !== null) {
-      const target = this.state.snapshot.items.find((x) => x.id === to.itemId);
+      const target = snapshot.items.find((x) => x.id === to.itemId);
       if (
         !target ||
-        effectiveScope(this.state.snapshot.items, target.id) !== to.scope
+        effectiveScope(navigationEntries(snapshot), target.id) !== to.scope
       )
         throw new Error('This destination is unavailable.');
-      const index = new Map(this.state.snapshot.items.map((x) => [x.id, x]));
+      const index = new Map(snapshot.items.map((x) => [x.id, x]));
       let parent: string | null = to.itemId;
       while (parent !== null) {
         if (selected.has(parent))
@@ -1960,7 +2490,7 @@ export class WorkspaceController {
     }
     const beforeTo = same
       ? source.order
-      : directEntries(this.state.snapshot, to).map((x) => x.id);
+      : directEntries(snapshot, to).map((x) => x.id);
     const remaining = beforeTo.filter((id) => !selected.has(id));
     if (
       !Number.isSafeInteger(toIndex) ||
@@ -1973,21 +2503,30 @@ export class WorkspaceController {
       ...source.ids,
       ...remaining.slice(toIndex),
     ];
-    return captureMoveProof(this.state.snapshot, {
-      operationId: crypto.randomUUID(),
-      ids: source.ids,
-      from: { ...source.from },
-      to: { ...to },
-      beforeFrom: [...source.order],
-      beforeTo: [...beforeTo],
-      afterFrom: same
-        ? [...afterTo]
-        : source.order.filter((id) => !selected.has(id)),
-      afterTo,
-    });
+    return captureMoveProof(
+      snapshot,
+      {
+        operationId: crypto.randomUUID(),
+        ids: source.ids,
+        from: { ...source.from },
+        to: { ...to },
+        beforeFrom: [...source.order],
+        beforeTo: [...beforeTo],
+        afterFrom: same
+          ? [...afterTo]
+          : source.order.filter((id) => !selected.has(id)),
+        afterTo,
+      },
+      this.repo.structuralPolicy,
+    );
   }
-  captureReorder(ids: string[], finalOrder: string[]): MoveItems {
-    const source = this.captureGroup(ids),
+  captureReorder(
+    ids: string[],
+    finalOrder: string[],
+    snapshot = this.state.snapshot,
+  ): MoveItems {
+    if (snapshot.window) throw Error('A complete sibling order is required.');
+    const source = this.captureGroup(ids, snapshot),
       selected = new Set(source.ids);
     const members = new Set(source.order);
     if (
@@ -2000,18 +2539,22 @@ export class WorkspaceController {
         source.order.filter((id) => !selected.has(id)).join()
     )
       throw new Error('Invalid sibling order.');
-    return captureMoveProof(this.state.snapshot, {
-      operationId: crypto.randomUUID(),
-      ids: source.ids,
-      from: { ...source.from },
-      to: { ...source.from },
-      beforeFrom: [...source.order],
-      beforeTo: [...source.order],
-      afterFrom: [...finalOrder],
-      afterTo: [...finalOrder],
-    });
+    return captureMoveProof(
+      snapshot,
+      {
+        operationId: crypto.randomUUID(),
+        ids: source.ids,
+        from: { ...source.from },
+        to: { ...source.from },
+        beforeFrom: [...source.order],
+        beforeTo: [...source.order],
+        afterFrom: [...finalOrder],
+        afterTo: [...finalOrder],
+      },
+      this.repo.structuralPolicy,
+    );
   }
-  removeGroup(ids: string[]): Promise<boolean> {
+  async removeGroup(ids: string[]): Promise<boolean> {
     const key = JSON.stringify([...ids].sort());
     const prior = this.retryIntent;
     if (
@@ -2021,11 +2564,13 @@ export class WorkspaceController {
     )
       return prior();
     const trash: Location = { scope: 'trash', itemId: null };
-    const captured = this.captureMove(
-      ids,
-      trash,
-      directEntries(this.state.snapshot, trash).length,
-    );
+    const captured = this.state.snapshot.window
+      ? await this.prepareMove(ids, trash, 'append')
+      : this.captureMove(
+          ids,
+          trash,
+          directEntries(this.state.snapshot, trash).length,
+        );
     const retry = (): Promise<boolean> =>
       this.itemMetadata(
         'delete',
@@ -2033,10 +2578,15 @@ export class WorkspaceController {
           if (this.retryIntent === retry) {
             const current = await this.repo.loadWorkspace();
             try {
-              validateMove(structuredClone(current), {
-                ...captured,
-                operationId: undefined,
-              });
+              validateMove(
+                structuredClone(await this.structure(current)),
+                {
+                  ...captured,
+                  operationId: undefined,
+                },
+                false,
+                this.repo.structuralPolicy,
+              );
             } catch {
               throw new ChangedGroupDeletion(
                 'The selection changed. Review the notes and delete again.',
@@ -2044,7 +2594,10 @@ export class WorkspaceController {
             }
           }
           const saved = await this.repo.moveItems(captured);
-          this.recordMove(captured, saved);
+          this.recordMove(
+            captured,
+            saved.window ? await this.structure(saved) : saved,
+          );
           return saved;
         },
         'Moved to Trash',
@@ -2062,7 +2615,10 @@ export class WorkspaceController {
       'move',
       async () => {
         const saved = await this.repo.moveItems(captured);
-        this.recordMove(captured, saved);
+        this.recordMove(
+          captured,
+          saved.window ? await this.structure(saved) : saved,
+        );
         return saved;
       },
       () => {
@@ -2141,7 +2697,12 @@ export class WorkspaceController {
         if (this.snapshotEpoch !== epoch || this.repo.viewEpoch !== epoch)
           throw new GroupChangedError();
         if (edit === undefined) {
-          edit = captureGroupHistory(this.state.snapshot, captured);
+          edit = this.repo.captureGroupHistory
+            ? await this.repo.captureGroupHistory(
+                captured,
+                this.state.snapshot.window?.generation,
+              )
+            : captureGroupHistory(this.state.snapshot, captured);
           if (
             captured.type !== 'editGroupMemberships' &&
             captured.type !== 'setGroupMembership'
@@ -2196,9 +2757,12 @@ export class WorkspaceController {
     }
   }
   setItemColor(id: string, color: ColorToken | null) {
+    const args: [] | [string] = this.state.snapshot.window
+      ? [crypto.randomUUID()]
+      : [];
     return this.itemMetadata(
       'color',
-      () => this.repo.setItemColor(id, color),
+      () => this.repo.setItemColor(id, color, ...args),
       'Color updated',
     );
   }
@@ -2207,22 +2771,22 @@ export class WorkspaceController {
     const actionId = crypto.randomUUID();
     captured.attempt = {
       id: actionId,
-      before: directEntries(this.state.snapshot, captured.group).map(
-        (item) => item.id,
-      ),
+      before: siblingOrder(this.state.snapshot, captured.group),
     };
     let before: WorkspaceSnapshot | undefined;
     return this.itemMetadata(
       'reorder',
       async () => {
-        before ??= this.state.snapshot;
+        before ??= this.state.snapshot.window
+          ? await this.structure(this.state.snapshot)
+          : this.state.snapshot;
         const saved = await this.repo.reorderItem(captured);
         this.recordStructuralAction(
           actionId,
           'Reorder',
           [captured.id],
           before,
-          saved,
+          saved.window ? await this.structure(saved) : saved,
           (expected) => applyReorder(expected, captured),
         );
         return saved;
@@ -2285,13 +2849,18 @@ export class WorkspaceController {
         ? current
         : {
             ...current,
-            scope: effectiveScope(this.state.snapshot.items, current.itemId),
+            scope: effectiveScope(
+              navigationEntries(this.state.snapshot),
+              current.itemId,
+            ),
           };
     if (at.scope !== current.scope) this.patch({ location: at });
     if (
       !composeOwner(this.state.activeKey) &&
-      effectiveScope(this.state.snapshot.items, this.state.activeKey) !==
-        at.scope
+      effectiveScope(
+        navigationEntries(this.state.snapshot),
+        this.state.activeKey,
+      ) !== at.scope
     )
       this.context(composeKey(at));
   }
@@ -2514,7 +3083,10 @@ export class WorkspaceController {
               promotedDestination = undefined;
             } else if (direction === 'redo' && entry.promotionCandidate) {
               const candidate = entry.promotionCandidate;
-              const destination = this.state.snapshot.items.find(
+              const projection = this.state.snapshot.window
+                ? await this.structure(this.state.snapshot)
+                : this.state.snapshot;
+              const destination = projection.items.find(
                 (item) => item.id === candidate,
               );
               promotedDestination =
@@ -2529,12 +3101,18 @@ export class WorkspaceController {
             };
           }
           const saved = await this.repo.applyHistory(captured);
+          const structure = saved.window ? await this.structure(saved) : saved;
+          const where = itemLocation(
+            navigationEntries(structure),
+            entry.edit.ids[0],
+          );
           entry.edit = captured.edit;
           this.historyCursor += direction === 'undo' ? -1 : 1;
           this.retryIntent = null;
           this.clearHistoryRetry();
-          const where = itemLocation(saved.items, entry.edit.ids[0]);
-          const index = new Map(saved.items.map((item) => [item.id, item]));
+          const index = new Map(
+            navigationEntries(saved).map((item) => [item.id, item]),
+          );
           const area = where.scope === 'trash' ? 'Trash' : 'Root';
           const tail = [];
           let owner =
@@ -2594,12 +3172,20 @@ export class WorkspaceController {
     return repeat();
   }
 
-  export(successStatus = 'Backup exported') {
+  export(
+    successStatus = 'Backup exported',
+    kind: 'backup' | 'previous' = 'backup',
+  ) {
+    const write =
+      kind === 'previous'
+        ? this.repo.exportPreviousNotes?.bind(this.repo)
+        : this.repo.exportBackup.bind(this.repo);
     return this.run(async () => {
       if (!(await this.checkpoint())) return false;
       this.patch({ operation: 'export' });
       try {
-        const path = await this.repo.exportBackup();
+        if (!write) throw Error('Previous notes are unavailable.');
+        const path = await write();
         this.patch({
           status: path ? successStatus : 'Export cancelled',
           error: '',
@@ -2685,6 +3271,8 @@ export class WorkspaceController {
     clearTimeout(this.timer);
     this.clearKeyboardReorder();
     this.disposed = true;
+    this.indexedSearch?.abort();
+    // The profile owns its worker. This controller owns only its queries.
     this.listeners.clear();
   }
 }

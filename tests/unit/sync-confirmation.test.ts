@@ -485,3 +485,31 @@ it('neutral structural commands require their captured postconditions rather tha
     );
   }
 });
+
+it('paired recovery writes nested rows incrementally and preserves JSON field omission and Unicode', async () => {
+  const { recoveryChunks } = await import('../../src/lib/sync/recovery');
+  const note = { markdown: '雪😀'.repeat(160000), optional: undefined };
+  let lastRead = false;
+  const value = {
+    original: {
+      items: [
+        note,
+        note,
+        {
+          get markdown() {
+            lastRead = true;
+            return 'last';
+          },
+        },
+      ],
+    },
+    current: { items: [null, undefined, note] },
+  };
+  const parts = [];
+  for await (const chunk of recoveryChunks(value)) {
+    if (!parts.length) expect(lastRead).toBe(false);
+    expect(new TextEncoder().encode(chunk).length).toBeLessThanOrEqual(1048576);
+    parts.push(chunk);
+  }
+  expect(parts.join('')).toEqual(JSON.stringify(value));
+});

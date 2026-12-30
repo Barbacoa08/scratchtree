@@ -1,5 +1,10 @@
-import type { Item, Location, WorkspaceSnapshot } from '../domain/notes';
-import { directEntries, itemLocation } from '../domain/hierarchy';
+import type {
+  NavigationEntry,
+  Location,
+  WorkspaceSnapshot,
+} from '../domain/notes';
+import { navigationEntries, itemLocation } from '../domain/hierarchy';
+import { siblingOrder } from './window';
 export type DropPlacement = 'before' | 'after' | 'inside';
 
 export function dropEdge(element: Element, clientY: number) {
@@ -12,7 +17,7 @@ export interface SiblingDrop {
   toIndex: number;
 }
 interface TreeDropLayout {
-  items: Map<string, Item>;
+  items: Map<string, NavigationEntry>;
   childCounts: Map<string, number>;
   selected: Set<string>;
 }
@@ -21,15 +26,15 @@ export const siblingDragType = 'application/x-scratchtree-sibling';
 const sameGroup = (a: Location, b: Location) =>
   a.scope === b.scope && a.itemId === b.itemId;
 function sourceMatches(
-  siblings: Item[],
+  siblings: string[],
   ids: readonly string[],
   selected: Set<string>,
 ) {
-  const ordered = siblings.filter((item) => selected.has(item.id));
+  const ordered = siblings.filter((id) => selected.has(id));
   return (
     ids.length > 0 &&
     ordered.length === ids.length &&
-    ordered.every((item, index) => item.id === ids[index])
+    ordered.every((id, index) => id === ids[index])
   );
 }
 
@@ -40,13 +45,15 @@ function treeDropLayout(
 ): TreeDropLayout | null {
   const selected = new Set(ids);
   if (
-    !sourceMatches(directEntries(snapshot, group), ids, selected) ||
-    !sameGroup(itemLocation(snapshot.items, ids[0]), group)
+    (snapshot.window && !sameGroup(snapshot.window.location, group)) ||
+    !sourceMatches(siblingOrder(snapshot, group), ids, selected) ||
+    (!snapshot.window &&
+      !sameGroup(itemLocation(snapshot.items, ids[0]), group))
   )
     return null;
-  const items = new Map<string, Item>();
+  const items = new Map<string, NavigationEntry>();
   const childCounts = new Map<string, number>();
-  for (const item of snapshot.items) {
+  for (const item of navigationEntries(snapshot)) {
     items.set(item.id, item);
     if (item.parentId !== null)
       childCounts.set(item.parentId, (childCounts.get(item.parentId) ?? 0) + 1);
@@ -109,21 +116,22 @@ export class SiblingDrag {
       return this.previewTree(snapshot, group, target, owned.ids);
 
     const selected = new Set(owned.ids);
-    const siblings = directEntries(snapshot, group);
+    if (snapshot.window && !sameGroup(snapshot.window.location, group))
+      return null;
+    const siblings = siblingOrder(snapshot, group);
     if (
       !sourceMatches(siblings, owned.ids, selected) ||
       selected.has(target) ||
-      !siblings.some((item) => item.id === target) ||
-      !sameGroup(itemLocation(snapshot.items, target), group)
+      !siblings.includes(target) ||
+      (!snapshot.window &&
+        !sameGroup(itemLocation(snapshot.items, target), group))
     )
       return null;
-    const remaining = siblings.filter((item) => !selected.has(item.id));
-    const toIndex =
-      remaining.findIndex((item) => item.id === target) +
-      (edge === 'after' ? 1 : 0);
-    const after = remaining.map((item) => item.id);
+    const remaining = siblings.filter((id) => !selected.has(id));
+    const toIndex = remaining.indexOf(target) + (edge === 'after' ? 1 : 0);
+    const after = remaining;
     after.splice(toIndex, 0, ...owned.ids);
-    return after.every((id, index) => id === siblings[index].id)
+    return after.every((id, index) => id === siblings[index])
       ? null
       : { ids: [...owned.ids], group: { ...owned.group }, toIndex };
   }

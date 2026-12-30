@@ -1,6 +1,6 @@
 <script lang="ts">
   import { tick } from 'svelte';
-  import type { Item, Location, NoteGroup } from '../domain/notes';
+  import type { NavigationEntry, Location, NoteGroup } from '../domain/notes';
   import { itemLabel } from '../domain/hierarchy';
   import Icon from './Icon.svelte';
   import { FAVORITES_GROUP_ID } from '../domain/notes';
@@ -35,7 +35,7 @@
     epoch,
   }: {
     groups: NoteGroup[];
-    items: ReadonlyMap<string, Item>;
+    items: ReadonlyMap<string, NavigationEntry>;
     scopes: ReadonlyMap<string, Location['scope']>;
     collapsed: ReadonlySet<string>;
     currentItemId: string | null;

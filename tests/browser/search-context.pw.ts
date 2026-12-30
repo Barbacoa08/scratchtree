@@ -91,6 +91,8 @@ test('short matches stay normal and wrapped first-line matches remain available'
   ).toHaveCount(0);
   await search.fill('wrappedneedle');
   await expect(stream.locator('.match-title')).toContainText('wrappedneedle');
+  // Once the measured title is visible, keep one copy of the wrapped text.
+  await expect(stream.locator('.title-probe')).toHaveCount(0);
   const trailingMatch = stream
     .locator('.match-title')
     .getByText('wrappedneedle', { exact: false });
@@ -204,4 +206,79 @@ test('search excerpts discard the previous gutter anchor and hidden body marker'
       }),
     )
     .toBeLessThan(1);
+});
+
+test('long prose in Search wraps at the current width and preserves the complete match and original', async ({
+  page,
+}) => {
+  const resizeErrors: string[] = [];
+  page.on('pageerror', (error) => {
+    if (error.message.includes('ResizeObserver'))
+      resizeErrors.push(error.message);
+  });
+  await page.setViewportSize({ width: 1000, height: 800 });
+  await page.goto('/?fixture');
+  await page.getByRole('textbox', { name: 'New note Markdown' }).waitFor();
+  const prose = 'Check the delivery with the team. '.repeat(38) + 'finalneedle';
+  await page.evaluate(async (text) => {
+    const fixture = (window as any).__test;
+    fixture.seed({
+      items: [
+        {
+          id: crypto.randomUUID(),
+          kind: 'note',
+          markdown: '**Heading**\n[Guide](https://example.test)\n' + text,
+        },
+      ],
+      drafts: [],
+      undoDeleteIds: [],
+    });
+    await fixture.controller.start();
+  }, prose);
+  await page.getByRole('searchbox').fill('finalneedle');
+  const card = page.getByRole('article');
+  const excerpt = card.locator('.match-context');
+  await expect(excerpt).toContainText(prose);
+  await expect(excerpt.getByRole('link', { name: 'Guide' })).toHaveAttribute(
+    'href',
+    'https://example.test',
+  );
+  await expect
+    .poll(() =>
+      card.evaluate((article) => {
+        const center = (selector: string) => {
+          const rect = article.querySelector(selector)!.getBoundingClientRect();
+          return rect.top + rect.height / 2;
+        };
+        return Math.abs(center('.item-slot') - center('.match-title'));
+      }),
+    )
+    .toBeLessThan(1.25);
+  await expect(card.locator('.context-measure')).toHaveCount(0);
+  await page.getByRole('searchbox').press('Tab');
+  await page.keyboard.press('v');
+  await expect(card.locator('.original-note')).toContainText(prose);
+  await expect(card.locator('.original-note strong')).toHaveText('Heading');
+  await page.keyboard.press('v');
+  await expect(card.locator('.original-note')).toHaveCount(0);
+  await page.setViewportSize({ width: 5500, height: 800 });
+  await expect(card.locator('.note-rendered')).toContainText(prose);
+  await expect(excerpt).toHaveCount(0);
+  await expect(
+    card.getByRole('button', { name: 'Show original note' }),
+  ).toHaveCount(0);
+  await page.setViewportSize({ width: 1000, height: 800 });
+  await expect(excerpt).toContainText(prose);
+  await expect(card.locator('.context-measure')).toHaveCount(0);
+  await page.getByRole('searchbox').fill('heading');
+  await expect(card.getByRole('button', { name: 'Expand note' })).toBeVisible();
+  await expect(card.locator('.note-rendered strong')).toHaveText('Heading');
+  await page.getByRole('searchbox').press('Tab');
+  await page.keyboard.press('v');
+  await expect(
+    card.getByRole('button', { name: 'Collapse note' }),
+  ).toBeVisible();
+  await expect(card.locator('.note-rendered')).toContainText(prose);
+  await expect(card.getByRole('link', { name: 'Guide' })).toBeVisible();
+  expect(resizeErrors).toEqual([]);
 });

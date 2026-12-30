@@ -1,0 +1,54 @@
+# Scratchtree Scale
+
+Scale is the development app for testing Scratchtree with synthetic libraries. It lives beside the editor so a storage, search, or navigation change can be tested against the same source revision. Use it when a change can affect large libraries. The regular app and its public downloads retain the existing storage limits.
+
+## Run the standalone web editor
+
+From the repository root, use the [normal development toolchain](../../README.md#run-and-verify). Use one build at a time in a checkout because SvelteKit shares its generated directory. Build and check the isolated editor with the following commands.
+
+```sh
+pnpm exec playwright install chromium webkit
+pnpm build:catalog
+pnpm test:catalog
+```
+
+To inspect the editor manually, run the fixture server after building.
+
+```sh
+SCRATCHTREE_WEB_TEST_BUILD=.projects/public-web-catalog-dist node tests/support/public-web-server.mjs
+```
+
+Open `http://127.0.0.1:4614` in a fresh, disposable browser profile. The standalone app starts empty. Use synthetic notes only. Keep this origin separate from the ordinary web editor. Its database, worker script, shell cache, and release manifest belong to the experiment. Never deploy the catalog build. The server provides development controls for tests.
+
+## Check the two workload sizes
+
+The file-transfer trials use the standalone editor and two isolated browser profiles. Allow space for several copies of the library and its export. Each command opts into one size.
+
+```sh
+SCRATCHTREE_CATALOG_MIB=100 pnpm test:catalog scale.pw.ts
+SCRATCHTREE_CATALOG_MIB=1024 pnpm test:catalog scale.pw.ts
+```
+
+For action timings, the [offline driver](../performance/catalog/kit-run.ts) builds the editor in a temporary directory and substitutes a storage opener that observes local save milestones. It supplies pending completion operations and disables ordinary backups. Run each trial separately on a quiet machine. Keep the JSON lines from standard output, including the input digest before test substitutions and the release digest of the built app, and record the hardware and free space.
+
+```sh
+node tests/performance/catalog/kit-run.ts initial webkit 100 46 20
+node tests/performance/catalog/kit-run.ts long-term webkit 1024 46 20
+node tests/performance/catalog/kit-run.ts initial-indexing webkit 100 22 5 active
+node tests/performance/catalog/kit-run.ts long-term-indexing webkit 1024 24 5 active
+```
+
+| Combined workload                     | Initial | Long-term |
+| ------------------------------------- | ------: | --------: |
+| Notes and trees                       | 100,000 |   250,000 |
+| Saved Markdown                        | 100 MiB |     1 GiB |
+| Widest sibling list                   |  10,000 |    25,000 |
+| Drafts                                |  50,000 |   100,000 |
+| Permanent deletion records            | 100,000 |   250,000 |
+| Pending changes in the offline driver |   5,000 |    20,000 |
+
+Check p95 separately for each workload. Opening a note for editing should take at most 100 ms. Submission feedback should appear in under 100 ms, and local confirmation should take under 500 ms. Check the exact saved ID and source again after reopening. Cloud confirmation requires separate tests.
+
+## Native boundary
+
+The shared [catalog opener](../../src/lib/catalog/local-editor.ts) supports the `native-catalog` frontend build. Its assets belong in `.projects/native-catalog-dist`. Only a debug host with a verified disposable Scale identity may load them. The reusable native launcher and seeding controls are still pending. Keep those tools in this directory, share the editor and [workload generator](../performance/catalog/workload.ts), and keep generated apps, profile data, and measurements out of Git. No release or Preview profile should be used for these tests.

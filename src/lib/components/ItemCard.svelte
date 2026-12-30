@@ -7,6 +7,7 @@
 </script>
 
 <script lang="ts">
+  import type { SearchPreviews } from '../workspace/search-preview';
   import type { EditorState } from '@codemirror/state';
   import { itemLabel } from '../domain/hierarchy';
   import TreeIcon from './TreeIcon.svelte';
@@ -18,6 +19,7 @@
   import { copyIcon } from '../copy-icon';
   let {
     item,
+    observeCard,
     commandLabel,
     selected,
     primary,
@@ -30,6 +32,7 @@
     disabled,
     expanded,
     outsideSearch,
+    previews,
     matchedLine,
     location,
     onselect,
@@ -63,6 +66,7 @@
     onmovekey,
   }: {
     item: Item | PendingNote;
+    observeCard?: (node: HTMLElement, id: string) => () => void;
     commandLabel: string;
     selected: boolean;
     primary: boolean;
@@ -75,6 +79,7 @@
     disabled: boolean;
     expanded: boolean;
     outsideSearch: boolean;
+    previews?: SearchPreviews;
     matchedLine?: number;
     location: string;
     onselect: (event: MouseEvent) => void;
@@ -107,12 +112,23 @@
     ondrop: (event: DragEvent) => void;
     onmovekey: (event: KeyboardEvent) => void;
   } = $props();
+  function observe(node: HTMLElement) {
+    const destroy = observeCard?.(node, item.id);
+    return { destroy };
+  }
   let body = $state<NoteBody>();
   let lineCenter = $state<number>();
   let multiline = $state(false);
   let markerBottom = $state(0);
   let saved = $derived('pending' in item ? null : item);
   let kind = $derived(saved?.kind ?? 'note');
+  // Search notes have no tree icon or drag handle sharing the gutter.
+  // Keep their measured position local to the button so a changed center
+  // does not invalidate inherited styles throughout the Markdown.
+  let slotOnly = $derived(matchedLine !== undefined && kind === 'note');
+  let center = $derived(
+    lineCenter === undefined ? undefined : `${lineCenter}px`,
+  );
   export function toggleExpanded() {
     return body?.toggleExpanded() ?? false;
   }
@@ -124,6 +140,7 @@
 <!-- Selection and actions are separate from rendered content and links. -->
 <!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_noninteractive_element_interactions -->
 <article
+  use:observe
   aria-hidden={'pending' in item && item.status === 'saving' ? true : undefined}
   aria-label={saved?.kind === 'tree'
     ? `Tree ${itemLabel(saved)}`
@@ -144,9 +161,7 @@
   class:done={saved?.done}
   data-note-id={saved?.id}
   style:--selection-color={saved?.color ? markerColors[saved.color] : undefined}
-  style:--item-line-center={lineCenter === undefined
-    ? undefined
-    : `${lineCenter}px`}
+  style:--item-line-center={slotOnly ? undefined : center}
   data-kind={kind}
   data-colored={!!saved?.color}
   data-entry-id={saved?.id}
@@ -161,7 +176,10 @@
       style:--item-color-bottom={`${markerBottom}px`}
       aria-hidden="true"
     ></span>{/if}
-  {#if saved}<div class="item-slot">
+  {#if saved}<div
+      class="item-slot"
+      style:--item-control-center={slotOnly ? center : undefined}
+    >
       <button
         class="note-select"
         aria-pressed={selected}
@@ -273,6 +291,7 @@
       : undefined}
     {expanded}
     {onexpand}
+    {previews}
     {matchedLine}
     id={item.id}
     markdown={item.markdown}

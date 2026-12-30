@@ -47,7 +47,25 @@ export interface NoteGroup {
   name: string;
   itemIds: string[];
 }
+// Sidebar entries carry a bounded first-line label. They cannot be used as
+// saved source, edited, copied, or exported until a body has been read.
+export type NavigationHeader = Omit<Item, 'markdown'> & { label: string };
+export type NavigationEntry = Item | NavigationHeader;
+
+/** The sibling order and Trash root order are complete. Only loaded cards
+ * have source bodies. Never export or replay a window as a complete library. */
+export interface WorkspaceWindow {
+  navigation?: readonly NavigationHeader[];
+  epoch: string;
+  revision: number;
+  generation: number;
+  location: Location;
+  order: string[];
+  trash: string[];
+}
+
 export interface WorkspaceSnapshot {
+  window?: WorkspaceWindow;
   items: Item[];
   drafts: Draft[];
   undoDeleteIds: string[];

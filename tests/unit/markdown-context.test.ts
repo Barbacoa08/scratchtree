@@ -188,3 +188,51 @@ it('tracks inline code inside an unresolved link as visible Markdown', () => {
   expect(html).not.toContain('first');
   expect(html).not.toContain('next');
 });
+
+it('returns the original saved Markdown after several excerpt renders without sharing mutable code state', async () => {
+  const { renderMarkdownBlocks } =
+    await import('../../src/lib/domain/markdown');
+  for (const source of [
+    '**Title** [site](https://example.test)',
+    '~~~js\r\nlet id = 17;\r\n~~~\r\n\r\n> Hello\r\n> **there**',
+    '- one\n- [two](https://example.test)\n\n~~~ts\nconst a = 1\n~~~',
+  ]) {
+    const context = prepareMarkdownContext(source);
+    const expected = renderMarkdownBlocks(source);
+    const first = context.render(0, 2);
+    expect(context.full()).toEqual(expected);
+    context.render(1, 3);
+    expect(context.full()).toEqual(expected);
+    expect(context.render(0, 2)).toEqual(first);
+  }
+});
+
+it('retains emphasis, labels, and exact inline code when ordinary breaks delimit the slice', () => {
+  const prepared = prepareMarkdownContext(
+    'outside **bold\n[inside](https://example.test) `  sample  ` ![icon](image.png)\noutside**',
+  );
+  const line = prepared.render(1, 2).html;
+  expect(line).toContain('<strong><a href="https://example.test"');
+  expect(line).toContain(
+    '>inside</a> <code> sample </code> [Image: icon]</strong>',
+  );
+  expect(line).not.toContain('outside');
+  expect(line).not.toContain('image.png');
+});
+
+it('restricts the wrap probe to ordinary paragraph text and leaves complete source projections intact', () => {
+  const prose = 'A plain paragraph with spaces. '.repeat(100) + 'end';
+  const prepared = prepareMarkdownContext('Title\n' + prose);
+  expect(prepared.long).toBe(false);
+  expect(prose.startsWith(prepared.wrapSample!)).toBe(true);
+  expect(prepared.wrapSample!.length).toBeLessThan(prose.length);
+  expect(prepared.render(1, 2).html).toContain(prose);
+  expect(prepared.full().html).toContain(prose);
+  for (const source of [
+    '~~~\n' + prose + '\n~~~',
+    '**' + prose + '**',
+    '# ' + prose,
+    'א ' + prose,
+  ])
+    expect(prepareMarkdownContext(source).wrapSample).toBeUndefined();
+});

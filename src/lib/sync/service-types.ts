@@ -60,14 +60,27 @@ export type SyncState = {
   detail: string | null;
   recoveries: number;
   readOnlyRecovery?: boolean;
-  overflow?: { invalid?: boolean; items: number; correctable?: boolean };
+  copyConflict?: boolean;
+  copyResolved?: boolean;
+  detachedCopy?: boolean;
+  hasCopyArchives?: boolean;
+  overflow?: {
+    epoch?: string;
+    invalid?: boolean;
+    items: number;
+    correctable?: boolean;
+  };
 };
+export type CopyExport = { file?: Blob };
+export type CopyReview = CopyExport & { archive(): Promise<void> };
 export type SyncPort = {
+  prepareCopyRecovery?(browser: boolean): Promise<CopyReview | null>;
+  exportCopyArchives?(browser: boolean): Promise<CopyExport | null>;
   subscribe(listener: (s: SyncState) => void): () => void;
   retry(): Promise<void>;
   exportRecovery(): Promise<string | null>;
-  exportOverflow(): Promise<void>;
-  inspectOverflow?(): Promise<{
+  exportOverflow(expectedEpoch?: string): Promise<void>;
+  inspectOverflow?(expectedEpoch?: string): Promise<{
     epoch: string;
     overflow: boolean;
     rows: { id: string; markdown: string }[];

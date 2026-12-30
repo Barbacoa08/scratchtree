@@ -172,6 +172,25 @@ test('a saved cloud cache opens without transport and keeps paused changes queue
       });
       await session.repository.loadWorkspace();
       await session.auth.signOut();
+      // The two deliberately unrelated library IDs used for the paused-write
+      // check cannot belong to this single-account Scratchtree profile.
+      // Verify refusal first, then remove only those synthetic placeholders.
+      const held = await readActivation(plain);
+      await expired.open();
+      const protectedRows = await expired.libraries.bulkGet([
+        'queued-library',
+        'paused-library',
+        id,
+      ]);
+      if (
+        held.mode !== 'attached' ||
+        protectedRows.some((row: unknown) => !row) ||
+        !(await expired.notes.get(['fixture-active-epoch', noteId]))
+      )
+        throw Error('Sign-out cleared an ambiguous cache.');
+      await expired.libraries.bulkDelete(['queued-library', 'paused-library']);
+      expired.close();
+      await session.auth.signOut();
       const activation = await readActivation(plain);
       const detachedNote = (await session.repository.loadWorkspace()).items[0]
         ?.markdown;

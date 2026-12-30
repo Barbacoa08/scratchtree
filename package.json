@@ -11,6 +11,8 @@
     "test:unit": "vitest run",
     "test:browser": "playwright test",
     "test:public-web": "playwright test -c playwright.public-web.config.ts",
+    "build:catalog": "vite build --mode public-web-catalog && node scripts/build-public-web.mjs .projects/public-web-catalog-dist",
+    "test:catalog": "playwright test -c playwright.catalog.config.ts",
     "build:web": "vite build",
     "build:public-web": "vite build --mode public-web && node scripts/build-public-web.mjs",
     "build:sync-web": "vite build --mode public-web-sync && node scripts/build-public-web.mjs .projects/public-web-sync-dist",

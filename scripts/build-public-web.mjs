@@ -8,8 +8,17 @@ const output = resolve(process.argv[2] ?? 'public-web-dist');
 const mode = JSON.parse(
   readFileSync(join(output, '_app/version.json'), 'utf8'),
 ).version;
-if (!['public-web', 'public-web-staging', 'public-web-sync'].includes(mode))
+if (
+  ![
+    'public-web',
+    'public-web-staging',
+    'public-web-sync',
+    'public-web-catalog',
+  ].includes(mode)
+)
   throw new Error('Expected an editor build.');
+const catalog = mode === 'public-web-catalog';
+const workerFile = catalog ? 'catalog-worker.js' : 'offline-worker.js';
 const staging =
   mode === 'public-web-staging' ? stagingSyncConfig(process.env) : null;
 if (mode === 'public-web-staging' && !staging)
@@ -57,8 +66,14 @@ if (account) {
     `connect-src 'self' ${account.databaseUrl} ${socket} ${account.accountUrl};`,
   );
 }
-const reporting = staging ? null : diagnosticsConfig(process.env);
-headers = connectPolicy(headers, reporting);
+const reporting =
+  staging || mode === 'public-web-catalog'
+    ? null
+    : diagnosticsConfig(process.env);
+headers = connectPolicy(headers, reporting).replace(
+  '/offline-worker.js',
+  '/' + workerFile,
+);
 const policy =
   '<meta name="scratchtree-headers" content="' + digest(headers) + '">';
 const marker = '<meta name="scratchtree-release" content="">';
@@ -87,20 +102,36 @@ writeFileSync(shell, html);
 files.find(({ path }) => path === '/index.html').sha256 = digest(html);
 writeFileSync(
   join(output, 'app-release.json'),
-  JSON.stringify({ release, storage: 8, protocol: 1, files }),
+  JSON.stringify({
+    release,
+    storage: mode === 'public-web-catalog' ? 'synthetic-catalog-v1' : 8,
+    protocol: 1,
+    files,
+  }),
 );
 writeFileSync(join(output, '_headers'), headers);
 let worker = readFileSync(
   new URL('../deploy/web/offline-worker.js', import.meta.url),
   'utf8',
 );
+if (catalog) {
+  const check = 'manifest?.storage !== 8';
+  if (!worker.includes(check)) throw Error('Missing offline storage guard.');
+  // A browser can fetch a service worker update before any page code runs.
+  // Keep the test worker off the editor's update URL and on loopback only.
+  worker =
+    `if (self.location.hostname !== '127.0.0.1' || self.location.pathname !== '/catalog-worker.js') throw Error('Disposable origin required.');\n` +
+    worker
+      .replace(check, "manifest?.storage !== 'synthetic-catalog-v1'")
+      .replaceAll('scratchtree-shell-', 'scratchtree-catalog-shell-');
+}
 if (reporting)
   worker = worker.replace(
     '/* DIAGNOSTIC_ENDPOINTS */ []',
     JSON.stringify(Object.values(reporting)),
   );
 writeFileSync(
-  join(output, 'offline-worker.js'),
+  join(output, workerFile),
   account
     ? worker.replace(
         '/* STAGING_NETWORK_POLICY */ null',

@@ -5,6 +5,44 @@
     path?: string;
     disabled?: boolean;
   }
+
+  export interface SearchChoiceList<T extends SearchChoice = SearchChoice> {
+    readonly length: number;
+    at(index: number): T;
+    indexOf(key: string): number;
+    // A dense list needs no additional index for keyboard movement.
+    readonly enabled?: {
+      readonly indices: readonly number[];
+      rank(index: number): number;
+    };
+  }
+
+  function indexChoices(rows: readonly SearchChoice[]): SearchChoiceList {
+    const positions = new Map<string, number>();
+    const indices: number[] = [];
+    const ranks = new Map<number, number>();
+    for (const [index, row] of rows.entries()) {
+      positions.set(row.key, index);
+      if (!row.disabled) {
+        ranks.set(index, indices.length);
+        indices.push(index);
+      }
+    }
+    return {
+      length: rows.length,
+      at: (index) => rows[index],
+      indexOf: (key) => positions.get(key) ?? -1,
+      enabled: { indices, rank: (index) => ranks.get(index) ?? -1 },
+    };
+  }
+
+  function isChoiceArray(
+    choices: readonly SearchChoice[] | SearchChoiceList,
+  ): choices is readonly SearchChoice[] {
+    return Array.isArray(choices);
+  }
+
+  const emptyChoices = indexChoices([]);
 </script>
 
 <script lang="ts">
@@ -41,11 +79,11 @@
     actionLabel: string;
     pendingLabel?: string;
     retryLabel?: string;
-    destinations: SearchChoice[];
+    destinations: readonly SearchChoice[] | SearchChoiceList;
     searchDestinations?: (
       query: string,
       signal: AbortSignal,
-    ) => Promise<string[] | null>;
+    ) => Promise<SearchChoiceList>;
     inputType?: 'text' | 'search';
     searchId?: string;
     maxlength?: number;
@@ -61,8 +99,10 @@
   const fieldId = $derived(searchId ?? `${uid}-search`);
   let query = $state('');
   let search: HTMLInputElement;
-  const byId = $derived(new Map(destinations.map((row) => [row.key, row])));
-  let results = $state.raw<SearchChoice[]>([]);
+  const choices = $derived(
+    isChoiceArray(destinations) ? indexChoices(destinations) : destinations,
+  );
+  let results = $state.raw<SearchChoiceList>(emptyChoices);
   let searching = $state(false);
   let searchError = $state('');
   let generation = 0;
@@ -102,21 +142,22 @@
     list.scrollTop += anchor.getBoundingClientRect().top - y;
   }
   const filtered = $derived(
-    searchDestinations ? (searching ? [] : results) : destinations,
+    searchDestinations ? (searching ? emptyChoices : results) : choices,
   );
-  const selectable = $derived(
-    filtered.flatMap((choice, index) => (choice.disabled ? [] : [index])),
+  const selectableCount = $derived(
+    filtered.enabled?.indices.length ?? filtered.length,
   );
+  function selectableAt(rank: number) {
+    return filtered.enabled ? filtered.enabled.indices[rank] : rank;
+  }
   // Retain the staged option for assistive technology when the user scrolls past it.
   const visibleIndices = $derived.by(() => {
     const indices = Array.from(
       { length: Math.max(0, Math.min(limit, filtered.length) - first) },
       (_, i) => first + i,
     );
-    if (activeIndex < first && filtered[activeIndex])
-      indices.unshift(activeIndex);
-    if (activeIndex >= limit && filtered[activeIndex])
-      indices.push(activeIndex);
+    if (activeIndex >= 0 && activeIndex < first) indices.unshift(activeIndex);
+    if (activeIndex >= limit) indices.push(activeIndex);
     return indices;
   });
   let currentQuery: AbortController | undefined;
@@ -132,7 +173,7 @@
     first = 0;
     limit = pageSize;
     if (!query.trim()) {
-      results = destinations;
+      results = choices;
       searching = false;
       // Prime the index without making browsing or clearing wait for a worker reply.
       if (!running)
@@ -149,20 +190,12 @@
         const value = query;
         try {
           currentQuery = new AbortController();
-          const ids = await searchDestinations(value, currentQuery.signal);
+          const matches = await searchDestinations(value, currentQuery.signal);
           if (!active || owner !== generation) continue;
-          if (ids) {
-            const lookup = byId;
-            const ordered: SearchChoice[] = [];
-            for (const id of ids) {
-              const destination = lookup.get(id);
-              if (destination) ordered.push(destination);
-            }
-            results = ordered;
-          } else results = destinations;
+          results = matches;
         } catch {
           if (!active || owner !== generation) continue;
-          results = value.trim() ? [] : destinations;
+          results = emptyChoices;
           if (value.trim())
             searchError =
               searchFailure ?? 'Search failed. Type again to retry.';
@@ -176,21 +209,19 @@
   }
   let list = $state<HTMLElement>();
   let staged = $state<string | null>(null);
-  const activeIndex = $derived(
-    staged === null
-      ? (selectable[0] ?? -1)
-      : filtered.findIndex(
-          (choice) => choice.key === staged && !choice.disabled,
-        ),
-  );
+  const activeIndex = $derived.by(() => {
+    if (staged === null) return selectableCount ? selectableAt(0) : -1;
+    const index = filtered.indexOf(staged);
+    return filtered.enabled && filtered.enabled.rank(index) < 0 ? -1 : index;
+  });
   $effect(() => {
-    if (staged === null && selectable.length)
-      staged = filtered[selectable[0]].key;
+    if (staged === null && selectableCount)
+      staged = filtered.at(selectableAt(0)).key;
   });
   function stage(index: number) {
     if (index < 0) return;
     flushSync(() => {
-      staged = filtered[index].key;
+      staged = filtered.at(index).key;
       reveal(index);
     });
     list
@@ -224,7 +255,7 @@
   function confirm() {
     if (pending) return;
     if (locked && onretry) onretry();
-    else if (activeIndex >= 0) onconfirm(filtered[activeIndex].key);
+    else if (activeIndex >= 0) onconfirm(filtered.at(activeIndex).key);
   }
   function keydown(event: KeyboardEvent) {
     event.stopPropagation();
@@ -266,22 +297,22 @@
       inSearch &&
       event.key === 'ArrowDown' &&
       unmodified &&
-      selectable.length
+      selectableCount
     ) {
       event.preventDefault();
       list?.focus();
-      stage(selectable[0]);
+      stage(selectableAt(0));
       return;
     }
     if (!inResults || !unmodified) return;
-    const index = selectable.indexOf(activeIndex);
+    const index = filtered.enabled?.rank(activeIndex) ?? activeIndex;
     if (event.key === 'ArrowUp' && index <= 0 && !search.disabled) {
       event.preventDefault();
       search.focus();
       return;
     }
     if (
-      selectable.length &&
+      selectableCount &&
       ['ArrowDown', 'ArrowUp', 'Home', 'End'].includes(event.key)
     ) {
       event.preventDefault();
@@ -289,15 +320,15 @@
         event.key === 'Home'
           ? 0
           : event.key === 'End'
-            ? selectable.length - 1
+            ? selectableCount - 1
             : Math.max(
                 0,
                 Math.min(
-                  selectable.length - 1,
+                  selectableCount - 1,
                   index + (event.key === 'ArrowDown' ? 1 : -1),
                 ),
               );
-      stage(selectable[next]);
+      stage(selectableAt(next));
     }
   }
 </script>
@@ -364,8 +395,8 @@
         : undefined}
       aria-disabled={pending || locked}
     >
-      {#each visibleIndices as index (filtered[index].key)}
-        {@const destination = filtered[index]}
+      {#each visibleIndices as index (filtered.at(index).key)}
+        {@const destination = filtered.at(index)}
         <!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_noninteractive_element_interactions -->
         <div
           role="option"

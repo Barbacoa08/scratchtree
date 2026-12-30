@@ -324,7 +324,7 @@ export function subtreeIds(
     const key = pending.pop()!;
     if (result.has(key)) continue;
     result.add(key);
-    pending.push(...(children.get(key) ?? []));
+    for (const id of children.get(key) ?? []) pending.push(id);
   }
   return [...result].sort();
 }
@@ -424,7 +424,7 @@ function deletionDates(s: WorkspaceSnapshot): Map<string, number | null> {
   }
   return dates;
 }
-function applyMove(s: WorkspaceSnapshot, r: MoveItems) {
+function applyMove(s: WorkspaceSnapshot, r: MoveItems, initial = false) {
   location(s, r.from);
   location(s, r.to, true);
   if (!r.ids.length) throw stale();
@@ -464,7 +464,11 @@ function applyMove(s: WorkspaceSnapshot, r: MoveItems) {
   }
   const from = directEntries(s, r.from).map((x) => x.id),
     to = directEntries(s, r.to).map((x) => x.id);
-  if (sameIds(from, r.afterFrom) && sameIds(to, r.afterTo)) return;
+  if (sameIds(from, r.afterFrom) && sameIds(to, r.afterTo)) {
+    if (initial && (!sameIds(from, r.beforeFrom) || !sameIds(to, r.beforeTo)))
+      throw stale();
+    return;
+  }
   if (!sameIds(from, r.beforeFrom) || !sameIds(to, r.beforeTo)) throw stale();
   if (r.from.scope === 'trash' && r.to.scope === 'live') {
     detachGroupDeletedDescendants(s, r.ids);
@@ -554,7 +558,7 @@ function detachGroupDeletedDescendants(
       } else {
         const next = [...(children.get(x.id) ?? [])];
         if (!historicalSingle) next.reverse();
-        pending.push(...next);
+        for (const child of next) pending.push(child);
       }
     }
   }
@@ -647,11 +651,24 @@ export function structuralItems(s: WorkspaceSnapshot): StructuralItem[] {
 }
 const equal = (a: unknown, b: unknown) =>
   JSON.stringify(a) === JSON.stringify(b);
+/** The catalog validates metadata under its own limits. V8 keeps both its
+ * entry limit and the complete compact-envelope check. */
+export interface StructuralPolicy {
+  maxItems: number;
+  validate(snapshot: WorkspaceSnapshot): void;
+}
+const v8Structure: StructuralPolicy = {
+  maxItems: 20000,
+  validate(snapshot) {
+    if ('code' in validateSnapshot(snapshot)) throw stale();
+  },
+};
 function fromStructure(
+  policy: StructuralPolicy,
   before: StructuralItem[],
   ids: string[],
 ): WorkspaceSnapshot {
-  if (!Array.isArray(before) || before.length > 20000) throw stale();
+  if (!Array.isArray(before) || before.length > policy.maxItems) throw stale();
   const s: WorkspaceSnapshot = {
     items: before.map((x) => ({
       ...x,
@@ -664,23 +681,25 @@ function fromStructure(
     drafts: [],
     undoDeleteIds: [...ids],
   };
-  if (!equal(structuralItems(s), before) || 'code' in validateSnapshot(s))
-    throw stale();
+  if (!equal(structuralItems(s), before)) throw stale();
+  policy.validate(s);
   return s;
 }
 function proofFor(
+  policy: StructuralPolicy,
   s: WorkspaceSnapshot,
   apply: (s: WorkspaceSnapshot) => void,
 ): StructuralProof {
   const before = structuralItems(s),
     after = structuredClone(s);
   apply(after);
-  if ('code' in validateSnapshot(after)) throw stale();
+  policy.validate(after);
   return { before, after: structuralItems(after) };
 }
 export function captureMoveProof(
   s: WorkspaceSnapshot,
   r: MoveItems,
+  policy: StructuralPolicy = v8Structure,
 ): MoveItems {
   const index = new Map(s.items.map((x) => [x.id, x]));
   const request = {
@@ -694,12 +713,62 @@ export function captureMoveProof(
         }
       : {}),
   };
-  return { ...request, proof: proofFor(s, (x) => applyMove(x, request)) };
+  return {
+    ...request,
+    proof: proofFor(policy, s, (x) => applyMove(x, request)),
+  };
 }
-export function captureUndoDelete(s: WorkspaceSnapshot): UndoDeleteRequest {
+export function captureUndoDelete(
+  s: WorkspaceSnapshot,
+  policy: StructuralPolicy = v8Structure,
+): UndoDeleteRequest {
   const ids = [...s.undoDeleteIds];
   if (!ids.length) throw stale();
-  return { ids, proof: proofFor(s, (x) => restoreGroup(x, ids)) };
+  return { ids, proof: proofFor(policy, s, (x) => restoreGroup(x, ids)) };
+}
+/** Apply once to a disposable, validated candidate. The caller must discard
+ * it on failure and validate the result before committing. A repository that
+ * already resolved exact replay from a durable receipt can compare both sides
+ * directly, without deriving another complete library from the proof. */
+export function applyInitialStructure(
+  s: WorkspaceSnapshot,
+  request: MoveItems | UndoDeleteRequest,
+) {
+  if (s.window || !request.ids.length) throw stale();
+  const { proof } = request;
+  if (!proof) {
+    if (!('from' in request) || request.from.scope !== request.to.scope)
+      throw stale();
+    applyMove(s, request, true);
+    return;
+  }
+  const byId = new Map(s.items.map((item) => [item.id, item]));
+  function verify(records: StructuralItem[]) {
+    if (records.length !== byId.size) throw stale();
+    let previous = '';
+    for (const row of records) {
+      const actual = byId.get(row.id);
+      if (
+        !actual ||
+        row.id <= previous ||
+        actual.kind !== row.kind ||
+        actual.parentId !== row.parentId ||
+        actual.position !== row.position ||
+        actual.deletedAt !== row.deletedAt ||
+        actual.restoreParentId !== row.restoreParentId ||
+        actual.restoreIndex !== row.restoreIndex
+      )
+        throw stale();
+      previous = row.id;
+    }
+  }
+  verify(proof.before);
+  if ('from' in request) applyMove(s, request, true);
+  else {
+    if (!sameIds(s.undoDeleteIds, request.ids)) throw stale();
+    restoreGroup(s, request.ids);
+  }
+  verify(proof.after);
 }
 /** State based replay: affected groups are exact; only unrelated appended Trash roots may coexist. */
 function replayMatches(
@@ -761,6 +830,7 @@ function replayMatches(
   );
 }
 function structuralAction(
+  policy: StructuralPolicy,
   s: WorkspaceSnapshot,
   ids: string[],
   proof: StructuralProof,
@@ -770,7 +840,7 @@ function structuralAction(
 ) {
   uniqueIds(ids);
   if (!ids.length || !proof || !Array.isArray(proof.after)) throw stale();
-  const before = fromStructure(proof.before, undo ? ids : []),
+  const before = fromStructure(policy, proof.before, undo ? ids : []),
     derived = structuredClone(before);
   apply(derived);
   if (!equal(structuralItems(derived), proof.after)) throw stale();
@@ -785,9 +855,15 @@ function structuralAction(
   if (phase === 'before' || !replayMatches(s, before, derived, ids))
     throw stale();
 }
-export function moveItems(s: WorkspaceSnapshot, r: MoveItems, replay = false) {
+export function moveItems(
+  s: WorkspaceSnapshot,
+  r: MoveItems,
+  replay = false,
+  policy: StructuralPolicy = v8Structure,
+) {
   if (r.proof)
     structuralAction(
+      policy,
       s,
       r.ids,
       r.proof,
@@ -800,6 +876,12 @@ export function moveItems(s: WorkspaceSnapshot, r: MoveItems, replay = false) {
     applyMove(s, r);
   }
 }
-export function undoDelete(s: WorkspaceSnapshot, r: UndoDeleteRequest) {
-  structuralAction(s, r.ids, r.proof, true, (x) => restoreGroup(x, r.ids));
+export function undoDelete(
+  s: WorkspaceSnapshot,
+  r: UndoDeleteRequest,
+  policy: StructuralPolicy = v8Structure,
+) {
+  structuralAction(policy, s, r.ids, r.proof, true, (x) =>
+    restoreGroup(x, r.ids),
+  );
 }

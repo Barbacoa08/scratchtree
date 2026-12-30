@@ -1,13 +1,7 @@
 <script lang="ts">
   import type { Location } from '../domain/notes';
+  import type { MoveDestinations } from '../move-search/destinations';
   import SearchChoiceDialog from './SearchChoiceDialog.svelte';
-
-  export type MoveDestination = {
-    key: string;
-    label: string;
-    path: string;
-    location: Location;
-  };
   let {
     destinations,
     searchDestinations,
@@ -18,7 +12,7 @@
     onconfirm,
     oncancel,
   }: {
-    destinations: MoveDestination[];
+    destinations: MoveDestinations;
     searchDestinations: (
       query: string,
       signal: AbortSignal,
@@ -31,7 +25,11 @@
     oncancel: () => void;
   } = $props();
 
-  const byId = $derived(new Map(destinations.map((row) => [row.key, row])));
+  async function search(query: string, signal: AbortSignal) {
+    const ids = await searchDestinations(query, signal);
+    signal.throwIfAborted();
+    return ids ? destinations.matching(ids) : destinations;
+  }
 </script>
 
 <SearchChoiceDialog
@@ -46,12 +44,12 @@
   pendingLabel="Moving…"
   retryLabel="Retry move"
   {destinations}
-  {searchDestinations}
+  searchDestinations={search}
   {pending}
   {error}
   {locked}
   onconfirm={(key) => {
-    const destination = byId.get(key);
+    const destination = destinations.get(key);
     if (destination) onconfirm(destination.location);
   }}
   {oncancel}
