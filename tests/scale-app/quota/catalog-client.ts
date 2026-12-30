@@ -146,7 +146,10 @@ export async function initial(name: string, account: string) {
             revision: 1,
           },
         ],
-        purgedIds: [crypto.randomUUID()],
+        purges: [0, 89, 90, 91].map((days) => ({
+          id: crypto.randomUUID(),
+          purgedAt: days === 0 ? 0 : now - days * 86400000,
+        })),
         undoDeleteIds: [items[63].id],
         recovery: [
           {
@@ -312,7 +315,7 @@ export async function adopt(name: string, remote: Remote, actor: string) {
   const db = new CatalogDatabase(name);
   try {
     const { epoch, notes, orders, purges, groupRow } = remote.shared;
-    const { items, purgedIds, groups, notices } = projectLibrary(
+    const { items, groups, notices } = projectLibrary(
       notes,
       orders,
       purges,
@@ -321,7 +324,7 @@ export async function adopt(name: string, remote: Remote, actor: string) {
     );
     check(
       !notices.length &&
-        purges.every((p) => p.epoch === epoch && p.purgedAt === 0) &&
+        purges.every((p) => p.epoch === epoch) &&
         sameSharedView(remote.shared, encode(epoch, items, purges, groups)),
       'Lossy projection.',
     );
@@ -330,7 +333,7 @@ export async function adopt(name: string, remote: Remote, actor: string) {
       profile,
       {
         items,
-        purgedIds,
+        purges: purges.map(({ id, purgedAt }) => ({ id, purgedAt })),
         ...(groups && { groups }),
         drafts: [],
         undoDeleteIds: [],

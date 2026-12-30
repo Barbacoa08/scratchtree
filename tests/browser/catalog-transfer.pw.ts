@@ -78,7 +78,28 @@ test('synthetic catalog transfer preserves facts and rejects incomplete or stale
     };
     try {
       await db.open();
-      const first = await stageLibrary(db, profile, data(), null);
+      const { purgedIds: _, ...timed } = data();
+      const fact = { id: id(7), purgedAt: 342 };
+      for (const purges of [
+        [fact, { ...fact, id: id(7).toUpperCase() }],
+        [{ ...fact, id: id(0) }],
+        [{ ...fact, purgedAt: -1 }],
+        [{ ...fact, purgedAt: 1.5 }],
+        [{ ...fact, epoch: 'foreign' }],
+      ])
+        await fails(() =>
+          stageLibrary(db, profile, { ...timed, purges }, null),
+        );
+      await fails(() =>
+        stageLibrary(db, profile, { ...data(), purges: [fact] }, null),
+      );
+      ensure(!(await db.manifest.get('active')));
+      const first = await stageLibrary(
+        db,
+        profile,
+        { ...timed, purges: [fact] },
+        null,
+      );
       ensure(
         first.draftBytes === 2 && first.items === 4 && first.pending === 0,
       );
@@ -87,7 +108,7 @@ test('synthetic catalog transfer preserves facts and rejects incomplete or stale
           (await db.orders.get([first.epoch, 'root:live']))?.positions,
         ) === '[0,3]',
       );
-      await db.tombstones.update([first.epoch, id(7)], { purgedAt: 342 });
+      ensure((await db.tombstones.get([first.epoch, id(7)]))?.purgedAt === 342);
       const chunks: Uint8Array[] = [];
       for await (const chunk of exportLibrary(db, profile, first))
         chunks.push(chunk);
@@ -266,6 +287,14 @@ test('synthetic catalog transfer preserves facts and rejects incomplete or stale
       );
       ensure(
         (await db.drafts.get([restored.epoch, id(699)]))?.revision === 699,
+      );
+      const unknownTimes = await db.tombstones
+        .where('epoch')
+        .equals(restored.epoch)
+        .toArray();
+      ensure(
+        unknownTimes.length === 700 &&
+          unknownTimes.every((row) => row.purgedAt === 0),
       );
       return priorCounts;
     } finally {

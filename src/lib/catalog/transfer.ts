@@ -59,6 +59,12 @@ export interface LibraryInput {
   recovery?: RecoveryRecord[];
 }
 
+// A shared copy carries the known purge times. Portable V8 files only
+// supply IDs, so the two inputs are deliberately mutually exclusive.
+type TimedLibraryInput = Omit<LibraryInput, 'purgedIds'> & {
+  purges: Sequence<Pick<Tombstone, 'id' | 'purgedAt'>>;
+};
+
 function binding(expected: Binding | null) {
   if (expected === null) return null;
   check(
@@ -258,19 +264,22 @@ async function stage(
 export async function stageLibrary(
   db: CatalogDatabase,
   profile: Profile,
-  data: LibraryInput,
+  data: LibraryInput | TimedLibraryInput,
   expected: Binding | null,
 ): Promise<Manifest> {
   check(
     fields(data, [
       'items',
       'drafts',
-      'purgedIds',
+      'purges' in data ? 'purges' : 'purgedIds',
       'undoDeleteIds',
       ...['groups', 'recovery'].filter((key) => Object.hasOwn(data, key)),
     ]),
   );
-  const { items, drafts, purgedIds } = data;
+  const { items, drafts } = data;
+  const facts:
+    Pick<TimedLibraryInput, 'purges'> | Pick<LibraryInput, 'purgedIds'> =
+    'purges' in data ? { purges: data.purges } : { purgedIds: data.purgedIds };
   const metadata = structuredClone({
     ...(data.groups !== undefined && { groups: data.groups }),
     undoDeleteIds: data.undoDeleteIds,
@@ -282,9 +291,15 @@ export async function stageLibrary(
   async function* input(): AsyncGenerator<Row> {
     for await (const item of items) yield ['item', structuredClone(item)];
     for await (const draft of drafts) yield ['draft', structuredClone(draft)];
-    // Zero represents an unknown purge time for ID-only input.
-    // Streamed backups carry the original timestamp.
-    for await (const id of purgedIds) yield ['purge', id, 0];
+    if ('purges' in facts) {
+      for await (const fact of facts.purges) {
+        check(fields(fact, ['id', 'purgedAt']));
+        yield ['purge', fact.id, fact.purgedAt];
+      }
+    } else {
+      // Zero represents an unknown purge time for ID-only input.
+      for await (const id of facts.purgedIds) yield ['purge', id, 0];
+    }
     for (const record of recovery) yield ['recovery', record];
   }
   return stage(

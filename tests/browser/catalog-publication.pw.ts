@@ -34,7 +34,10 @@ test('two catalog editors preserve a large first publication and replay a lost e
       'orders',
       'purges',
     ]);
-    expect(seed.shared.purges).toHaveLength(1);
+    const now = seed.shared.notes[0].createdAt;
+    expect(
+      seed.shared.purges.map((row) => row.purgedAt).sort((a, b) => a - b),
+    ).toEqual([0, ...[91, 90, 89].map((days) => now - days * 86400000)]);
     expect(
       seed.shared.notes.some((row) => row.placement.deletedAt !== null),
     ).toBe(true);
@@ -137,9 +140,6 @@ test('two catalog editors preserve a large first publication and replay a lost e
         purge.epoch = 'different';
         await refuses(actor, 'Lossy projection.');
         purge.epoch = updated.shared.epoch;
-        purge.purgedAt = 10;
-        await refuses(actor, 'Lossy projection.');
-        purge.purgedAt = 0;
         const first = updated.shared.orders[0].ids;
         first.push(first[0]);
         await refuses(actor, 'Lossy projection.');
