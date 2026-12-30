@@ -1,3 +1,4 @@
+import { RefreshRebound } from '../platform/workspace';
 import { captureLeafTrashHistory, siblingOrder } from './window';
 import {
   captureGroupHistory,
@@ -649,13 +650,23 @@ export class WorkspaceController {
   refreshFromRepository() {
     return this.run(async () => {
       try {
-        const prior = this.state.snapshot;
-        // The full-snapshot reconciliation below treats absent IDs as removed.
-        // A partial page cannot prove removal or an epoch replacement.
-        if (prior.window)
+        const page = this.state.snapshot;
+        // An absent ID proves a removal only across two complete snapshots.
+        let projection = page.window
+          ? this.repo.refreshWindow?.(page)
+          : undefined;
+        const prior = projection?.previous ?? page;
+        if (prior.window || (page.window && !this.repo.refreshFromRemote))
           throw Error('Reopen the workspace to refresh these notes.');
         let captured: RemoteBuffer[] = [];
-        let originEpoch: string | undefined = this.pendingRemoteOrigin;
+        // A transport rebind may already have opened a different epoch.
+        // Tag input with the last view the editor actually displayed.
+        const retired =
+          projection && page.window!.epoch !== this.repo.viewEpoch
+            ? page.window!.epoch
+            : undefined;
+        let originEpoch: string | undefined =
+          this.pendingRemoteOrigin ?? retired;
         // Several submissions and the fresh draft can share one composer. Archive
         // each separately if a refresh retires their owner or library.
         const collect = (): RemoteBuffer[] => [
@@ -685,14 +696,32 @@ export class WorkspaceController {
           );
         };
         captured = collect();
-        let refresh = this.repo.refreshFromRemote
-          ? await this.repo.refreshFromRemote(captured)
-          : null;
-        if (refresh && this.pendingRemoteOrigin)
+        const read = async () => {
+          if (!this.repo.refreshFromRemote) return null;
+          try {
+            return await this.repo.refreshFromRemote(captured);
+          } catch (error) {
+            // Only retry a read explicitly rejected before it started. A
+            // write, a different account, or a new epoch must never follow it.
+            if (
+              !(error instanceof RefreshRebound) ||
+              !projection ||
+              this.disposed ||
+              this.repo.viewEpoch !== page.window?.epoch
+            )
+              throw error;
+            const next = this.repo.refreshWindow?.(page);
+            if (!next || next.previous !== prior) throw error;
+            projection = next;
+            return this.repo.refreshFromRemote(captured);
+          }
+        };
+        let refresh = await read();
+        if (refresh && originEpoch)
           refresh = {
             ...refresh,
             replaced: true,
-            originEpoch: this.pendingRemoteOrigin,
+            originEpoch,
           };
         let s = refresh?.workspace ?? (await this.repo.loadWorkspace());
         if (s.window) throw Error('A complete refresh is required.');
@@ -702,7 +731,7 @@ export class WorkspaceController {
         // its owner, including a same-UUID item in a replacement epoch.
         while (refresh && inputsChanged()) {
           captured = collect();
-          const newer = await this.repo.refreshFromRemote!(captured);
+          const newer = (await read())!;
           if (newer.replaced)
             this.pendingRemoteOrigin ??= originEpoch ?? newer.originEpoch;
           refresh = {
@@ -717,6 +746,7 @@ export class WorkspaceController {
           s = newer.workspace;
         }
         if (this.disposed) return false;
+        const presented = projection?.accept(s, !!refresh?.replaced) ?? s;
         const itemsById = new Map(s.items.map((item) => [item.id, item]));
         const draftsByKey = new Map(
           s.drafts.map((draft) => [draft.key, draft]),
@@ -748,7 +778,7 @@ export class WorkspaceController {
           this.resetHistory();
           this.childIntents.clear();
           this.creationIntent = null;
-          for (const draft of s.drafts)
+          for (const draft of presented.drafts)
             buffers[draft.key] = {
               source: draft.markdown,
               revision: draft.revision,
@@ -776,7 +806,7 @@ export class WorkspaceController {
                     ? replacedKeyboardLibrary
                     : this.state.keyboardReorderError,
                 ),
-                snapshot: s,
+                snapshot: presented,
                 cacheGeneration: this.state.cacheGeneration + 1,
                 moveConfirmation: null,
                 ...(this.state.moveConfirmation?.message === this.state.status
@@ -787,7 +817,7 @@ export class WorkspaceController {
               }
             : {}),
         });
-        this.snapshot(s);
+        this.snapshot(presented);
         this.pendingRemoteOrigin = undefined;
         if (paused && retiredHead) this.scheduleWaiting(pendingCaptures);
         if (refresh?.replaced || gone(this.state.activeKey))
@@ -796,10 +826,10 @@ export class WorkspaceController {
           const key = this.state.activeKey;
           this.patch({
             source:
-              buffers[key]?.source ??
+              this.state.buffers[key]?.source ??
               s.items.find((x) => x.id === key)?.markdown ??
               '',
-            revision: buffers[key]?.revision ?? 0,
+            revision: this.state.buffers[key]?.revision ?? 0,
           });
         }
         return true;
@@ -906,8 +936,17 @@ export class WorkspaceController {
           if (ownsView?.() === false) return false;
           this.snapshot(saved);
         } else {
-          const note = this.state.snapshot.items.find((n) => n.id === key);
-          if (!note)
+          // A peer can move an active edit out of this window. Save only
+          // against the exact surviving ID in the same bound generation.
+          const page = this.state.snapshot;
+          if (
+            !page.items.some((n) => n.id === key) &&
+            !(
+              page.window &&
+              this.repo.refreshWindow &&
+              (await this.structure(page)).items.some((n) => n.id === key)
+            )
+          )
             throw new Error(
               'This note is unavailable. Your source is retained.',
             );
@@ -1308,10 +1347,10 @@ export class WorkspaceController {
               this.repo.structuralPolicy,
             );
           } catch {
-            this.snapshot(
-              current,
-              this.clearKeyboardReorder(changedKeyboardOrder),
-            );
+            const conflict = this.clearKeyboardReorder(changedKeyboardOrder);
+            if (this.state.snapshot.window && !current.window)
+              this.patch(conflict);
+            else this.snapshot(current, conflict);
             void this.refreshFromRepository();
             return false;
           }
@@ -2029,6 +2068,15 @@ export class WorkspaceController {
     }
     return intent ? this.applyCompletion(intent) : Promise.resolve(false);
   }
+  // A Session-backed page is not evidence that an off-screen creation,
+  // deletion, or move succeeded. Read without changing the accepted page.
+  private commandEvidence() {
+    const window = this.state.snapshot.window;
+    if (window && this.repo.refreshWindow && this.repo.readBoundWorkspace)
+      return this.repo.readBoundWorkspace(window.epoch);
+    return this.repo.loadWorkspace();
+  }
+
   remove(id = this.state.activeKey) {
     if (composeOwner(id)) return Promise.resolve(false);
     if (this.historyBlocksStructure()) return Promise.resolve(false);
@@ -2092,7 +2140,7 @@ export class WorkspaceController {
           before ??= needsStructure
             ? original.snapshot
             : this.uncertainPurgeRetries.size
-              ? await this.repo.loadWorkspace()
+              ? await this.commandEvidence()
               : prior;
           // A queued scroll can evict a leaf before the first attempt. Reuse
           // its captured body only at the same saved revision and location.
@@ -2304,7 +2352,7 @@ export class WorkspaceController {
         let result: PurgeResult | undefined;
         const prior = this.state.snapshot;
         if (replay) {
-          const current = await this.structure(await this.repo.loadWorkspace());
+          const current = await this.structure(await this.commandEvidence());
           const roots = new Set(
             'id' in captured ? [captured.id] : captured.ids,
           );
@@ -2577,7 +2625,7 @@ export class WorkspaceController {
         'delete',
         async () => {
           if (this.retryIntent === retry) {
-            const current = await this.repo.loadWorkspace();
+            const current = await this.commandEvidence();
             try {
               validateMove(
                 structuredClone(await this.structure(current)),
@@ -2649,7 +2697,7 @@ export class WorkspaceController {
   private async reconcileCreations(
     skipChild?: string,
     ownsView?: () => boolean,
-    loadWorkspace = () => this.repo.loadWorkspace(),
+    loadWorkspace = () => this.commandEvidence(),
   ): Promise<boolean> {
     if (ownsView?.() === false) return false;
     if (![...this.childIntents.keys()].some((id) => id !== skipChild))
@@ -2668,7 +2716,7 @@ export class WorkspaceController {
         this.childIntents.delete(id);
         if (this.creationIntent?.id === id) this.creationIntent = null;
       }
-      this.snapshot(current);
+      if (!this.state.snapshot.window || current.window) this.snapshot(current);
       return true;
     } catch (e) {
       if (ownsView?.() !== false) this.error(e);

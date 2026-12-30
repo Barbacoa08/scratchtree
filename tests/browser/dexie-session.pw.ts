@@ -14,6 +14,9 @@ const code = ts.transpileModule(
   },
 ).outputText;
 for (const scenario of [
+  'window-capture',
+  'window-rejoin',
+  'window-rebind',
   'cold',
   'local-observer',
   'local-stalled-writer',

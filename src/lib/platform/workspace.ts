@@ -95,6 +95,8 @@ export interface RemoteBuffer {
   revision: number;
   originEpoch?: string;
 }
+/** A verified transport switch retired this queued read before any I/O. */
+export class RefreshRebound extends Error {}
 export interface RemoteRefresh {
   workspace: WorkspaceSnapshot;
   replaced: boolean;
@@ -135,6 +137,11 @@ export interface Repository {
   ): Promise<WorkspaceSnapshot>;
   /** Logical library generation, preserved when only transport changes. */
   readonly viewEpoch?: string | null;
+  /** Reconcile against complete source snapshots, then present only the accepted page. */
+  refreshWindow?(page: WorkspaceSnapshot): {
+    previous: WorkspaceSnapshot;
+    accept(full: WorkspaceSnapshot, replaced: boolean): WorkspaceSnapshot;
+  };
   refreshFromRemote?(buffers: RemoteBuffer[]): Promise<RemoteRefresh>;
   loadWorkspace(): Promise<WorkspaceSnapshot>;
   /** Read the current bound epoch without adopting a replacement. */

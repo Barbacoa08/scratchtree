@@ -1,5 +1,6 @@
 import { observeMacAutomaticUpdates } from '../../src/lib/platform/desktop-update-policy';
 import { WorkspaceController } from '../../src/lib/workspace/controller';
+import { sessionWindows } from '../../src/lib/catalog/session-windows';
 import { PersistentSession } from '../../src/lib/sync/session';
 import { ScratchtreeDatabase } from '../../src/lib/sync/database';
 import { resolveIntent } from '../../src/lib/sync/recovery';
@@ -18,6 +19,8 @@ function latch() {
   return { wait, release };
 }
 export async function run(which: string) {
+  const projected = which.startsWith('window-');
+  if (projected) which = which.slice('window-'.length);
   const name = 'task4-' + crypto.randomUUID(),
     localName = name + '-plain',
     cloudName = name + '-cloud';
@@ -266,6 +269,7 @@ export async function run(which: string) {
   };
   const open = () =>
     PersistentSession.open({
+      ...(projected && { present: sessionWindows }),
       localName,
       cloudName,
       ...{ useLocalRecovery: recovering },
@@ -1345,6 +1349,217 @@ export async function run(which: string) {
       return 'ok';
     }
     await capture('local');
+    if (projected) {
+      let editor: WorkspaceController | undefined;
+      const start = async () => {
+        editor = new WorkspaceController(s.repository);
+        s.attachController(editor);
+        assert(await editor.start(), 'Session failed to open a page');
+        assert(editor.state.snapshot.window, 'full snapshot exposed');
+        return editor;
+      };
+      const reopen = async () => {
+        editor?.dispose();
+        s.close();
+        s = await open();
+        observe();
+        return start();
+      };
+      try {
+        let view = await start();
+        await sign();
+        assert(
+          state.authenticated && state.phase === 'signed-in',
+          'Session sign-in: ' + state.error,
+        );
+        const epoch = (await remote.libraries.get(libraryId))!.epoch;
+        // Observe Session's own invalidation. Manually refreshing here would
+        // hide a broken handoff between account binding and the editor.
+        const detached = async () => {
+          const generation = view.state.cacheGeneration;
+          await s.auth.signOut();
+          await view.flush();
+          assert(
+            view.state.cacheGeneration === generation + 1 &&
+              view.state.snapshot.window?.epoch === epoch,
+            'Session did not publish the detached page',
+          );
+        };
+        assert(
+          view.state.cacheGeneration === 1 &&
+            view.state.snapshot.window?.epoch === epoch,
+          'unpublished first adoption',
+        );
+        if (which === 'rebind') {
+          assert(await view.selectNote(id), 'edit local note');
+          view.editSource('edited before logout');
+          failBarrier = true;
+          await s.auth.signOut();
+          assert(state.authenticated && !logouts, 'failed detach logged out');
+          failBarrier = false;
+          await detached();
+          assert(!state.authenticated && logouts === 1, 'public logout');
+          const connections = constructs,
+            requests = fetches;
+          view = await reopen();
+          assert(
+            constructs === connections && requests === fetches,
+            'detached startup opened transport',
+          );
+          assert(
+            (await view.selectNote(id)) &&
+              view.state.source === 'edited before logout',
+            'logout flush lost text',
+          );
+          view.editSource('detached version 雪');
+          assert(await view.flush(), 'detached save');
+          assert(await view.setNoteDone(id, true), 'detached metadata');
+          who = 'different';
+          await sign();
+          assert(
+            state.error?.includes('belong to another account') &&
+              view.state.source === 'detached version 雪' &&
+              view.state.snapshot.window?.epoch === epoch &&
+              (await local.notes.get([epoch, id]))?.markdown ===
+                'detached version 雪' &&
+              !(await remote.libraries.get(
+                await digest(['scratchtree-library', who]),
+              )),
+            'different account adopted detached notes',
+          );
+          return 'ok';
+        }
+        if (which === 'rejoin') {
+          await detached();
+          assert(await view.selectNote(id), 'select for detached conflict');
+          view.editSource('detached competing text');
+          assert(await view.flush(), 'save detached text');
+          assert(await view.setNoteDone(id, true), 'save detached metadata');
+          await seedRemote('peer competing text', epoch);
+          await sign();
+          assert(
+            state.authenticated && state.phase === 'signed-in',
+            'rejoin: ' + state.error,
+          );
+          assert(view.state.cacheGeneration === 3, 'unpublished rejoin');
+          assert(
+            (await view.selectNote(id)) &&
+              view.state.source === 'peer competing text',
+            'remote text overwritten',
+          );
+          assert(
+            view.state.snapshot.items.find((x) => x.id === id)?.done,
+            'independent toggle dropped',
+          );
+          await s.sync.exportRecovery();
+          assert(
+            exported.includes('detached competing text'),
+            'missing detached recovery',
+          );
+          return 'ok';
+        }
+        if (which === 'capture') {
+          const original = s.repository.captureItem;
+          let lost = false;
+          const attempts: string[] = [];
+          s.repository.captureItem = async (request) => {
+            attempts.push(JSON.stringify(request));
+            const saved = await original(request);
+            if (!lost) {
+              lost = true;
+              throw Error('Lost reply after commit');
+            }
+            return saved;
+          };
+          view.editSource('once only 🌲');
+          const submission = view.submit('compose');
+          const key = submission.capture!.id;
+          assert(
+            !(await submission.saved) &&
+              view.state.captureFailure?.message.includes(
+                'Lost reply after commit',
+              ),
+            'did not observe the failed acknowledgment',
+          );
+          assert(
+            await view.retryCaptures(),
+            'retry failed: ' + view.state.error,
+          );
+          assert(
+            attempts.length === 2 && attempts[0] === attempts[1],
+            'Retry changed the captured request',
+          );
+          assert(
+            !view.state.pendingCaptures.length,
+            'unresolved submission: ' + view.state.error,
+          );
+          assert(
+            lost &&
+              submission.capture &&
+              view.state.snapshot.window?.order.includes(key),
+            'lost capture did not return to the visible order',
+          );
+          const rows = await remote.notes
+            .where('epoch')
+            .equals(epoch)
+            .toArray();
+          assert(
+            rows.length === 2 &&
+              rows.some((r) => r.id === key && r.markdown === 'once only 🌲'),
+            'duplicate or missing capture',
+          );
+          assert(await view.setItemColor(key, 'pink'), 'color');
+          assert(await view.toggleNotesDone([id, key], false), 'toggle');
+          assert(
+            await view.changeGroups({
+              type: 'setGroupMembership',
+              groupId: 'favorites',
+              itemIds: [id, key],
+              present: true,
+            }),
+            'favorites',
+          );
+          const modes = transportModes.length;
+          view = await reopen();
+          const deadline = Date.now() + 3000;
+          while (
+            (!s['automatic'] || transportModes.length === modes) &&
+            Date.now() < deadline
+          )
+            await new Promise((resolve) => setTimeout(resolve, 10));
+          assert(s['automatic'], 'automatic transport never rebound');
+          await view.flush();
+          const saved = view.state.snapshot;
+          assert(
+            saved.window?.epoch === epoch &&
+              saved.items.length === 2 &&
+              !view.state.error,
+            'lost attached page: ' + view.state.error,
+          );
+          assert(
+            (
+              await s.repository.workspaceIndex!.search(
+                'once',
+                'live',
+                saved.window!.revision,
+              )
+            ).total === 1,
+            'stale search after reopen',
+          );
+          assert(
+            saved.items.some((x) => x.id === id) &&
+              saved.items.every((x) => x.done) &&
+              saved.items.find((x) => x.id === key)?.color === 'pink' &&
+              saved.groups?.[0].itemIds.includes(key),
+            'mixed changes lost',
+          );
+          return 'ok';
+        }
+        throw Error('Unknown Session presentation case');
+      } finally {
+        editor?.dispose();
+      }
+    }
     if (which === 'local-recovery-preference-failure') {
       s.close();
       recovering = true;

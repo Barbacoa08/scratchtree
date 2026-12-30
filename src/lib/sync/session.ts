@@ -12,7 +12,11 @@ import { recoveryChunks } from './recovery';
 import { hasGroupData } from './group-metadata';
 import type { BackupFiles } from '../platform/backup-files';
 import type { DesktopUpdateAccess } from '../platform/desktop-update-policy';
-import type { RemoteBuffer, Repository } from '../platform/workspace';
+import {
+  RefreshRebound,
+  type RemoteBuffer,
+  type Repository,
+} from '../platform/workspace';
 import type { WorkspaceController } from '../workspace/controller';
 import { CloudAuthController, type AuthHost } from './auth';
 import { createAccountPreflight } from './account-preflight';
@@ -51,6 +55,8 @@ import {
   type StagingGrant,
 } from './staging-account';
 interface Options {
+  /** Optional read model over the same Session command and recovery boundary. */
+  present?: (authority: Repository, owner: () => object | null) => Repository;
   files: BackupFiles;
   databaseUrl: string;
   accountCheckUrl?: string;
@@ -335,7 +341,7 @@ export class PersistentSession {
             )
           : this.engine.purgeOverflow(r),
     };
-    this.repository = bindSessionRepository({
+    const authority = bindSessionRepository({
       current: () => this.repo,
       writes: this.writes,
       closed: () => this.closed,
@@ -349,6 +355,10 @@ export class PersistentSession {
       load: () => this.engine.loadWorkspace(),
       refresh: (buffers) => this.refresh(buffers),
     });
+    this.repository =
+      options.present?.(authority, () =>
+        this.closed || this.expiredRecovery ? null : this.repo,
+      ) ?? authority;
   }
   static async open(options: Options) {
     const make =
@@ -1750,6 +1760,11 @@ export class PersistentSession {
         this.candidate = undefined;
         old.close();
       });
+      // A cold cache may already be visible when automatic transport opens.
+      // Refresh its page against the new binding even if no rows changed.
+      // A sign-in adoption has its own awaited refresh outside the lifecycle.
+      if (this.options.present && !this.priorEpoch && this.controller)
+        void this.refreshController().catch(() => this.presentStatus());
     } catch (error) {
       db.close();
       this.candidate = undefined;
@@ -1969,8 +1984,22 @@ export class PersistentSession {
   private refresh(buffers: RemoteBuffer[]) {
     if (this.expiredRecovery) return Promise.reject(inactive());
     const repo = this.repo;
+    const activation = this.activation;
     return this.writes(async () => {
-      if (this.repo !== repo || this.closed) throw inactive();
+      if (this.closed) throw inactive();
+      if (this.repo !== repo) {
+        if (
+          this.options.present &&
+          activation === this.activation &&
+          activation.mode === 'attached' &&
+          !this.priorEpoch &&
+          repo.viewEpoch &&
+          this.repo.viewEpoch === repo.viewEpoch &&
+          this.repo.libraryId === repo.libraryId
+        )
+          throw new RefreshRebound('Transport changed before refresh.');
+        throw inactive();
+      }
       const generation = this.controller?.state.cacheGeneration;
       if (this.preservingSwitch?.generation !== generation)
         this.preservingSwitch = undefined;
@@ -2004,6 +2033,7 @@ export class PersistentSession {
   close() {
     if (this.closed) return;
     this.closed = true;
+    if (this.options.present) this.repository.workspaceIndex?.dispose();
     this.stopAuth();
     this.stopPeerRecovery?.();
     clearTimeout(this.grantTimer);
