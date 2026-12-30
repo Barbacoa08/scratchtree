@@ -331,3 +331,63 @@ test('the catalog cannot replace the ordinary offline worker', async ({
   await page.reload();
   await expect(editor(page)).toBeVisible();
 });
+
+test('only the independently saved oldest copy can be removed, with the latest rollback preserved', async ({
+  page,
+}) => {
+  await page.goto('/');
+  await save(page, 'First');
+  const first = await backup(page);
+  await save(page, 'Oldest copy');
+  const old = await backup(page);
+  await load(page, first);
+  await button(page, 'Replace library').click();
+  await expect(button(page, 'Prepare previous notes')).toBeEnabled();
+  await expect(button(page, 'Prepare oldest copy')).toHaveCount(0);
+  await save(page, 'Newest copy');
+  const latest = await backup(page);
+  await load(page, first);
+  await button(page, 'Replace library').click();
+  const prepare = button(page, 'Prepare oldest copy');
+  await expect(prepare).toBeEnabled();
+  await page.reload();
+  await prepare.click();
+  const retrieved = await download(page, 'Download oldest copy');
+  expect(retrieved).toEqual(old);
+  const pick = button(page, 'Choose saved copy');
+  async function select(buffer: Buffer) {
+    const [chooser] = await Promise.all([
+      page.waitForEvent('filechooser'),
+      pick.click(),
+    ]);
+    await chooser.setFiles({
+      name: 'saved.jsonl',
+      mimeType: 'application/x-ndjson',
+      buffer,
+    });
+  }
+  await select(latest);
+  const remove = button(page, 'Verify and remove oldest copy');
+  await remove.click();
+  await expect(
+    page
+      .getByText('The saved backup does not match the oldest copy.', {
+        exact: true,
+      })
+      .first(),
+  ).toBeVisible();
+  await select(retrieved);
+  await button(page, 'Keep oldest copy').click();
+  await expect(remove).toHaveCount(0);
+  await select(retrieved);
+  await remove.focus();
+  await page.keyboard.press('Enter');
+  await expect(pick).toHaveCount(0);
+  await expect(button(page, 'Prepare previous notes')).toBeFocused();
+  await page.reload();
+  await expect(button(page, 'Prepare previous notes')).toBeEnabled();
+  await expect(prepare).toHaveCount(0);
+  await button(page, 'Prepare previous notes').click();
+  expect(await download(page, 'Download previous notes')).toEqual(latest);
+  expect(await backup(page)).toEqual(first);
+});

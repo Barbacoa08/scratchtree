@@ -36,7 +36,11 @@ import {
   type Attempt,
 } from './transfer-cleanup';
 
-export { retiredLibraries, type RetiredLibrary } from './transfer-retired';
+export {
+  retirementStatus,
+  retiredLibraries,
+  type RetiredLibrary,
+} from './transfer-retired';
 export { reclaimInterruptedTransfers } from './transfer-cleanup';
 export type { TransferSummary } from './transfer-validation';
 

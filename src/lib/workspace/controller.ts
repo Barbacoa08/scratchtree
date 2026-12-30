@@ -3180,19 +3180,29 @@ export class WorkspaceController {
         : kind === 'v8'
           ? this.repo.exportV8Backup?.bind(this.repo)
           : this.repo.exportBackup.bind(this.repo);
+    return this.backupAction(successStatus, async () => {
+      if (!write)
+        throw Error(
+          kind === 'v8'
+            ? 'V8 export is unavailable.'
+            : 'Previous notes are unavailable.',
+        );
+      return write();
+    });
+  }
+  // Previous copies use the same save barrier and lifecycle queue as
+  // current exports. File handles and generation checks stay in the adapter.
+  backupAction(
+    successStatus: string,
+    action: () => Promise<string | null | void>,
+  ) {
     return this.run(async () => {
       if (!(await this.checkpoint())) return false;
       this.patch({ operation: 'export' });
       try {
-        if (!write)
-          throw Error(
-            kind === 'v8'
-              ? 'V8 export is unavailable.'
-              : 'Previous notes are unavailable.',
-          );
-        const path = await write();
+        const path = await action();
         this.patch({
-          status: path ? successStatus : 'Export cancelled',
+          status: path === null ? 'Export cancelled' : successStatus,
           error: '',
         });
         return true;

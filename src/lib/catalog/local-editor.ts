@@ -2,6 +2,7 @@ import { CatalogDatabase } from './database';
 import type { Profile } from './database';
 import { catalogFiles } from './browser-files';
 import { stageLibrary, reclaimInterruptedTransfers } from './transfer';
+import { resumeRetiredPrune } from './transfer-prune';
 import { sweepLocalCatalog } from './retention';
 import { openCatalogProfile } from './workspace';
 
@@ -37,6 +38,7 @@ export async function openLocalCatalog(signal: AbortSignal) {
     await db.open();
     signal.throwIfAborted();
     await reclaimInterruptedTransfers(db, profile);
+    signal.throwIfAborted();
     if (!(await db.manifest.get('active'))) {
       signal.throwIfAborted();
       await stageLibrary(
@@ -68,6 +70,19 @@ export async function openLocalCatalog(signal: AbortSignal) {
     // A failed build is retried on demand. Opening the composer does not wait
     // for the body of every note to be indexed.
     void index.build().catch(() => {});
+    // Resume only after binding the editor. Aborting or closing the workspace
+    // leaves the next batch for a later open.
+    void resumeRetiredPrune(db, profile, signal)
+      .then(async (resumed) => {
+        if (resumed && !signal.aborted && db.isOpen())
+          await backup.discoverPreviousNotes();
+      })
+      .catch(() => {
+        if (!signal.aborted && db.isOpen())
+          console.warn(
+            'Previous notes cleanup failed. It will retry on reopen.',
+          );
+      });
     return workspace;
   } catch (error) {
     backup.dispose();

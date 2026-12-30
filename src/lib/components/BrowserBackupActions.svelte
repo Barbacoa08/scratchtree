@@ -24,12 +24,21 @@
     backup.beginV8Export ? ['backup', 'v8'] : ['backup'],
   );
   let picker: HTMLInputElement;
+  let previousButton = $state<HTMLButtonElement>();
+  let oldestLink = $state<HTMLAnchorElement>();
+  let copyPicker = $state<HTMLInputElement>();
+  let chooseCopy = $state<HTMLButtonElement>();
+  let keepCopy = $state<HTMLButtonElement>();
+  const olderDescription = previousDescription + '-oldest';
+  const verifyDescription = previousDescription + '-verify';
+  let selected = $state<{ token: string; file: File }>();
+  let choosing: string | undefined;
   let previousLink = $state<HTMLAnchorElement>();
   let backupState = $state<BrowserBackupState>({
     download: null,
     hasPreviousNotes: false,
   });
-  let { download, hasPreviousNotes } = $derived(backupState);
+  let { download, hasPreviousNotes, oldest } = $derived(backupState);
   const recoveryDownload = $derived(
     download?.kind === 'recovery' ? download : backupState.overflowRecovery,
   );
@@ -109,6 +118,60 @@
       working = false;
     }
   }
+  function openCopyPicker() {
+    if (blocked || working || !oldest || !copyPicker) return;
+    choosing = oldest.token;
+    copyPicker.value = '';
+    copyPicker.click();
+  }
+
+  async function pickCopy() {
+    if (!copyPicker) return;
+    const file = copyPicker.files?.[0];
+    copyPicker.value = '';
+    if (!file || !oldest || choosing !== oldest.token || blocked || working)
+      return;
+    selected = { file, token: oldest.token };
+    const focused = document.activeElement === chooseCopy;
+    await tick();
+    if (focused && document.activeElement === document.body) keepCopy?.focus();
+  }
+
+  async function manageOldest(
+    action: 'export' | 'remove',
+    trigger: HTMLButtonElement,
+  ) {
+    if (blocked || working || !oldest) return;
+    const copy = oldest;
+    const file = selected?.token === copy.token ? selected.file : undefined;
+    const owned = document.activeElement === trigger;
+    working = true;
+    try {
+      if (action === 'export') {
+        await controller.backupAction(
+          backup.writesDirectly
+            ? 'Oldest copy exported'
+            : 'Oldest copy ready to download',
+          copy.export,
+        );
+      } else if (file) {
+        await controller.backupAction('Oldest copy removed', () =>
+          copy.remove(file),
+        );
+        selected = undefined;
+      }
+    } finally {
+      working = false;
+      await tick();
+      if (owned && document.activeElement === document.body) {
+        const target =
+          action === 'export'
+            ? oldestLink
+            : (chooseCopy ?? previousLink ?? previousButton);
+        target?.focus();
+      }
+    }
+  }
 </script>
 
 {#each formats as kind (kind)}
@@ -184,6 +247,7 @@
   </a>
 {:else if hasPreviousNotes || downloadError}
   <button
+    bind:this={previousButton}
     onclick={(event) => preparePrevious(backup, event.currentTarget)}
     disabled={blocked && !working}
     aria-disabled={working || undefined}
@@ -198,6 +262,84 @@
     This copy contains the notes saved before the latest confirmed restore
     attempt.
   </p>
+{/if}
+{#if backupState.cleanupPending}
+  <p class="previous-description" role="status">
+    Cleanup of the verified copy is pending.
+    {backup.writesDirectly
+      ? 'If it stops, quit and relaunch Scratchtree to resume.'
+      : 'If it stops, reload this tab to resume.'}
+    Your latest previous copy is still available.
+  </p>
+{:else if oldest}
+  <p class="previous-description" id={olderDescription}>
+    Oldest copy from {new Date(oldest.retiredAt).toLocaleString()} ({oldest.items}
+    {oldest.items === 1 ? 'note' : 'notes'}). Save it, then choose the saved
+    file to free space. Your current notes and the latest previous copy will
+    stay here.
+  </p>
+  {#if download?.kind === 'oldest'}
+    <a
+      href={download.url}
+      download={download.filename}
+      class="backup-download"
+      inert={blocked}
+      bind:this={oldestLink}
+      aria-describedby={olderDescription}
+    >
+      <Icon name="download" /> Download oldest copy
+    </a>
+  {:else}
+    <button
+      onclick={(event) => manageOldest('export', event.currentTarget)}
+      disabled={blocked && !working}
+      aria-disabled={working || undefined}
+      aria-describedby={olderDescription}
+    >
+      <Icon name="download" />{backup.writesDirectly
+        ? 'Export oldest copy'
+        : 'Prepare oldest copy'}
+    </button>
+  {/if}
+  {#if selected?.token === oldest.token}
+    <p class="previous-description" id={verifyDescription}>
+      Scratchtree will verify {selected.file.name} before permanently removing the
+      oldest copy from this device.
+    </p>
+    <button
+      bind:this={keepCopy}
+      disabled={blocked && !working}
+      aria-disabled={working || undefined}
+      onclick={async () => {
+        if (blocked || working) return;
+        selected = undefined;
+        await tick();
+        chooseCopy?.focus();
+      }}>Keep oldest copy</button
+    >
+    <button
+      aria-describedby={verifyDescription}
+      disabled={blocked && !working}
+      aria-disabled={working || undefined}
+      onclick={(event) => manageOldest('remove', event.currentTarget)}
+      >Verify and remove oldest copy</button
+    >
+  {:else}
+    <button
+      bind:this={chooseCopy}
+      onclick={openCopyPicker}
+      disabled={blocked && !working}
+      aria-disabled={working || undefined}
+      aria-describedby={olderDescription}>Choose saved copy</button
+    >
+  {/if}
+  <input
+    type="file"
+    accept=".jsonl,application/x-ndjson"
+    hidden
+    bind:this={copyPicker}
+    onchange={pickCopy}
+  />
 {/if}
 {#if downloadError}
   <p role="alert" class="previous-description">{downloadError}</p>

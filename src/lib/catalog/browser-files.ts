@@ -13,8 +13,11 @@ import {
   previewLibrary,
   restoreLibrary,
   retiredLibraries,
+  retirementStatus,
   type TransferSummary,
 } from './transfer';
+import { pruneRetiredLibrary } from './transfer-prune';
+import type { RetiredLibrary } from './transfer-retired';
 import { exportV8 } from './export-v8';
 import { reviewV8 } from './import-v8';
 import { maxPinned } from './workspace-windows';
@@ -68,7 +71,7 @@ export function catalogFiles(
   profile: Profile,
   saveFile?: (
     stream: AsyncIterable<Uint8Array>,
-    kind: BackupExport,
+    kind: BackupExport | 'oldest',
   ) => Promise<string | null>,
 ): CatalogFiles {
   const listeners = new Set<(next: BrowserBackupState) => void>();
@@ -77,6 +80,8 @@ export function catalogFiles(
   let preview: Selection | undefined;
   let disposed = false;
   let generation = 0;
+  let bound: CatalogSession | undefined;
+  let discovery = 0;
   let exporting = false;
 
   function active() {
@@ -90,7 +95,11 @@ export function catalogFiles(
     for (const listener of listeners) listener(next);
   }
 
-  function download(kind: BackupExport, filename: string, file: Blob) {
+  function download(
+    kind: BackupExport | 'oldest',
+    filename: string,
+    file: Blob,
+  ) {
     const url = URL.createObjectURL(file);
     publish({ ...current, download: { kind, filename, url } });
     return filename;
@@ -101,13 +110,91 @@ export function catalogFiles(
       publish({ ...current, download: null });
   }
 
-  async function prepare(kind: BackupExport, session: CatalogSession) {
+  function olderCopy(oldest: RetiredLibrary, session: CatalogSession) {
+    const token = crypto.randomUUID();
+    const owner = generation;
+    function check() {
+      active();
+      if (
+        owner !== generation ||
+        session !== bound ||
+        current.oldest?.token !== token
+      )
+        throw Error('The previous copies changed. Review them again.');
+    }
+    return {
+      token,
+      items: oldest.items,
+      retiredAt: oldest.retiredAt,
+      async export() {
+        check();
+        try {
+          return await prepare('previous', session, { copy: oldest, check });
+        } catch (error) {
+          if (!disposed && owner === generation)
+            await discoverPreviousNotes().catch(() => {});
+          throw error;
+        }
+      },
+      async remove(saved: File) {
+        check();
+        try {
+          await pruneRetiredLibrary(
+            db,
+            profile,
+            session.bound,
+            oldest,
+            read(saved, check),
+            check,
+          );
+        } finally {
+          // A failure after the removal marker commits can leave cleanup
+          // pending. Never leave an obsolete button targeting its successor.
+          if (!disposed && owner === generation) {
+            publish({
+              ...current,
+              oldest: undefined,
+              download:
+                current.download?.kind === 'oldest' ? null : current.download,
+            });
+            await discoverPreviousNotes().catch(() => {});
+          }
+        }
+      },
+    };
+  }
+
+  async function discoverPreviousNotes() {
+    active();
+    const owner = generation;
+    const request = ++discovery;
+    const { copies, cleanupPending } = await retirementStatus(db, profile);
+    if (disposed || owner !== generation || request !== discovery) return;
+    const oldest =
+      !cleanupPending && copies.length > 1 ? copies.at(-1) : undefined;
+    publish({
+      ...current,
+      hasPreviousNotes: !!copies.length,
+      cleanupPending,
+      download: current.download?.kind === 'oldest' ? null : current.download,
+      ...(oldest && bound
+        ? { oldest: olderCopy(oldest, bound) }
+        : { oldest: undefined }),
+    });
+  }
+
+  async function prepare(
+    kind: BackupExport,
+    session: CatalogSession,
+    older?: { copy: RetiredLibrary; check: () => void },
+  ) {
     active();
     if (exporting) throw Error('A backup is already in progress.');
     exporting = true;
     const owner = generation;
     function check() {
       active();
+      older?.check();
       if (owner !== generation)
         throw Error('The library changed during export.');
     }
@@ -131,6 +218,8 @@ export function catalogFiles(
           await recheck();
         }
         input = portable();
+      } else if (older) {
+        input = exportRetiredLibrary(db, profile, older.copy);
       } else if (kind === 'previous') {
         const [last] = await retiredLibraries(db, profile);
         check();
@@ -152,7 +241,7 @@ export function catalogFiles(
         check();
       }
       if (saveFile) {
-        const path = await saveFile(owned(), kind);
+        const path = await saveFile(owned(), older ? 'oldest' : kind);
         check();
         return path;
       }
@@ -162,12 +251,13 @@ export function catalogFiles(
       for await (const bytes of owned())
         parts.push(new Blob([new Uint8Array(bytes)]));
       check();
-      const filename =
-        kind === 'previous'
+      const filename = older
+        ? 'scratchtree-oldest-copy.jsonl'
+        : kind === 'previous'
           ? 'scratchtree-previous-notes.jsonl'
           : 'scratchtree-backup.jsonl';
       return download(
-        kind,
+        older ? 'oldest' : kind,
         filename,
         new Blob(parts, { type: 'application/x-ndjson' }),
       );
@@ -200,13 +290,7 @@ export function catalogFiles(
       listener(current);
       return () => listeners.delete(listener);
     },
-    async discoverPreviousNotes() {
-      active();
-      const owner = generation;
-      const [last] = await retiredLibraries(db, profile);
-      if (!disposed && owner === generation)
-        publish({ ...current, hasPreviousNotes: !!last });
-    },
+    discoverPreviousNotes,
     dispose() {
       disposed = true;
       generation++;
@@ -215,6 +299,7 @@ export function catalogFiles(
       publish({ download: null, hasPreviousNotes: false });
     },
     bind(session, adopt) {
+      bound = session;
       return {
         exportBackup: () => prepare('backup', session),
         ...(profile.kind === 'local' && {
@@ -295,6 +380,8 @@ export function catalogFiles(
           generation++;
           const result = await adopt(next);
           publish({ download: null, hasPreviousNotes: true });
+          // Discovery is advisory. A completed restore cannot be retried.
+          void discoverPreviousNotes().catch(() => {});
           return result;
         },
       };

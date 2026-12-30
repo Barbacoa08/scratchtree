@@ -275,3 +275,59 @@ test('the staged V8 writer rechecks the real catalog after destination selection
     }
   });
 });
+
+test('an interrupted removal cannot advertise the next copy until cleanup finishes', async ({
+  page,
+}) => {
+  await page.evaluate(async () => {
+    const {
+      rollbackCopies,
+      restoreLibrary,
+      catalogFiles,
+      CatalogSession,
+      resumeRetiredPrune,
+      fails,
+    } = probe;
+    const { db, profile, active, before, saved } = await rollbackCopies();
+    const files = catalogFiles(db, profile);
+    try {
+      await restoreLibrary(db, profile, before, active);
+      const session = await CatalogSession.open(db, profile);
+      files.bind(session, async () => {
+        throw Error('Unexpected adoption');
+      });
+      let state!: BrowserBackupState;
+      files.subscribe((next) => (state = next));
+      await files.discoverPreviousNotes();
+      const copy = state.oldest!;
+      const interrupt = () => {
+        throw Error('Simulated interruption');
+      };
+      db.sources.hook('deleting', interrupt);
+      try {
+        const file = new File(
+          saved.map((bytes) => new Uint8Array(bytes)),
+          'oldest.jsonl',
+        );
+        await fails(() => copy.remove(file), /interruption|reopen/i);
+      } finally {
+        db.sources.hook('deleting').unsubscribe(interrupt);
+      }
+      if (!state.cleanupPending || state.oldest)
+        throw Error('Advertised an unavailable retirement');
+      await resumeRetiredPrune(db, profile);
+      await files.discoverPreviousNotes();
+      const refreshed = state as BrowserBackupState;
+      if (
+        refreshed.cleanupPending ||
+        !refreshed.oldest ||
+        refreshed.oldest.token === copy.token
+      )
+        throw Error('Missing next copy after cleanup');
+      await fails(() => copy.export(), /changed/);
+    } finally {
+      files.dispose();
+      await db.delete();
+    }
+  });
+});

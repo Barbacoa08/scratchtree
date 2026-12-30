@@ -1,14 +1,29 @@
 import { CatalogDatabase, type Profile } from '../../src/lib/catalog/database';
 import { CatalogSession } from '../../src/lib/catalog/session';
-import { exportLibrary, stageLibrary } from '../../src/lib/catalog/transfer';
+import {
+  exportLibrary,
+  stageLibrary,
+  restoreLibrary,
+  exportRetiredLibrary,
+} from '../../src/lib/catalog/transfer';
 import { item } from './items';
 
-export { CatalogDatabase, CatalogSession };
-export * from '../../src/lib/catalog/transfer';
-export {
+import {
   exportWindowRecovery,
   archiveWindowRecovery,
 } from '../../src/lib/catalog/window-recovery';
+export {
+  CatalogDatabase,
+  CatalogSession,
+  exportWindowRecovery,
+  archiveWindowRecovery,
+};
+export * from '../../src/lib/catalog/transfer';
+export { openLocalCatalog } from '../../src/lib/catalog/local-editor';
+export {
+  pruneRetiredLibrary,
+  resumeRetiredPrune,
+} from '../../src/lib/catalog/transfer-prune';
 
 export function disposable() {
   return new CatalogDatabase(
@@ -69,4 +84,24 @@ export async function fails(work: () => Promise<unknown>, reason: RegExp) {
     throw error;
   }
   throw Error('Accepted unsafe transfer ' + reason);
+}
+
+export async function rollbackCopies() {
+  const fixture = await seed();
+  const { db, profile, before, session, request } = fixture;
+  await session.reserve(
+    session.command({
+      kind: 'capture',
+      request: { ...request, id: crypto.randomUUID(), markdown: 'Interrupted' },
+    }),
+  );
+  const oldest = await archiveWindowRecovery(
+    db,
+    profile,
+    await exportWindowRecovery(db, profile),
+  );
+  const latest = await restoreLibrary(db, profile, before, oldest);
+  const active = await restoreLibrary(db, profile, before, latest);
+  const saved = await collect(exportRetiredLibrary(db, profile, oldest));
+  return { ...fixture, oldest, latest, active, saved };
 }

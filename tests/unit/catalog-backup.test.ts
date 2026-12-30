@@ -7,6 +7,7 @@ import { saveNativeCatalog } from '../../src/lib/catalog/native-export';
 import type { CatalogSession } from '../../src/lib/catalog/session';
 import {
   retiredLibraries,
+  retirementStatus,
   type RetiredLibrary,
 } from '../../src/lib/catalog/transfer';
 import type { BrowserBackupState } from '../../src/lib/platform/browser-backup-files';
@@ -21,6 +22,7 @@ vi.mock('@tauri-apps/api/core', () => ({ invoke: vi.fn() }));
 vi.mock('../../src/lib/catalog/export-v8', () => ({ exportV8: vi.fn() }));
 vi.mock('../../src/lib/catalog/transfer', () => ({
   retiredLibraries: vi.fn(),
+  retirementStatus: vi.fn(),
   async *exportLibrary() {
     yield new TextEncoder().encode('active');
   },
@@ -32,6 +34,10 @@ vi.mock('../../src/lib/catalog/transfer', () => ({
 beforeEach(() => {
   vi.resetAllMocks();
   vi.mocked(retiredLibraries).mockResolvedValue([{} as RetiredLibrary]);
+  vi.mocked(retirementStatus).mockResolvedValue({
+    copies: [{} as RetiredLibrary],
+    cleanupPending: false,
+  });
 });
 
 function setup(native = false) {
@@ -50,7 +56,9 @@ function setup(native = false) {
 it('publishes delayed discovery without replacing the active download', async () => {
   const { files, repo } = setup();
   const lookup = Promise.withResolvers<RetiredLibrary[]>();
-  vi.mocked(retiredLibraries).mockReturnValueOnce(lookup.promise);
+  vi.mocked(retirementStatus).mockReturnValueOnce(
+    lookup.promise.then((copies) => ({ copies, cleanupPending: false })),
+  );
   const changes: BrowserBackupState[] = [];
   files.subscribe((state) => changes.push(state));
   const discovery = files.discoverPreviousNotes();
@@ -166,3 +174,47 @@ it.each(['dialog', 'append', 'disposed'])(
     files.dispose();
   },
 );
+
+it('suggests a distinct native destination for the oldest copy', async () => {
+  const { files } = setup(true);
+  const copies = [
+    {} as RetiredLibrary,
+    { items: 1, retiredAt: 123 } as RetiredLibrary,
+  ];
+  vi.mocked(retirementStatus).mockResolvedValue({
+    copies,
+    cleanupPending: false,
+  });
+  let state!: BrowserBackupState;
+  files.subscribe((next) => (state = next));
+  await files.discoverPreviousNotes();
+  vi.mocked(invoke).mockResolvedValueOnce(null);
+  await state.oldest!.export();
+  expect(invoke).toHaveBeenCalledExactlyOnceWith('recovery_begin', {
+    catalog: true,
+    oldest: true,
+  });
+  files.dispose();
+});
+
+it('aborts an older export when discovery changes the displayed target during a native save', async () => {
+  const { files } = setup(true);
+  const copies = [
+    {} as RetiredLibrary,
+    { items: 1, retiredAt: 123 } as RetiredLibrary,
+  ];
+  vi.mocked(retirementStatus).mockResolvedValue({
+    copies,
+    cleanupPending: false,
+  });
+  let state!: BrowserBackupState;
+  files.subscribe((next) => (state = next));
+  await files.discoverPreviousNotes();
+  vi.mocked(invoke).mockImplementation(async (command) => {
+    if (command === 'recovery_begin') return 'job';
+    if (command === 'recovery_append') await files.discoverPreviousNotes();
+  });
+  await expect(state.oldest!.export()).rejects.toThrow(/changed/);
+  expect(invoke).toHaveBeenLastCalledWith('recovery_abort', { id: 'job' });
+  files.dispose();
+});

@@ -454,3 +454,464 @@ test('recovery rejects changed rollback bytes, a conflicting staging marker, and
     }
   });
 });
+
+test('pruning requires the saved backup of the exact oldest copy and preserves the newest rollback', async ({
+  page,
+}) => {
+  const result = await page.evaluate(async () => {
+    const {
+      rollbackCopies,
+      pruneRetiredLibrary,
+      resumeRetiredPrune,
+      retiredLibraries,
+      restoreLibrary,
+      exportLibrary,
+      exportRetiredLibrary,
+      collect,
+      fails,
+    } = window.probe;
+    const { db, profile, active, latest, oldest, saved, before } =
+      await rollbackCopies();
+    try {
+      await resumeRetiredPrune(db, profile);
+      await fails(
+        () => pruneRetiredLibrary(db, profile, active, oldest, before),
+        /backup/i,
+      );
+      await fails(
+        () => pruneRetiredLibrary(db, profile, active, latest, before),
+        /oldest/i,
+      );
+      await fails(
+        () => pruneRetiredLibrary(db, profile, active, active, before),
+        /oldest/i,
+      );
+      await fails(
+        () =>
+          pruneRetiredLibrary(
+            db,
+            profile,
+            active,
+            { ...oldest, revision: oldest.revision + 1 },
+            saved,
+          ),
+        /oldest|changed/i,
+      );
+      await fails(
+        () =>
+          pruneRetiredLibrary(
+            db,
+            { kind: 'offline', account: 'other' },
+            active,
+            oldest,
+            saved,
+          ),
+        /local/i,
+      );
+      await fails(
+        () =>
+          pruneRetiredLibrary(db, profile, active, oldest, saved.slice(0, -1)),
+        /trailer/i,
+      );
+      const draft = await db.drafts.where('epoch').equals(oldest.epoch).first();
+      if (!draft) throw Error('Missing draft');
+      await db.drafts.put({ ...draft, markdown: 'other' });
+      await fails(
+        () => pruneRetiredLibrary(db, profile, active, oldest, saved),
+        /changed retired/i,
+      );
+      await db.drafts.put(draft);
+      const copy = await collect(exportRetiredLibrary(db, profile, oldest));
+      if (JSON.stringify(copy) !== JSON.stringify(saved))
+        throw Error('Failed validation removed saved work');
+      await pruneRetiredLibrary(db, profile, active, oldest, saved);
+      await fails(
+        () => pruneRetiredLibrary(db, profile, active, latest, before),
+        /oldest|rollback/i,
+      );
+      await fails(
+        () => collect(exportRetiredLibrary(db, profile, oldest)),
+        /retired/i,
+      );
+      const same = async (stream: AsyncIterable<Uint8Array>) =>
+        JSON.stringify(await collect(stream)) === JSON.stringify(before);
+      const retained =
+        (await same(exportRetiredLibrary(db, profile, latest))) &&
+        (await same(exportLibrary(db, profile, active)));
+      const next = await restoreLibrary(db, profile, saved, active);
+      await pruneRetiredLibrary(db, profile, next, latest, before);
+      const remaining = await retiredLibraries(db, profile);
+      return {
+        retained,
+        onlyPrevious:
+          remaining.length === 1 && remaining[0].epoch === active.epoch,
+        restored:
+          JSON.stringify(await collect(exportLibrary(db, profile, next))) ===
+          JSON.stringify(saved),
+        receipts: await db.receipts.count(),
+        recovery: await db.recovery.count(),
+      };
+    } finally {
+      await db.delete();
+    }
+  });
+  expect(result).toEqual({
+    retained: true,
+    onlyPrevious: true,
+    restored: true,
+    receipts: 0,
+    recovery: 1,
+  });
+});
+
+test('pruning refuses held work and a stale active binding during file verification', async ({
+  page,
+}) => {
+  await page.evaluate(async () => {
+    const {
+      rollbackCopies,
+      pruneRetiredLibrary,
+      retiredLibraries,
+      fails,
+      CatalogSession,
+      collect,
+      exportRetiredLibrary,
+    } = window.probe;
+    const { db, profile, active, oldest, saved, request, latest } =
+      await rollbackCopies();
+    try {
+      const session = await CatalogSession.open(db, profile);
+      const command = session.command({ kind: 'capture', request });
+      for (const epoch of [oldest.epoch, latest.epoch, active.epoch]) {
+        await db.holds.put({ epoch, id: command.id, command });
+        await fails(
+          () => pruneRetiredLibrary(db, profile, active, oldest, saved),
+          /outstanding/i,
+        );
+        await db.holds.delete([epoch, command.id]);
+      }
+      async function* concurrentFile() {
+        yield* saved;
+        await session.reserve(command);
+        await session.commit(command);
+      }
+      await fails(
+        () =>
+          pruneRetiredLibrary(db, profile, active, oldest, concurrentFile()),
+        /changed/i,
+      );
+      if (
+        (await retiredLibraries(db, profile)).length !== 2 ||
+        JSON.stringify(
+          await collect(exportRetiredLibrary(db, profile, oldest)),
+        ) !== JSON.stringify(saved)
+      )
+        throw Error('Stale request damaged the rollback copy');
+    } finally {
+      await db.delete();
+    }
+  });
+});
+
+test('interrupted pruning resumes only the authorized copy after reopen', async ({
+  page,
+}) => {
+  const result = await page.evaluate(async () => {
+    const {
+      rollbackCopies,
+      pruneRetiredLibrary,
+      resumeRetiredPrune,
+      retiredLibraries,
+      exportRetiredLibrary,
+      exportLibrary,
+      collect,
+      fails,
+    } = window.probe;
+    const {
+      db,
+      profile,
+      active,
+      oldest,
+      latest,
+      saved,
+      before,
+      session,
+      request,
+    } = await rollbackCopies();
+    try {
+      const interrupt = () => {
+        throw Error('Simulated interruption');
+      };
+      db.sources.hook('deleting', interrupt);
+      try {
+        await fails(
+          () => pruneRetiredLibrary(db, profile, active, oldest, saved),
+          /interruption/,
+        );
+      } finally {
+        db.sources.hook('deleting').unsubscribe(interrupt);
+      }
+      db.close();
+      await db.open();
+      const remaining = await retiredLibraries(db, profile);
+      const partial = {
+        headers: await db.headers.where('epoch').equals(oldest.epoch).count(),
+        sources: await db.sources.where('epoch').equals(oldest.epoch).count(),
+        available:
+          remaining.length === 1 && remaining[0].epoch === latest.epoch,
+      };
+      await fails(
+        () => collect(exportRetiredLibrary(db, profile, oldest)),
+        /retired|remov/i,
+      );
+      await fails(
+        () => resumeRetiredPrune(db, { kind: 'offline', account: 'other' }),
+        /local/i,
+      );
+      const command = session.command({ kind: 'capture', request });
+      await db.holds.add({ epoch: oldest.epoch, id: command.id, command });
+      await fails(() => resumeRetiredPrune(db, profile), /outstanding/i);
+      if ((await db.sources.where('epoch').equals(oldest.epoch).count()) !== 3)
+        throw Error('Pruning continued despite unresolved work');
+      await db.holds.delete([oldest.epoch, command.id]);
+      const controller = new AbortController();
+      const abort = () => controller.abort();
+      db.sources.hook('deleting', abort);
+      try {
+        await fails(
+          () => resumeRetiredPrune(db, profile, controller.signal),
+          /abort/i,
+        );
+      } finally {
+        db.sources.hook('deleting').unsubscribe(abort);
+      }
+      if ((await db.drafts.where('epoch').equals(oldest.epoch).count()) !== 1)
+        throw Error('Aborted cleanup started a later batch');
+      await resumeRetiredPrune(db, profile);
+      await resumeRetiredPrune(db, profile);
+      const leftovers = await Promise.all(
+        db.tables
+          .filter((table) => table.name !== 'manifest')
+          .map((table) => table.where('epoch').equals(oldest.epoch).count()),
+      );
+      return {
+        partial,
+        empty: leftovers.every((count) => count === 0),
+        active:
+          JSON.stringify(await collect(exportLibrary(db, profile, active))) ===
+          JSON.stringify(before),
+        latest:
+          JSON.stringify(
+            await collect(exportRetiredLibrary(db, profile, latest)),
+          ) === JSON.stringify(before),
+      };
+    } finally {
+      await db.delete();
+    }
+  });
+  expect(result).toEqual({
+    partial: { headers: 0, sources: 3, available: true },
+    empty: true,
+    active: true,
+    latest: true,
+  });
+});
+
+test('pruning cannot adopt an ineligible copy while an older removal finishes', async ({
+  page,
+}) => {
+  await page.evaluate(async () => {
+    const { rollbackCopies, restoreLibrary, pruneRetiredLibrary, fails } =
+      window.probe;
+    const { db, profile, active, oldest, latest, saved, before } =
+      await rollbackCopies();
+    try {
+      const current = await restoreLibrary(db, profile, before, active);
+      async function* interleaved() {
+        yield* before;
+        await pruneRetiredLibrary(db, profile, current, oldest, saved);
+      }
+      await fails(
+        () => pruneRetiredLibrary(db, profile, current, latest, interleaved()),
+        /oldest/,
+      );
+    } finally {
+      await db.delete();
+    }
+  });
+});
+
+test('a blocked startup cleanup leaves active notes accessible and the next open resumes a bounded batch', async ({
+  page,
+}) => {
+  const result = await page.evaluate(async () => {
+    const {
+      CatalogDatabase,
+      CatalogSession,
+      stageLibrary,
+      collect,
+      exportRetiredLibrary,
+      pruneRetiredLibrary,
+      openLocalCatalog,
+      fails,
+    } = window.probe;
+    const db = new CatalogDatabase('scratchtree-synthetic-catalog-editor');
+    const profile = { kind: 'local' } as const;
+    const empty = { items: [], drafts: [], purgedIds: [], undoDeleteIds: [] };
+    const open = async () => {
+      const workspace = await openLocalCatalog(new AbortController().signal);
+      try {
+        await workspace.repository.loadWorkspace();
+      } finally {
+        workspace.close();
+      }
+    };
+    try {
+      const oldest = await stageLibrary(
+        db,
+        profile,
+        {
+          ...empty,
+          purgedIds: Array.from({ length: 513 }, () => crypto.randomUUID()),
+        },
+        null,
+      );
+      const session = await CatalogSession.open(db, profile);
+      const command = session.command({
+        kind: 'capture',
+        request: {
+          id: crypto.randomUUID(),
+          location: { scope: 'live', itemId: null },
+          markdown: 'Pending',
+          draft: { key: 'compose', revision: 1 },
+        },
+      });
+      const latest = await stageLibrary(db, profile, empty, oldest);
+      const active = await stageLibrary(db, profile, empty, latest);
+      const saved = await collect(exportRetiredLibrary(db, profile, oldest));
+      let count = 0;
+      const interrupt = () => {
+        if (++count === 513) throw Error('Second batch interrupted');
+      };
+      db.tombstones.hook('deleting', interrupt);
+      try {
+        await fails(
+          () => pruneRetiredLibrary(db, profile, active, oldest, saved),
+          /interrupted/,
+        );
+      } finally {
+        db.tombstones.hook('deleting').unsubscribe(interrupt);
+      }
+      await db.holds.add({ epoch: oldest.epoch, id: command.id, command });
+      await open();
+      const remaining = await db.tombstones.count();
+      await db.holds.delete([oldest.epoch, command.id]);
+      const controller = new AbortController();
+      const opened = await openLocalCatalog(controller.signal);
+      controller.abort();
+      opened.close();
+      const beforeResume = await db.tombstones.count();
+      const resumed = await openLocalCatalog(new AbortController().signal);
+      try {
+        await resumed.repository.loadWorkspace();
+        const deadline = Date.now() + 5000;
+        while ((await db.tombstones.count()) && Date.now() < deadline)
+          await new Promise((resolve) => setTimeout(resolve, 10));
+      } finally {
+        resumed.close();
+      }
+      return {
+        remaining,
+        beforeResume,
+        final: await db.tombstones.count(),
+        active: (await db.manifest.get('active'))?.epoch === active.epoch,
+      };
+    } finally {
+      await db.delete();
+    }
+  });
+  expect(result).toEqual({
+    remaining: 1,
+    beforeResume: 1,
+    final: 0,
+    active: true,
+  });
+});
+
+test('an unreadable latest rollback prevents removal of the oldest copy', async ({
+  page,
+}) => {
+  await page.evaluate(async () => {
+    const {
+      rollbackCopies,
+      pruneRetiredLibrary,
+      collect,
+      exportRetiredLibrary,
+      fails,
+    } = window.probe;
+    const { db, profile, oldest, active, latest, saved } =
+      await rollbackCopies();
+    try {
+      const source = await db.sources
+        .where('epoch')
+        .equals(latest.epoch)
+        .first();
+      if (!source) throw Error('Expected a rollback note');
+      await db.sources.delete([latest.epoch, source.key]);
+      await fails(
+        () => pruneRetiredLibrary(db, profile, active, oldest, saved),
+        /catalog|rollback/i,
+      );
+      if (
+        JSON.stringify(
+          await collect(exportRetiredLibrary(db, profile, oldest)),
+        ) !== JSON.stringify(saved)
+      )
+        throw Error('Lost the last readable rollback');
+    } finally {
+      await db.delete();
+    }
+  });
+});
+
+test('losing workspace ownership during approval rolls back the cleanup marker', async ({
+  page,
+}) => {
+  const checks = await page.evaluate(async () => {
+    const {
+      rollbackCopies,
+      pruneRetiredLibrary,
+      resumeRetiredPrune,
+      retiredLibraries,
+      fails,
+    } = window.probe;
+    const { db, profile, oldest, active, saved } = await rollbackCopies();
+    try {
+      let writing = false;
+      const observed: boolean[] = [];
+      const changed = () => {
+        writing = true;
+      };
+      db.manifest.hook('updating', changed);
+      try {
+        await fails(
+          () =>
+            pruneRetiredLibrary(db, profile, active, oldest, saved, () => {
+              observed.push(writing);
+              if (writing) throw Error('Workspace closed');
+            }),
+          /workspace closed/i,
+        );
+      } finally {
+        db.manifest.hook('updating').unsubscribe(changed);
+      }
+      await resumeRetiredPrune(db, profile);
+      if ((await retiredLibraries(db, profile)).length !== 2)
+        throw Error('Committed abandoned removal');
+      return observed;
+    } finally {
+      await db.delete();
+    }
+  });
+  expect(checks).toEqual([false, true]);
+});

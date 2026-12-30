@@ -4,7 +4,7 @@ import type { BackupFiles } from './backup-files';
 
 export function createNativeBackupFiles(
   call: typeof invoke = invoke,
-  catalog?: BackupExport,
+  catalog?: BackupExport | 'oldest',
 ): BackupFiles {
   return {
     chooseRead: () => call<string | null>('backup_read_text'),
@@ -15,6 +15,7 @@ export function createNativeBackupFiles(
         ? await call<string | null>('recovery_begin', {
             catalog: true,
             ...(catalog === 'previous' && { previous: true }),
+            ...(catalog === 'oldest' && { oldest: true }),
             ...(catalog === 'v8' && { portable: true }),
           })
         : await call<string | null>('recovery_begin');

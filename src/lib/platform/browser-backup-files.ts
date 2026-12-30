@@ -6,7 +6,7 @@ import type { BackupFiles } from './backup-files';
 const safetyKey = 'browser-restore-safety';
 
 interface PreparedDownload {
-  kind: BackupExport | 'recovery';
+  kind: BackupExport | 'oldest' | 'recovery';
   filename: string;
   url: string;
 }
@@ -15,6 +15,14 @@ export interface BrowserBackupState {
   download: PreparedDownload | null;
   overflowRecovery?: PreparedDownload;
   hasPreviousNotes: boolean;
+  cleanupPending?: boolean;
+  oldest?: {
+    token: string;
+    items: number;
+    retiredAt: number;
+    export(): Promise<string | null>;
+    remove(saved: File): Promise<void>;
+  };
 }
 
 export interface BrowserBackupControls extends BackupFiles {
