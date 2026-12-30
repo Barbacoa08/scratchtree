@@ -238,7 +238,9 @@
             : value.join
               ? 'Merging notes. Please wait.'
               : staged
-                ? 'Email verified. Preparing your synced notes.'
+                ? value.error && value.canCancel
+                  ? 'Email verified. Sync setup is paused.'
+                  : 'Email verified. Preparing your synced notes.'
                 : 'Signed in. Initial sync is pending.'}
         </p>{/if}
       {#if value.phase === 'sending-code'}<p role="status">

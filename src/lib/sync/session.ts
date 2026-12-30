@@ -53,6 +53,7 @@ import {
 } from './detached';
 import { digest, libraryIdForUser } from './intents';
 import { pendingHandoff, settleHandoff, type Handoff } from './handoff';
+import { checkStagingSeed } from './staging-seed';
 import { reconcileTransfer } from './rejoin';
 import {
   createStagingAccount,
@@ -61,6 +62,7 @@ import {
   type StagingGrant,
 } from './staging-account';
 interface Options {
+  guardStagingSeed?: boolean;
   /** Optional read model over the same Session command and recovery boundary. */
   present?: (authority: Repository, owner: () => object | null) => Repository;
   files: BackupFiles;
@@ -1661,12 +1663,14 @@ export class PersistentSession {
           await this.options.files.writeSafety(JSON.stringify(local.backup));
         }
         check();
-        const { transfer, admitted } = reconcileTransfer(
+        const { transfer, admitted, seeded } = reconcileTransfer(
           local,
           remote,
           this.activation.baseline,
           account,
         );
+        if (seeded && this.options.guardStagingSeed)
+          checkStagingSeed(account, transfer);
         const installCache = (handoff?: Handoff) =>
           repo.adoptTransfer(
             remote

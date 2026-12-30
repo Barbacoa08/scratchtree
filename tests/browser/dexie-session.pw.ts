@@ -14,6 +14,8 @@ const code = ts.transpileModule(
   },
 ).outputText;
 for (const scenario of [
+  'window-large-seed',
+  'window-large-seed-empty',
   'window-capture',
   'window-rejoin',
   'window-rebind',

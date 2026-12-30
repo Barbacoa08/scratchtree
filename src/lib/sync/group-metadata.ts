@@ -152,18 +152,7 @@ function changeOrder(
   });
 }
 
-export async function persistGroups(
-  db: ScratchtreeDatabase,
-  epoch: string,
-  before: Groups,
-  after: Groups,
-) {
-  if (before.groups === after.groups) return;
-  const old = workspaceGroups(before),
-    next = workspaceGroups(after);
-  if (JSON.stringify(old) === JSON.stringify(next)) return;
-  const key = groupRowId(epoch);
-  const raw = ((await db.libraries.get(key)) ?? {}) as Fields;
+function groupChanges(raw: Fields, old: NoteGroup[], next: NoteGroup[]) {
   const changes: Fields = {};
   const oldMap = new Map(old.map((g) => [g.id, g])),
     nextMap = new Map(next.map((g) => [g.id, g]));
@@ -198,6 +187,31 @@ export async function persistGroups(
     )
       changes[key] = undefined;
   }
+  return changes;
+}
+
+export function initialGroupRow(epoch: string, library: Groups) {
+  if (!hasGroupData(library)) return;
+  return {
+    id: groupRowId(epoch),
+    epoch,
+    ...groupChanges({}, workspaceGroups({}), workspaceGroups(library)),
+  };
+}
+
+export async function persistGroups(
+  db: ScratchtreeDatabase,
+  epoch: string,
+  before: Groups,
+  after: Groups,
+) {
+  if (before.groups === after.groups) return;
+  const old = workspaceGroups(before),
+    next = workspaceGroups(after);
+  if (JSON.stringify(old) === JSON.stringify(next)) return;
+  const key = groupRowId(epoch);
+  const raw = ((await db.libraries.get(key)) ?? {}) as Fields;
+  const changes = groupChanges(raw, old, next);
   if (!Object.keys(changes).length) return;
   if (raw.id) await db.libraries.update(key, changes);
   else await db.libraries.upsert(key, { ...changes, epoch });

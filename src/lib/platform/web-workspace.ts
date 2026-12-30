@@ -49,6 +49,7 @@ async function openProfile(signal: AbortSignal): Promise<WebWorkspace> {
           ...(import.meta.env.MODE === 'public-web-staging'
             ? {
                 ...profile,
+                guardStagingSeed: true,
                 present: (await import('../catalog/session-windows'))
                   .sessionWindows,
               }

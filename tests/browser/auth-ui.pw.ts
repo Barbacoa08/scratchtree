@@ -922,6 +922,34 @@ test('staging verifies email before announcing that sync setup is complete', asy
   ).toBeVisible();
 });
 
+test('a refused staging upload announces the error and offers retry or cancellation', async ({
+  page,
+}) => {
+  await page.goto('/?fixture&authFixture=staging');
+  await page.getByRole('button', { name: 'Sign in', exact: true }).click();
+  await page.evaluate(() => {
+    (window as any).authUiFixture.setAuth({
+      phase: 'syncing',
+      authenticated: true,
+      open: true,
+      canCancel: true,
+      error:
+        'This first upload is too large for staging. Your notes are still on this device. Choose Cancel sync setup to keep working locally.',
+    });
+  });
+  const dialog = page.getByRole('dialog');
+  await expect(dialog.getByRole('alert')).toContainText('first upload');
+  await expect(
+    dialog.getByRole('button', { name: 'Retry sync' }),
+  ).toBeFocused();
+  await expect(
+    dialog.getByRole('button', { name: 'Cancel sync setup' }),
+  ).toBeEnabled();
+  await expect(dialog.getByRole('status')).toHaveText(
+    'Email verified. Sync setup is paused.',
+  );
+});
+
 test('a paused staged account keeps billing reachable', async ({ page }) => {
   await page.goto('/?fixture&authFixture=staging');
   await page.getByRole('button', { name: 'Sign in', exact: true }).waitFor();

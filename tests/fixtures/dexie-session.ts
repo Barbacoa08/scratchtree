@@ -3,6 +3,7 @@ import { WorkspaceController } from '../../src/lib/workspace/controller';
 import { sessionWindows } from '../../src/lib/catalog/session-windows';
 import { PersistentSession } from '../../src/lib/sync/session';
 import { ScratchtreeDatabase } from '../../src/lib/sync/database';
+import { encodeCloudBackup } from '../../src/lib/sync/backup';
 import { resolveIntent } from '../../src/lib/sync/recovery';
 import type { RemoteBuffer } from '../../src/lib/platform/workspace';
 import { readJournalMetadata, digest } from '../../src/lib/sync/intents';
@@ -77,7 +78,9 @@ export async function run(which: string) {
   let scheduled = false;
   const foreground = which.startsWith('foreground-');
   let deliver: (() => Promise<void>) | undefined;
+  const largeSeed = which === 'large-seed' || which === 'large-seed-empty';
   const staging =
+    largeSeed ||
     foreground ||
     stagingEarly ||
     which === 'staging-access' ||
@@ -272,7 +275,7 @@ export async function run(which: string) {
   };
   const open = () =>
     PersistentSession.open({
-      ...(projected && { present: sessionWindows }),
+      ...(projected && { present: sessionWindows, guardStagingSeed: true }),
       localName,
       cloudName,
       ...{ useLocalRecovery: recovering },
@@ -546,6 +549,114 @@ export async function run(which: string) {
   };
   try {
     await load();
+    if (largeSeed) {
+      const items = Array.from({ length: 512 }, (_, position) => ({
+        id: position === 0 ? id : crypto.randomUUID(),
+        kind: 'note' as const,
+        parentId: null,
+        position,
+        markdown: ('Synthetic ' + position + ' ').padEnd(20180, 'x'),
+        done: false,
+        color: null,
+        createdAt: 1700000000000,
+        updatedAt: 1700000000000,
+        deletedAt: null,
+        restoreParentId: null,
+        restoreIndex: null,
+      }));
+      const library = { items, purgedIds: [] };
+      input = encodeCloudBackup({
+        library,
+        device: { drafts: [], recovery: [], undoDeleteIds: [] },
+      });
+      assert(
+        new TextEncoder().encode(input).length === 10456635,
+        'pinned near-limit V8',
+      );
+      const preview = await s.repository.previewRestore();
+      await s.repository.confirmRestore(preview!.token, true);
+      const exportedLibrary = () => {
+        const result = JSON.parse(exported).library as typeof library;
+        result.items.sort((a, b) => a.position - b.position);
+        return result;
+      };
+      const original = (await local.libraries.get('local'))!.epoch;
+      const empty = which === 'large-seed-empty' ? crypto.randomUUID() : null;
+      // Simulate the remote pointer arriving with the authenticated pull.
+      // An existing unbound cache is a different recovery scenario.
+      if (empty) {
+        firstLibraryVisible = true;
+        deliver = async () => {
+          if (!(await remote.libraries.get(libraryId)))
+            await remote.libraries.add({ id: libraryId, epoch: empty });
+        };
+      }
+      const unchanged = async () => {
+        assert(
+          state.phase === 'syncing' &&
+            state.error?.includes('first upload') &&
+            state.canCancel,
+          'expected a specific first upload refusal, got ' +
+            state.phase +
+            ' ' +
+            state.error,
+        );
+        assert(
+          !verified &&
+            !automaticCache &&
+            !(await remote.notes.count()) &&
+            !(await remote.orders.count()) &&
+            ((await remote.libraries.get(libraryId))?.epoch ?? null) === empty,
+          'no partial seed or automatic transport',
+        );
+        assert(
+          (await local.libraries.get('local'))?.epoch === original,
+          'retain local epoch',
+        );
+        await s.repository.exportBackup();
+        assert(
+          (await digest(exportedLibrary())) === (await digest(library)),
+          'preserve every source and order',
+        );
+      };
+      await sign();
+      await unchanged();
+      await s.auth.retrySync();
+      await unchanged();
+      await s.auth.signOut();
+      assert(
+        !state.authenticated && logouts === 1,
+        'public logout after refusal',
+      );
+      s.close();
+      const opened = constructs;
+      s = await open();
+      observe();
+      await load();
+      await s.repository.exportBackup();
+      assert(
+        constructs === opened &&
+          (await digest(exportedLibrary())) === (await digest(library)),
+        'signed-out local restart and export',
+      );
+      await edit('Still editable');
+      await s.repository.exportBackup();
+      library.items[0].markdown = 'Still editable';
+      const saved = exportedLibrary();
+      library.items[0].updatedAt = saved.items.find(
+        (x) => x.id === id,
+      )!.updatedAt;
+      assert(
+        (await digest(saved)) === (await digest(library)),
+        'exactly one local source changed',
+      );
+      await sign();
+      assert(
+        state.phase === 'signed-in' && (await remote.notes.count()) === 512,
+        'a smaller first upload can proceed',
+      );
+      return 'ok';
+    }
     if (stagingRestart) {
       const authorBefore = 'Keep **exact local input**  \r\n';
       await capture(authorBefore);

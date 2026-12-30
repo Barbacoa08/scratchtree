@@ -696,6 +696,7 @@ export function reconcileTransfer(
     return row;
   });
   return {
+    seeded,
     transfer: {
       purges,
       epoch,

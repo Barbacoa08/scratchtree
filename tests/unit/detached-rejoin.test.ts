@@ -8,6 +8,7 @@ import { MAX_SOURCE, type Item } from '../../src/lib/domain/notes';
 import { encodeCloudBackup } from '../../src/lib/sync/backup';
 import type { Transfer } from '../../src/lib/sync/detached';
 import type { PendingIntent } from '../../src/lib/sync/intents';
+import { initialUploadBytes } from '../../src/lib/sync/staging-seed';
 import { classifyOutcome } from '../../src/lib/sync/confirmation';
 const id = '00000000-0000-4000-8000-000000000001';
 const item: Item = {
@@ -659,4 +660,49 @@ it('rejoins an atomic group move and its inverse, retaining both when either cap
   expect(conflict.library).toEqual(changed);
   expect(conflict.admitted).toEqual([]);
   expect(conflict.conflicts).toEqual([move, undo]);
+});
+
+it('counts escaped shared seed writes, including order, group ranks, and purge keys, separately from device data', () => {
+  const account = 'a'.repeat(64);
+  const epoch = 'new',
+    purged = '00000000-0000-4000-8000-000000000002';
+  const markdown = '🌱 "quoted"\n';
+  const seed = transfer(epoch, [{ ...item, markdown }]);
+  seed.backup.library.groups = [
+    { id: 'favorites', name: 'Favorites', itemIds: [id] },
+  ];
+  seed.backup.library.purgedIds = [purged];
+  seed.purges = [{ id: purged, epoch, purgedAt: 42 }];
+  seed.backup.device.drafts = [
+    { key: 'compose', markdown: 'private draft', revision: 1, updatedAt: 3 },
+  ];
+  const expected = [
+    { id: account, epoch },
+    {
+      id,
+      epoch,
+      kind: 'note',
+      markdown,
+      color: null,
+      done: false,
+      createdAt: 1,
+      updatedAt: 2,
+      placement: {
+        parentId: null,
+        deletedAt: null,
+        restoreParentId: null,
+        restoreIndex: null,
+      },
+    },
+    { id: 'root:live', epoch, parentId: null, scope: 'live', ids: [id] },
+    { id: 'note-groups:' + epoch, epoch, ['m_favorites_' + id]: 0 },
+    [epoch, purged],
+    { id: purged, epoch, purgedAt: 42 },
+  ];
+  expect(initialUploadBytes(account, seed)).toBe(
+    expected.reduce(
+      (sum, row) => sum + Buffer.byteLength(JSON.stringify(row)),
+      0,
+    ),
+  );
 });
