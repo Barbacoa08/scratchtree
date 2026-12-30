@@ -23,6 +23,7 @@ import { createAccountPreflight } from './account-preflight';
 import { refreshCredentials, renewAccountToken } from './account-token';
 import { ScratchtreeDatabase, type DatabaseOptions } from './database-core';
 import { DexieRepository } from './repository';
+import { MetadataAttempts } from './metadata-attempts';
 import {
   bindSessionRepository,
   inactiveSession as inactive,
@@ -139,6 +140,7 @@ export class PersistentSession {
   private readonly writes = sessionWriteQueue();
   private controller?: Controller;
   private repo!: DexieRepository;
+  private readonly metadataAttempts = new MetadataAttempts();
   private engine!: SyncEngine;
   private stopPeerRecovery?: () => void;
   private peerRecoveries = 0;
@@ -1814,6 +1816,7 @@ export class PersistentSession {
   // Reopening transport serves the same view, including any unfinished controller preservation.
   private bind(repo: DexieRepository) {
     this.engine?.close();
+    repo.bindMetadataAttempts(this.metadataAttempts);
     this.repo = repo;
     if (this.automatic || this.activation.mode !== 'attached') {
       this.paused = false;

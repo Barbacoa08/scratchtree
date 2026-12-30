@@ -95,6 +95,12 @@ import { ScratchtreeDatabase } from './database';
 import type { DeviceRow, UndoRow } from './database';
 import { projectLibrary } from './canonical';
 import {
+  MetadataAttempts,
+  readMetadata,
+  sameMetadataIntent,
+  witnessedMetadata,
+} from './metadata-attempts';
+import {
   encodeCloudBackup,
   LibraryCapacityError,
   measureCloudBackup,
@@ -256,6 +262,10 @@ const stale = () =>
 /** Local acknowledgment is IndexedDB durability only, never server acceptance. */
 export class DexieRepository implements Repository {
   private lastHistoryWrite: string | undefined;
+  private metadataAttempts = new MetadataAttempts();
+  bindMetadataAttempts(attempts: MetadataAttempts) {
+    this.metadataAttempts = attempts;
+  }
   private queue: Promise<unknown> = Promise.resolve();
   private staged: { token: string; backup: BackupV8; epoch: string } | null =
     null;
@@ -1496,6 +1506,7 @@ export class DexieRepository implements Repository {
   private async discardRejectedIntent(
     intent: PendingIntent | undefined,
     error: unknown,
+    metadataRejected = false,
   ) {
     const rejected =
       error instanceof ChangedHistory ||
@@ -1511,6 +1522,7 @@ export class DexieRepository implements Repository {
       !intent ||
       intent.localApplied ||
       (!exactTransition &&
+        !metadataRejected &&
         intent.command.kind !== 'changeGroups' &&
         !historyOperationId(intent.command)) ||
       !rejected
@@ -1525,6 +1537,7 @@ export class DexieRepository implements Repository {
           current &&
           !current.localApplied &&
           current.digest === intent.digest &&
+          (!metadataRejected || equal(current, intent)) &&
           !(await this.db.witnesses.get(intent.id))
         )
           await this.db.pending.delete(intent.id);
@@ -1849,6 +1862,7 @@ export class DexieRepository implements Repository {
 
   private mutate(
     command: IntentCommand,
+    operationId?: string,
   ): Promise<{ workspace: WorkspaceSnapshot; removedIds: string[] }> {
     command = structuredClone(command);
     const capturedEpoch = this.boundEpoch;
@@ -1876,6 +1890,21 @@ export class DexieRepository implements Repository {
       }
       const structureTracked = !!historyOperationId(command);
       const fingerprint = await digest({ epoch: commandEpoch, command });
+      const metadata =
+        command.kind === 'setItemDone' ||
+        command.kind === 'setItemsDone' ||
+        command.kind === 'setItemColor'
+          ? command
+          : undefined;
+      const attempt =
+        metadata && operationId !== undefined
+          ? this.metadataAttempts.capture(
+              operationId,
+              this.libraryId,
+              fingerprint,
+              metadata,
+            )
+          : undefined;
       const localHistory =
         this.plainLocalProfile &&
         structureTracked &&
@@ -1898,8 +1927,14 @@ export class DexieRepository implements Repository {
       }
       const before = await this.db.transaction('r', this.tables(), async () => {
         if (this.plainLocalProfile) await this.assertLocalBinding(commandEpoch);
+        else if (
+          attempt &&
+          (await this.db.libraries.get(this.libraryId))?.epoch !== commandEpoch
+        )
+          throw replaced();
         return this.read(commandEpoch);
       });
+
       const tracked =
         structureTracked ||
         (command.kind === 'changeGroups' && !!command.attempt);
@@ -1924,12 +1959,49 @@ export class DexieRepository implements Repository {
           throw replaced();
         throw unavailable();
       }
-      const candidates = (
-        await this.db.pending.where('fingerprint').equals(fingerprint).toArray()
-      ).sort((a, b) => b.recordedAt - a.recordedAt);
+      // A new operation may intentionally repeat an older desired value.
+      // Fingerprint lookup is only for callers without an operation ID.
+      const candidates = attempt
+        ? []
+        : (
+            await this.db.pending
+              .where('fingerprint')
+              .equals(fingerprint)
+              .toArray()
+          ).sort((a, b) => b.recordedAt - a.recordedAt);
       let pending = tracked
         ? candidates[0]
         : candidates.find((x) => !x.localApplied);
+      if (metadata && attempt) {
+        const owned = readMetadata(before.snapshot, metadata);
+        if (attempt.state === 'committed') {
+          if (!owned.matches) throw stale();
+          return { workspace: before.snapshot, removedIds: [] };
+        }
+        if (attempt.journal) {
+          pending = await this.db.pending.get(attempt.journal.id);
+          if (
+            !pending ||
+            !(await sameMetadataIntent(
+              pending,
+              attempt.journal,
+              fingerprint,
+              commandEpoch,
+            ))
+          )
+            throw stale();
+        }
+        attempt.before ??= owned.value;
+        if (
+          attempt.state === 'rejected' ||
+          (!pending?.localApplied && owned.value !== attempt.before)
+        ) {
+          attempt.state = 'rejected';
+          const error = stale();
+          await this.discardRejectedIntent(pending, error, true);
+          throw error;
+        }
+      }
       const useIndex = !candidates.length && canIndex(command, before.snapshot);
       const after = copyMutation(before, useIndex);
       let removedIds: string[];
@@ -2011,10 +2083,20 @@ export class DexieRepository implements Repository {
                 this.db.device,
                 ...(this.plainLocalProfile ? [this.db.libraries] : []),
               ],
-          async () => {
+          async (tx) => {
             if (this.plainLocalProfile)
               await this.assertLocalBinding(commandEpoch);
+            // An existing row is already preserved. Never put it back after
+            // another writer has resolved or retired it.
+            if (attempt?.journal) return;
             const current = await this.db.pending.toArray();
+            if (attempt) {
+              if (current.some((x) => x.id === intent.id)) throw stale();
+              tx.on('complete', () => {
+                const { id, digest, sequence, recordedAt } = intent;
+                attempt.journal = { id, digest, sequence, recordedAt };
+              });
+            }
             if (
               (!current.some((x) => x.id === intent.id) &&
                 current.length >= 1000) ||
@@ -2060,7 +2142,16 @@ export class DexieRepository implements Repository {
           return workspace;
         });
       if (draftBacked) return { workspace: draftBacked, removedIds: [] };
-      const commit = this.db.transaction('rw', this.tables(), async () => {
+      const commit = this.db.transaction('rw', this.tables(), async (tx) => {
+        // A view can lose the reply after local settlement has already
+        // retired both the pending row and the witness. Only a completed
+        // transaction can turn a later Retry into a read-only acknowledgment.
+        if (attempt)
+          tx.on('complete', () => {
+            attempt.state = 'committed';
+            delete attempt.before;
+            delete attempt.journal;
+          });
         if (this.plainLocalProfile) await this.assertLocalBinding(commandEpoch);
         else if (
           (await this.db.libraries.get(this.libraryId))?.epoch !== intent.epoch
@@ -2068,6 +2159,29 @@ export class DexieRepository implements Repository {
           throw replaced();
         const fresh = await this.read();
         if (fresh.epoch !== intent.epoch) throw replaced();
+        if (metadata && attempt) {
+          const [current, witness] = await Promise.all([
+            this.db.pending.get(intent.id),
+            this.db.witnesses.get(intent.id),
+          ]);
+          if (
+            !current ||
+            !equal(current, { ...intent, localApplied: current.localApplied })
+          )
+            throw stale();
+          const owned = readMetadata(fresh.snapshot, metadata);
+          // An ordinary writer can apply this same row between preservation
+          // and commit. Acknowledge only its witnessed, still-current outcome.
+          if (current.localApplied || witness || intent.localApplied) {
+            if (!witnessedMetadata(current, witness) || !owned.matches)
+              throw stale();
+            return { workspace: fresh.snapshot, removedIds: [] };
+          }
+          if (owned.value !== attempt.before) {
+            attempt.state = 'rejected';
+            throw stale();
+          }
+        }
         const indexFresh = useIndex && canIndex(intent.command, fresh.snapshot);
         const next = copyMutation(fresh, indexFresh);
         const acknowledgedReplay =
@@ -2148,7 +2262,10 @@ export class DexieRepository implements Repository {
           digest: intent.digest,
           recordedAt: intent.recordedAt,
         });
-        await this.db.pending.update(intent.id, { localApplied: true });
+        const applied = await this.db.pending.update(intent.id, {
+          localApplied: true,
+        });
+        if (attempt && !applied) throw stale();
         const removedRecoveryIds = await this.settleLocalWrites();
         if (localCapture) {
           // Retiring the journal and applying the note share this transaction.
@@ -2167,7 +2284,11 @@ export class DexieRepository implements Repository {
         return { workspace: next.snapshot, removedIds: removed };
       });
       const result = await commit.catch(async (error: unknown) => {
-        await this.discardRejectedIntent(intent, error);
+        await this.discardRejectedIntent(
+          intent,
+          error,
+          attempt?.state === 'rejected',
+        );
         throw error;
       });
       if (tracked) this.lastHistoryWrite = fingerprint;
@@ -2327,18 +2448,18 @@ export class DexieRepository implements Repository {
       (x) => x.workspace,
     );
   }
-  setItemDone(id: string, done: boolean) {
-    return this.mutate({ kind: 'setItemDone', id, done }).then(
+  setItemDone(id: string, done: boolean, operationId?: string) {
+    return this.mutate({ kind: 'setItemDone', id, done }, operationId).then(
       (x) => x.workspace,
     );
   }
-  setItemsDone(ids: string[], done: boolean) {
-    return this.mutate({ kind: 'setItemsDone', ids, done }).then(
+  setItemsDone(ids: string[], done: boolean, operationId?: string) {
+    return this.mutate({ kind: 'setItemsDone', ids, done }, operationId).then(
       (x) => x.workspace,
     );
   }
-  setItemColor(id: string, color: ColorToken | null) {
-    return this.mutate({ kind: 'setItemColor', id, color }).then(
+  setItemColor(id: string, color: ColorToken | null, operationId?: string) {
+    return this.mutate({ kind: 'setItemColor', id, color }, operationId).then(
       (x) => x.workspace,
     );
   }
