@@ -1,6 +1,12 @@
 <script lang="ts">
   import { diagnostics, incident } from '../diagnostics/runtime';
-  import type { SyncPort, SyncState } from '../sync/service-types';
+  import { OverflowReviewError } from '../sync/service-types';
+  import type {
+    OverflowInspection,
+    OverflowSelection,
+    SyncPort,
+    SyncState,
+  } from '../sync/service-types';
   import { timestampPresentation } from '../domain/timestamps';
   import Icon from './Icon.svelte';
   import CopyRecovery from './CopyRecovery.svelte';
@@ -46,9 +52,8 @@
   const canRetry = $derived(
     value.state === 'needs-sync' && !value.readOnlyRecovery,
   );
-  let inspection = $state<Awaited<
-    ReturnType<NonNullable<SyncPort['inspectOverflow']>>
-  > | null>(null);
+  let reviewBlocked = $state(false);
+  let inspection = $state.raw<OverflowInspection | null>(null);
   $effect(() => onactionchange(busy || !!error || !!inspection));
   $effect(() => onrecoverychange(recoveryOpen));
   $effect.pre(() => {
@@ -123,6 +128,7 @@
   function closeRecovery() {
     if (busy) return;
     inspection = null;
+    reviewBlocked = false;
     onmodalchange(false);
     error = '';
     void tick().then(() => {
@@ -131,11 +137,23 @@
       else onrestorefocus();
     });
   }
-  async function removeRaw(request: { epoch: string; ids: string[] }) {
+  async function removeRaw(request: OverflowSelection) {
     await perform(async () => {
-      if (!sync.purgeOverflow || !sync.inspectOverflow) return;
-      await sync.purgeOverflow(structuredClone(request));
+      if (reviewBlocked || !sync.purgeOverflow || !sync.inspectOverflow) return;
+      try {
+        await sync.purgeOverflow(request);
+      } catch (cause) {
+        if (
+          cause instanceof OverflowReviewError &&
+          cause.reason !== 'connection'
+        )
+          reviewBlocked = true;
+        throw cause;
+      }
+      // A refresh failure after success must not resubmit the old selection.
+      reviewBlocked = true;
       inspection = await sync.inspectOverflow(request.epoch);
+      reviewBlocked = false;
     });
   }
   const icons = {
@@ -293,6 +311,7 @@
 
   {#if inspection}<RecoveryDialog
       {inspection}
+      {reviewBlocked}
       pending={busy}
       {error}
       onremove={(request) => void removeRaw(request)}

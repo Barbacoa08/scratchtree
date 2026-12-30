@@ -5,6 +5,7 @@ import type {
 import type {
   AuthPort,
   AuthState,
+  OverflowSelection,
   SyncPort,
   SyncState,
 } from '../../src/lib/sync/service-types';
@@ -32,7 +33,7 @@ let finishRecovery: (() => void) | undefined;
 let failSignOut = false;
 let signOutAttempts = 0;
 let replaceAfterPurge = false;
-let lastPurge: { epoch: string; ids: string[] } | null = null;
+let lastPurge: OverflowSelection | null = null;
 let overflowEpoch = 'captured-epoch';
 let overflowRows = [
   {
@@ -148,7 +149,26 @@ export const sync: SyncPort = {
     setSync({ detail: 'Full raw library export requested.' });
   },
   async inspectOverflow() {
-    return { epoch: overflowEpoch, overflow: true, rows: overflowRows };
+    return {
+      libraryId: 'fixture-account',
+      epoch: overflowEpoch,
+      overflow: true,
+      rows: overflowRows.map((row) => ({
+        ...row,
+        epoch: overflowEpoch,
+        kind: 'note',
+        color: null,
+        done: false,
+        createdAt: 1,
+        updatedAt: 1,
+        placement: {
+          parentId: null,
+          deletedAt: null,
+          restoreParentId: null,
+          restoreIndex: null,
+        },
+      })),
+    };
   },
   async purgeOverflow(request) {
     lastPurge = structuredClone(request);
@@ -158,7 +178,9 @@ export const sync: SyncPort = {
       overflowRows = [{ id: overflowRows[0].id, markdown: 'New epoch note' }];
       return;
     }
-    overflowRows = overflowRows.filter((row) => !request.ids.includes(row.id));
+    overflowRows = overflowRows.filter(
+      (row) => !request.rows.some((selected) => selected.id === row.id),
+    );
     setSync({ detail: 'Selected raw notes removed.', overflow: undefined });
   },
 };

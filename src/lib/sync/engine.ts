@@ -1,3 +1,10 @@
+import {
+  checkOverflowRows,
+  checkOverflowView,
+  preflightOverflow,
+  priorCorrections,
+  retirePriorCorrections,
+} from './overflow';
 import { LOCAL_INPUT_PREFIX } from './local-capture';
 import {
   groupHistorySuccessors,
@@ -26,7 +33,12 @@ import type { ScratchtreeDatabase } from './database';
 import type { DexieRepository } from './repository';
 import { LibraryCapacityError } from './backup';
 import type { BackupFiles } from '../platform/backup-files';
-import type { SyncPort, SyncState } from './service-types';
+import {
+  OverflowReviewError,
+  type OverflowSelection,
+  type SyncPort,
+  type SyncState,
+} from './service-types';
 import {
   classifyOutcome,
   ConfirmationInterrupted,
@@ -118,6 +130,7 @@ function structuralSuccessors(
 }
 
 export interface SyncEngineOptions {
+  overflowDatabaseUrl?: () => string;
   db: ScratchtreeDatabase;
   repository: DexieRepository;
   files: BackupFiles;
@@ -1335,50 +1348,81 @@ export class SyncEngine implements SyncPort {
     const raw = assessment.shared;
     const overflow = assessment.kind === 'shared-capacity';
     return {
+      libraryId: this.options.repository.libraryId,
       epoch: raw.epoch,
       overflow,
-      rows: raw.notes.flatMap((value) => {
-        if (!value || typeof value !== 'object') return [];
-        const row = value as { id?: unknown; markdown?: unknown };
-        return uuid(row.id) && typeof row.markdown === 'string'
-          ? [{ id: row.id, markdown: row.markdown }]
-          : [];
-      }),
+      rows: raw.notes.filter(
+        (row) => uuid(row?.id) && typeof row.markdown === 'string',
+      ),
     };
   }
-  async purgeOverflow(request: { epoch: string; ids: string[] }) {
+  private async checkOverflowSelection(selection: OverflowSelection) {
+    const { repository } = this.options;
+    if (this.closed || selection.libraryId !== repository.libraryId)
+      throw new OverflowReviewError('access');
+    const assessment = await repository.assessView();
+    if (assessment.kind !== 'shared-capacity')
+      throw new OverflowReviewError('stale');
+    checkOverflowRows(selection, assessment.shared);
+    return assessment.shared;
+  }
+  private async checkOverflowServer(
+    cached: SharedEnvelope,
+    prior: PendingIntent[],
+  ) {
+    if (!this.options.db.cloudEnabled) return;
+    const controller = new AbortController();
+    this.active = controller;
+    const timer = setTimeout(
+      () => controller.abort(),
+      Math.min(10000, Math.max(1, this.options.turnTimeoutMs ?? 10000)),
+    );
+    try {
+      return await preflightOverflow(
+        cached,
+        prior,
+        this.options,
+        controller.signal,
+      );
+    } catch (error) {
+      if (error instanceof OverflowReviewError) throw error;
+      if (
+        error instanceof ConfirmationResponseError &&
+        (error.issue === 'syncSignIn' || error.issue === 'syncDenied')
+      )
+        throw new OverflowReviewError('access');
+      throw new OverflowReviewError('connection');
+    } finally {
+      clearTimeout(timer);
+      controller.abort();
+      if (this.active === controller) this.active = null;
+    }
+  }
+  async purgeOverflow(request: OverflowSelection) {
     const captured = structuredClone(request);
     await this.options.serialize(async () => {
       const { db, repository } = this.options;
-      if (this.closed) throw new Error('Sync is closed.');
-      const assessment = await repository.assessView();
-      if (assessment.kind !== 'shared-capacity')
-        throw new Error(
-          'The shared notes are within their limits. Use normal deletion.',
-        );
+      if (this.closed) throw new OverflowReviewError('access');
+      const ids = captured.rows.map((row) => row.id);
       if (
-        !captured.ids.length ||
-        captured.ids.some((id) => !uuid(id)) ||
-        new Set(captured.ids).size !== captured.ids.length
+        !ids.length ||
+        ids.some((id) => !uuid(id)) ||
+        new Set(ids).size !== ids.length
       )
         throw new Error('Select exact recovery notes.');
-      const available = new Set(assessment.shared.notes.map((row) => row.id));
-      if (
-        assessment.shared.epoch !== captured.epoch ||
-        captured.ids.some((id) => !available.has(id))
-      )
-        throw new Error('The recovery selection changed.');
+      const cached = await this.checkOverflowSelection(captured);
+      const prior = await priorCorrections(db, captured.epoch, ids);
+      // Keep reviewed source in memory only. The journal must still fit when
+      // the selected notes themselves exceed the recovery capacity.
       const command = {
         kind: 'correctivePurge' as const,
         epoch: captured.epoch,
-        ids: captured.ids,
+        ids,
+        reviewDigest: await digest(captured),
       };
-      const expected = { items: [], orders: [], purgedIds: captured.ids };
+      const expected = { items: [], orders: [], purgedIds: ids };
       const fingerprint = await digest({ epoch: captured.epoch, command });
-      const existing = (
-        await db.pending.where('fingerprint').equals(fingerprint).toArray()
-      )[0];
-      const intent: PendingIntent = existing ?? {
+      const intent: PendingIntent = {
         id: crypto.randomUUID(),
         epoch: captured.epoch,
         fingerprint,
@@ -1386,26 +1430,24 @@ export class SyncEngine implements SyncPort {
         recordedAt: Date.now(),
         command,
         expected,
-        localApplied: false,
+        localApplied: true,
         sequence: 0,
       };
-      // Preservation is committed separately before any replicated mutation.
-      await preservePendingIntent(db, intent);
+      if (this.closed) throw new OverflowReviewError('access');
+      const server = await this.checkOverflowServer(cached, prior);
       await db.transaction('rw', db.tables, async () => {
-        if (
-          (await db.libraries.get(repository.libraryId))?.epoch !==
-          captured.epoch
-        )
-          throw new Error('The library was replaced.');
-        if ((await repository.assessView()).kind !== 'shared-capacity')
-          throw new Error(
-            'The shared notes are within their limits. Use normal deletion.',
-          );
-        for (const id of captured.ids) {
-          if (!(await db.notes.get([captured.epoch, id])))
-            throw new Error('The recovery selection changed.');
+        const current = await this.checkOverflowSelection(captured);
+        if (server) {
+          server.check();
+          checkOverflowView(cached, current);
         }
-        for (const id of captured.ids) {
+        // Corrections have no incoming source to checkpoint. Admit the journal
+        // row with its mutation so a rejected selection cannot strand a receipt.
+        if (await db.pending.where('fingerprint').equals(fingerprint).first())
+          throw new OverflowReviewError('stale');
+        await retirePriorCorrections(db, server?.eligible ?? prior);
+        await preservePendingIntent(db, intent);
+        for (const id of ids) {
           await db.notes.delete([captured.epoch, id]);
           await db.purges.put({
             id,
@@ -1419,8 +1461,9 @@ export class SyncEngine implements SyncPort {
           digest: intent.digest,
           recordedAt: intent.recordedAt,
         });
-        await db.pending.update(intent.id, { localApplied: true });
         await repository.settleLocalWrites();
+        server?.check();
+        if (this.closed) throw new OverflowReviewError('access');
       });
     });
     this.invalidate();

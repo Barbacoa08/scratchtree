@@ -648,9 +648,14 @@ test('raw recovery inspects exact matching-prefix sources before removing the ch
     .click();
   expect(
     await page.evaluate(() => (window as any).authUiFixture.lastPurge()),
-  ).toEqual({
+  ).toMatchObject({
     epoch: 'captured-epoch',
-    ids: ['00000000-0000-4000-8000-000000000002'],
+    rows: [
+      {
+        id: '00000000-0000-4000-8000-000000000002',
+        markdown: '# Same heading\n' + 'x'.repeat(180) + '\nSecond unique body',
+      },
+    ],
   });
 });
 

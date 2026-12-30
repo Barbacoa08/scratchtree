@@ -3616,7 +3616,7 @@ export async function run(which: string) {
       await s.sync.retry();
       let fenced = false;
       try {
-        await s.sync.purgeOverflow!({ epoch, ids: [id] });
+        await s.sync.purgeOverflow!({ libraryId, epoch, rows: [template] });
       } catch {
         fenced = true;
       }

@@ -30,7 +30,12 @@ import {
   sessionWriteQueue,
 } from './repository-facade';
 import { SyncEngine } from './engine';
-import type { SyncPort, SyncState, AuthState } from './service-types';
+import {
+  OverflowReviewError,
+  type SyncPort,
+  type SyncState,
+  type AuthState,
+} from './service-types';
 import {
   CacheChanged,
   cacheCleanupKey,
@@ -1866,6 +1871,23 @@ export class PersistentSession {
       fetch: this.options.fetch,
       serialize: this.lifecycle,
       confirmServer: this.automatic,
+      // A cold oversized cache cannot complete a transport rebind. Allow
+      // user-scoped recovery reads only while this binding still has access.
+      overflowDatabaseUrl: () => {
+        if (
+          this.closed ||
+          this.repo !== repo ||
+          this.expiredRecovery ||
+          this.activation.mode !== 'attached' ||
+          this.activation.account !== repo.libraryId ||
+          this.auth.state.phase !== 'signed-in' ||
+          !this.auth.state.authenticated ||
+          (this.accountService && !this.grant?.canSync) ||
+          (this.grantDeadline !== undefined && Date.now() >= this.grantDeadline)
+        )
+          throw new OverflowReviewError('access');
+        return this.options.databaseUrl;
+      },
       pullOnResume:
         this.automatic && account && subject
           ? async () => {

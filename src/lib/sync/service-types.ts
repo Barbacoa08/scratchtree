@@ -1,3 +1,5 @@
+import type { SharedItem } from './types';
+
 export type AuthPhase =
   | 'signed-out'
   | 'email'
@@ -73,6 +75,26 @@ export type SyncState = {
 };
 export type CopyExport = { file?: Blob };
 export type CopyReview = CopyExport & { archive(): Promise<void> };
+export class OverflowReviewError extends Error {
+  constructor(readonly reason: 'stale' | 'access' | 'connection') {
+    super(
+      {
+        stale:
+          'The reviewed notes changed. Nothing was removed. Close this dialog, then choose Review raw notes and select the notes again.',
+        access:
+          'Sync access could not be verified. Nothing was removed. Close this dialog, check your sign-in and sync access, then choose Review raw notes again.',
+        connection:
+          'The shared notes could not be verified. Nothing was removed. Check your connection and try again.',
+      }[reason],
+    );
+  }
+}
+export type OverflowSelection = {
+  libraryId: string;
+  epoch: string;
+  rows: SharedItem[];
+};
+export type OverflowInspection = OverflowSelection & { overflow: boolean };
 export type SyncPort = {
   prepareCopyRecovery?(browser: boolean): Promise<CopyReview | null>;
   exportCopyArchives?(browser: boolean): Promise<CopyExport | null>;
@@ -80,10 +102,6 @@ export type SyncPort = {
   retry(): Promise<void>;
   exportRecovery(): Promise<string | null>;
   exportOverflow(expectedEpoch?: string): Promise<void>;
-  inspectOverflow?(expectedEpoch?: string): Promise<{
-    epoch: string;
-    overflow: boolean;
-    rows: { id: string; markdown: string }[];
-  }>;
-  purgeOverflow?(request: { epoch: string; ids: string[] }): Promise<void>;
+  inspectOverflow?(expectedEpoch?: string): Promise<OverflowInspection>;
+  purgeOverflow?(request: OverflowSelection): Promise<void>;
 };

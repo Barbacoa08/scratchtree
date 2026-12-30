@@ -18,7 +18,12 @@ import type {
 /** Captured caller input, never retargeted from newer selection or navigation. */
 export type IntentCommand =
   | { kind: 'changeGroups'; command: GroupCommand; attempt?: GroupWriteAttempt }
-  | { kind: 'correctivePurge'; epoch: string; ids: string[] }
+  | {
+      kind: 'correctivePurge';
+      epoch: string;
+      ids: string[];
+      reviewDigest?: string;
+    }
   | { kind: 'saveItemSource'; id: string; markdown: string; draft: DraftAck }
   | { kind: 'captureItem'; request: CaptureItem }
   | { kind: 'createChildTree'; request: CreateChildTree }
