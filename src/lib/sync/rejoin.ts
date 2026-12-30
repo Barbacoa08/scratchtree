@@ -194,7 +194,8 @@ function replayDetached(
     library = structuredClone(cloud);
   const admitted: PendingIntent[] = [],
     conflicts: PendingIntent[] = [];
-  const latest = new Map<string, PendingIntent>(),
+  const pulled = new Map(cloud.items.map((item) => [item.id, item])),
+    latest = new Map<string, PendingIntent>(),
     origins = new Map(base.items.map((i) => [i.id, i])),
     localItems = new Map(local.items.map((i) => [i.id, i])),
     denied = new Set<string>();
@@ -420,7 +421,15 @@ function replayDetached(
       p.expected.purgedIds.every((id) => library.purgedIds.includes(id))
     )
       continue;
+    // A permanent delete owns the entire subtree, including source and
+    // metadata that structural proofs deliberately ignore. Compare the
+    // original pull to the fork point, before replaying any local changes.
+    // A note created only on this branch has no remote version to lose.
     if (
+      p.expected.purgedIds.some((id) => {
+        const remote = pulled.get(id);
+        return remote && !equal(remote, origins.get(id));
+      }) ||
       !equal(structure(library), structure(before)) ||
       p.expected.items.some(
         (x) => x.kind === 'create' && library.purgedIds.includes(x.id),
