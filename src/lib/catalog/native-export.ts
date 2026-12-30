@@ -1,3 +1,4 @@
+import type { BackupExport } from '../platform/workspace';
 import { createNativeBackupFiles } from '../platform/native-backup-files';
 
 // File writes are sequenced by the existing native recovery exporter. It
@@ -18,10 +19,10 @@ export async function* nativeText(stream: AsyncIterable<Uint8Array>) {
 }
 
 export function saveNativeCatalog(
-  stream: AsyncIterable<Uint8Array>,
-  kind: 'backup' | 'previous',
+  content: AsyncIterable<Uint8Array>,
+  kind: BackupExport,
 ) {
   return createNativeBackupFiles(undefined, kind).chooseRecoveryWrite!(
-    nativeText(stream),
+    nativeText(content),
   );
 }

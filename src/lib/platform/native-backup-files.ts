@@ -1,9 +1,10 @@
 import { invoke } from '@tauri-apps/api/core';
+import type { BackupExport } from './workspace';
 import type { BackupFiles } from './backup-files';
 
 export function createNativeBackupFiles(
   call: typeof invoke = invoke,
-  catalog?: 'backup' | 'previous',
+  catalog?: BackupExport,
 ): BackupFiles {
   return {
     chooseRead: () => call<string | null>('backup_read_text'),
@@ -14,6 +15,7 @@ export function createNativeBackupFiles(
         ? await call<string | null>('recovery_begin', {
             catalog: true,
             ...(catalog === 'previous' && { previous: true }),
+            ...(catalog === 'v8' && { portable: true }),
           })
         : await call<string | null>('recovery_begin');
       if (id === null) return null;

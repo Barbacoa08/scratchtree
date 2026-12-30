@@ -156,6 +156,7 @@ async fn backup_safety_text(app: tauri::AppHandle, text: String) -> Result<()> {
 async fn recovery_begin(
     catalog: Option<bool>,
     previous: Option<bool>,
+    portable: Option<bool>,
     app: tauri::AppHandle,
     state: State<'_, Arc<recovery::RecoveryExports>>,
 ) -> Result<Option<String>> {
@@ -164,13 +165,19 @@ async fn recovery_begin(
         let picker = app.dialog().file();
         let picker = if catalog == Some(true) {
             require_catalog(&app)?;
-            picker
-                .add_filter("Scratchtree backup", &["jsonl"])
-                .set_file_name(if previous == Some(true) {
-                    "scratchtree-previous-notes.jsonl"
-                } else {
-                    "scratchtree-backup.jsonl"
-                })
+            if portable == Some(true) {
+                picker
+                    .add_filter("Scratchtree backup", &["json"])
+                    .set_file_name("scratchtree-backup-v8.json")
+            } else {
+                picker
+                    .add_filter("Scratchtree backup", &["jsonl"])
+                    .set_file_name(if previous == Some(true) {
+                        "scratchtree-previous-notes.jsonl"
+                    } else {
+                        "scratchtree-backup.jsonl"
+                    })
+            }
         } else {
             picker
                 .add_filter("Scratchtree recovery archive", &["json"])

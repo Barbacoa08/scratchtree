@@ -4,6 +4,7 @@
     BrowserBackupFiles,
     BrowserBackupState,
   } from '../platform/browser-backup-files';
+  import type { BackupExport } from '../platform/workspace';
   import type { WorkspaceController } from '../workspace/controller';
   import Icon from './Icon.svelte';
 
@@ -18,6 +19,10 @@
   } = $props();
 
   const previousDescription = $props.id();
+  const portableDescription = previousDescription + '-v8';
+  const formats = $derived<('backup' | 'v8')[]>(
+    backup.beginV8Export ? ['backup', 'v8'] : ['backup'],
+  );
   let picker: HTMLInputElement;
   let previousLink = $state<HTMLAnchorElement>();
   let backupState = $state<BrowserBackupState>({
@@ -84,11 +89,16 @@
     }
   }
 
-  async function exportBackup(kind: 'backup' | 'previous') {
+  async function exportBackup(kind: BackupExport) {
     if (blocked || working) return false;
     working = true;
     try {
-      const name = kind === 'backup' ? 'Backup' : 'Previous notes';
+      if (kind === 'v8') backup.beginV8Export?.();
+      const name = {
+        backup: 'Backup',
+        previous: 'Previous notes',
+        v8: 'V8 backup',
+      }[kind];
       return await controller.export(
         backup.writesDirectly
           ? `${name} exported`
@@ -101,26 +111,36 @@
   }
 </script>
 
-<button
-  onclick={() => exportBackup('backup')}
-  disabled={blocked && !working}
-  aria-disabled={working || undefined}
->
-  <Icon name="upload" /> Export backup
-</button>
-{#if download?.kind === 'backup'}
-  <p class="previous-description" aria-hidden="true">
-    Backup ready to download
-  </p>
-  <a
-    href={download.url}
-    download={download.filename}
-    class="backup-download"
-    inert={blocked}
+{#each formats as kind (kind)}
+  <button
+    onclick={() => exportBackup(kind)}
+    disabled={blocked && !working}
+    aria-disabled={working || undefined}
+    aria-describedby={kind === 'v8' ? portableDescription : undefined}
   >
-    <Icon name="download" /> Download backup
-  </a>
-{/if}
+    <Icon name="upload" />
+    {kind === 'v8' ? 'Export V8 backup' : 'Export backup'}
+  </button>
+  {#if kind === 'v8'}
+    <p class="previous-description" id={portableDescription}>
+      For the standard Scratchtree editor. Up to 10 MiB.
+    </p>
+  {/if}
+  {#if download?.kind === kind}
+    <p class="previous-description" aria-hidden="true">
+      {kind === 'v8' ? 'V8 backup' : 'Backup'} ready to download
+    </p>
+    <a
+      href={download.url}
+      download={download.filename}
+      class="backup-download"
+      inert={blocked}
+    >
+      <Icon name="download" />
+      {kind === 'v8' ? 'Download V8 backup' : 'Download backup'}
+    </a>
+  {/if}
+{/each}
 {#if recoveryDownload}
   {#if backupState.overflowRecovery}
     <p class="previous-description" role="status">

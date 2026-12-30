@@ -46,6 +46,7 @@ import { reorderSelected } from './mouse-selection';
 import type { WorkspaceIndex, WorkspaceSearchResults } from './workspace-index';
 import type {
   Repository,
+  BackupExport,
   RemoteBuffer,
   RestorePreview,
   CaptureItem,
@@ -3172,19 +3173,23 @@ export class WorkspaceController {
     return repeat();
   }
 
-  export(
-    successStatus = 'Backup exported',
-    kind: 'backup' | 'previous' = 'backup',
-  ) {
+  export(successStatus = 'Backup exported', kind: BackupExport = 'backup') {
     const write =
       kind === 'previous'
         ? this.repo.exportPreviousNotes?.bind(this.repo)
-        : this.repo.exportBackup.bind(this.repo);
+        : kind === 'v8'
+          ? this.repo.exportV8Backup?.bind(this.repo)
+          : this.repo.exportBackup.bind(this.repo);
     return this.run(async () => {
       if (!(await this.checkpoint())) return false;
       this.patch({ operation: 'export' });
       try {
-        if (!write) throw Error('Previous notes are unavailable.');
+        if (!write)
+          throw Error(
+            kind === 'v8'
+              ? 'V8 export is unavailable.'
+              : 'Previous notes are unavailable.',
+          );
         const path = await write();
         this.patch({
           status: path ? successStatus : 'Export cancelled',

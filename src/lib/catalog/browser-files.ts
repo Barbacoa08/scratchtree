@@ -2,7 +2,7 @@ import type {
   BrowserBackupControls,
   BrowserBackupState,
 } from '../platform/browser-backup-files';
-import type { Repository } from '../platform/workspace';
+import type { BackupExport, Repository } from '../platform/workspace';
 import type { WorkspaceSnapshot } from '../domain/notes';
 import type { CatalogDatabase, Manifest, Profile } from './database';
 import type { CatalogSession } from './session';
@@ -15,12 +15,17 @@ import {
   retiredLibraries,
   type TransferSummary,
 } from './transfer';
+import { exportV8 } from './export-v8';
 import { reviewV8 } from './import-v8';
 import { maxPinned } from './workspace-windows';
 
 type Capabilities = Pick<
   Repository,
-  'exportBackup' | 'exportPreviousNotes' | 'previewRestore' | 'confirmRestore'
+  | 'exportBackup'
+  | 'exportV8Backup'
+  | 'exportPreviousNotes'
+  | 'previewRestore'
+  | 'confirmRestore'
 >;
 type Selection = {
   file: File;
@@ -63,7 +68,7 @@ export function catalogFiles(
   profile: Profile,
   saveFile?: (
     stream: AsyncIterable<Uint8Array>,
-    kind: 'backup' | 'previous',
+    kind: BackupExport,
   ) => Promise<string | null>,
 ): CatalogFiles {
   const listeners = new Set<(next: BrowserBackupState) => void>();
@@ -85,7 +90,18 @@ export function catalogFiles(
     for (const listener of listeners) listener(next);
   }
 
-  async function prepare(kind: 'previous' | 'backup', session: CatalogSession) {
+  function download(kind: BackupExport, filename: string, file: Blob) {
+    const url = URL.createObjectURL(file);
+    publish({ ...current, download: { kind, filename, url } });
+    return filename;
+  }
+
+  function beginV8Export() {
+    if (current.download?.kind === 'v8')
+      publish({ ...current, download: null });
+  }
+
+  async function prepare(kind: BackupExport, session: CatalogSession) {
     active();
     if (exporting) throw Error('A backup is already in progress.');
     exporting = true;
@@ -97,7 +113,25 @@ export function catalogFiles(
     }
     try {
       let input: AsyncIterable<Uint8Array>;
-      if (kind === 'previous') {
+      if (kind === 'v8') {
+        beginV8Export();
+        const { text, recheck } = await exportV8(db, session.bound);
+        check();
+        if (!saveFile)
+          return download(
+            kind,
+            'scratchtree-backup-v8.json',
+            new Blob([text], { type: 'application/json' }),
+          );
+        // The native picker and temporary file writes can both outlive the
+        // captured catalog. Recheck its binding before and after appending.
+        async function* portable() {
+          await recheck();
+          yield new TextEncoder().encode(text);
+          await recheck();
+        }
+        input = portable();
+      } else if (kind === 'previous') {
         const [last] = await retiredLibraries(db, profile);
         check();
         publish({ ...current, hasPreviousNotes: !!last });
@@ -132,11 +166,11 @@ export function catalogFiles(
         kind === 'previous'
           ? 'scratchtree-previous-notes.jsonl'
           : 'scratchtree-backup.jsonl';
-      const url = URL.createObjectURL(
+      return download(
+        kind,
+        filename,
         new Blob(parts, { type: 'application/x-ndjson' }),
       );
-      publish({ ...current, download: { kind, filename, url } });
-      return filename;
     } finally {
       exporting = false;
     }
@@ -152,6 +186,7 @@ export function catalogFiles(
     writeSafety: unsupported,
     accept: '.json,.jsonl,application/json,application/x-ndjson',
     writesDirectly: !!saveFile,
+    ...(profile.kind === 'local' && { beginV8Export }),
     async stageRestoreFile(file) {
       active();
       staged = file;
@@ -182,6 +217,9 @@ export function catalogFiles(
     bind(session, adopt) {
       return {
         exportBackup: () => prepare('backup', session),
+        ...(profile.kind === 'local' && {
+          exportV8Backup: () => prepare('v8', session),
+        }),
         exportPreviousNotes: () => prepare('previous', session),
         async previewRestore() {
           active();

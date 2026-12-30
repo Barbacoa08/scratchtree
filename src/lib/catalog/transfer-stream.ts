@@ -192,6 +192,38 @@ function* chunks(bytes: Uint8Array) {
     yield bytes.subarray(i, i + PAGE);
 }
 
+// Both formats require every row, the complete graph, and matching counts.
+// Consume rows to completion, then recheck the original generation before publishing.
+export function validatedRecords(db: CatalogDatabase, m: Manifest) {
+  const metadata = {
+    ...(m.groups !== undefined && { groups: m.groups }),
+    undoDeleteIds: m.undoDeleteIds,
+  };
+  const validation = new TransferValidation(metadata);
+  const counts = validation.counts;
+  return { metadata, counts, rows: rows() };
+
+  async function* rows() {
+    for await (const row of records(db, m)) {
+      validation.accept(row);
+      yield row;
+    }
+    validation.finish(m.epoch);
+    for (const key of Object.keys(counts) as (keyof Counts)[])
+      check(counts[key] === (key === 'recovery' ? (m.recovery ?? 0) : m[key]));
+    for (const [table, expected] of [
+      [db.headers, counts.items],
+      [db.sources, counts.items],
+      [db.drafts, counts.drafts],
+      [db.tombstones, counts.purges],
+    ] as const)
+      check(
+        (await table.where('epoch').equals(m.epoch).count()) === expected,
+        'Incomplete catalog source.',
+      );
+  }
+}
+
 /** Commit a destination only after the generator completes successfully.
  * A concurrent mutation withholds the required final line. */
 export async function* writeTransfer(
@@ -200,31 +232,12 @@ export async function* writeTransfer(
   expectedChecksum?: string,
 ): AsyncGenerator<Uint8Array, string> {
   const m = await current();
-  const metadata = {
-    ...(m.groups !== undefined && { groups: m.groups }),
-    undoDeleteIds: m.undoDeleteIds,
-  };
-  const validation = new TransferValidation(metadata);
+  const { metadata, counts, rows } = validatedRecords(db, m);
   const blocks = new Blocks();
   blocks.append(JSON.stringify([FORMAT, m.profile, metadata]));
-  for await (const row of records(db, m)) {
-    validation.accept(row);
+  for await (const row of rows) {
     if (blocks.append(JSON.stringify(row))) yield* chunks(await blocks.flush());
   }
-  validation.finish(m.epoch);
-  const counts = validation.counts;
-  for (const key of Object.keys(counts) as (keyof Counts)[])
-    check(counts[key] === (key === 'recovery' ? (m.recovery ?? 0) : m[key]));
-  for (const [table, expected] of [
-    [db.headers, counts.items],
-    [db.sources, counts.items],
-    [db.drafts, counts.drafts],
-    [db.tombstones, counts.purges],
-  ] as const)
-    check(
-      (await table.where('epoch').equals(m.epoch).count()) === expected,
-      'Incomplete catalog source.',
-    );
   yield* chunks(await blocks.flush());
   const checksum = await blocks.checksum();
   check(

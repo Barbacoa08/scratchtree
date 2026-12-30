@@ -1,11 +1,12 @@
 import { MAX_ENVELOPE } from '../domain/notes';
 import type { ScratchtreeDatabase } from '../sync/database';
+import type { BackupExport } from './workspace';
 import type { BackupFiles } from './backup-files';
 
 const safetyKey = 'browser-restore-safety';
 
 interface PreparedDownload {
-  kind: 'backup' | 'previous' | 'recovery';
+  kind: BackupExport | 'recovery';
   filename: string;
   url: string;
 }
@@ -19,6 +20,8 @@ export interface BrowserBackupState {
 export interface BrowserBackupControls extends BackupFiles {
   readonly accept?: string;
   readonly writesDirectly?: boolean;
+  /** Discard any prior portable result before the new export's save checkpoint. */
+  beginV8Export?(): void;
   stageRestoreFile(file: File): Promise<void>;
   discardRestoreFile(): void;
   subscribe(listener: (state: BrowserBackupState) => void): () => void;
@@ -54,7 +57,10 @@ export function createBrowserBackupFiles(
     for (const listener of listeners) listener(state);
   }
 
-  function prepare(parts: BlobPart[], kind: PreparedDownload['kind']) {
+  function prepare(
+    parts: BlobPart[],
+    kind: 'backup' | 'previous' | 'recovery',
+  ) {
     const filename = {
       backup: 'scratchtree-backup.json',
       previous: 'scratchtree-previous-notes.json',

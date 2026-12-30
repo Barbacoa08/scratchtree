@@ -111,6 +111,8 @@ export interface WindowHydration {
   /** Publish the presentation synchronously after confirming view ownership. */
   accept(): void;
 }
+export type BackupExport = 'backup' | 'previous' | 'v8';
+
 export interface Repository {
   readonly structuralPolicy?: import('../domain/items').StructuralPolicy;
   readonly workspaceIndex?: import('../workspace/workspace-index').WorkspaceIndex;
@@ -194,6 +196,7 @@ export interface Repository {
   ): Promise<WorkspaceSnapshot>;
   reorderItem(request: ReorderItem): Promise<WorkspaceSnapshot>;
   exportBackup(): Promise<string | null>;
+  exportV8Backup?(): Promise<string | null>;
   exportPreviousNotes?(): Promise<string | null>;
   previewRestore(): Promise<RestorePreview | null>;
   confirmRestore(

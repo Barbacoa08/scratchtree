@@ -292,14 +292,17 @@ export async function stageLibrary(
   );
 }
 
-function activeReader(
+export function activeReader(
   db: CatalogDatabase,
   profile: Profile,
   expected: Binding,
 ) {
+  const captured = structuredClone(profile),
+    before = binding(expected);
+  check(before !== null);
   return () =>
     db.transaction('r', db.tables, async () => {
-      const current = await guard(db, profile, expected);
+      const current = await guard(db, captured, before);
       check(current);
       return current;
     });
@@ -328,10 +331,7 @@ export function exportLibrary(
   profile: Profile,
   expected: Binding,
 ): AsyncGenerator<Uint8Array> {
-  const captured = structuredClone(profile),
-    before = binding(expected);
-  check(before !== null);
-  return writeTransfer(db, activeReader(db, captured, before));
+  return writeTransfer(db, activeReader(db, profile, expected));
 }
 
 // Restore from this stream like any other backup. A fresh generation prevents

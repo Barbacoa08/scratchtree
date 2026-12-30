@@ -2,6 +2,7 @@ import { beforeEach, expect, it, vi } from 'vitest';
 import { invoke } from '@tauri-apps/api/core';
 import { catalogFiles } from '../../src/lib/catalog/browser-files';
 import type { CatalogDatabase } from '../../src/lib/catalog/database';
+import { exportV8 } from '../../src/lib/catalog/export-v8';
 import { saveNativeCatalog } from '../../src/lib/catalog/native-export';
 import type { CatalogSession } from '../../src/lib/catalog/session';
 import {
@@ -17,6 +18,7 @@ import { WorkspaceController } from '../../src/lib/workspace/controller';
 import { MemoryRepository } from '../fixtures/memory';
 
 vi.mock('@tauri-apps/api/core', () => ({ invoke: vi.fn() }));
+vi.mock('../../src/lib/catalog/export-v8', () => ({ exportV8: vi.fn() }));
 vi.mock('../../src/lib/catalog/transfer', () => ({
   retiredLibraries: vi.fn(),
   async *exportLibrary() {
@@ -115,5 +117,52 @@ it.each(['recovery_begin', 'recovery_append'])(
       'recovery_finish',
       expect.anything(),
     );
+  },
+);
+
+it('only offers the native JSON save dialog after successful portable validation', async () => {
+  const { files, repo } = setup(true);
+  vi.mocked(exportV8).mockRejectedValueOnce(Error('Too large'));
+  await expect(repo.exportV8Backup!()).rejects.toThrow('Too large');
+  expect(invoke).not.toHaveBeenCalled();
+  const text = '{"format":"scratchtree","version":8}';
+  vi.mocked(exportV8).mockResolvedValue({ text, recheck: vi.fn() });
+  vi.mocked(invoke).mockResolvedValueOnce(null);
+  await expect(repo.exportV8Backup!()).resolves.toBeNull();
+  expect(invoke).toHaveBeenCalledExactlyOnceWith('recovery_begin', {
+    catalog: true,
+    portable: true,
+  });
+  files.dispose();
+});
+
+it.each(['dialog', 'append', 'disposed'])(
+  'aborts V8 publication on invalidation during %s',
+  async (phase) => {
+    const { files, repo } = setup(true);
+    const wait = Promise.withResolvers<string>();
+    let stale = false;
+    vi.mocked(exportV8).mockResolvedValue({
+      text: '{"version":8}',
+      recheck: async () => {
+        if (stale) throw Error('Catalog changed.');
+      },
+    });
+    vi.mocked(invoke).mockImplementation(async (command) => {
+      if (command === 'recovery_begin') return wait.promise;
+      if (command === 'recovery_append') stale = true;
+    });
+    const pending = repo.exportV8Backup!();
+    await vi.waitFor(() => expect(invoke).toHaveBeenCalledTimes(1));
+    if (phase === 'disposed') files.dispose();
+    if (phase === 'dialog') stale = true;
+    wait.resolve('job');
+    await expect(pending).rejects.toThrow(/changed|closed/);
+    expect(vi.mocked(invoke).mock.calls.map(([name]) => name)).toEqual([
+      'recovery_begin',
+      ...(phase === 'append' ? ['recovery_append'] : []),
+      'recovery_abort',
+    ]);
+    files.dispose();
   },
 );

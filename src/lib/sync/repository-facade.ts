@@ -223,6 +223,10 @@ export function bindSessionRepository(host: SessionCommands): Repository {
     setItemColor: command((r, ...a) => r.setItemColor(...a)),
     reorderItem: command((r, ...a) => r.reorderItem(...a)),
     exportBackup: command((r) => r.exportBackup()),
+    get exportV8Backup() {
+      const repo = host.current();
+      return optional(repo, repo.exportV8Backup, 'command');
+    },
     get exportPreviousNotes() {
       const repo = host.current();
       return optional(repo, repo.exportPreviousNotes, 'command');
