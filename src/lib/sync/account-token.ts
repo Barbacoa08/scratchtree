@@ -3,6 +3,22 @@ import type { UserLogin } from 'dexie-cloud-addon';
 const expired = () =>
   new Error('Your sign-in expired. Sign out and sign in again.');
 
+/** Only the SDK can tell whether the server still accepts these credentials. */
+export function refreshCredentials(login: UserLogin, now: number) {
+  const key = login.nonExportablePrivateKey;
+  const refresh = login.refreshToken;
+  if (
+    !login.isLoggedIn ||
+    !login.userId ||
+    !key ||
+    key.extractable !== false ||
+    !refresh ||
+    (login.refreshTokenExpiration && !(+login.refreshTokenExpiration > now))
+  )
+    return;
+  return { key, refresh };
+}
+
 /** Obtain a credential for an account request without opening Dexie sync. */
 export async function renewAccountToken(
   databaseUrl: string,
@@ -17,18 +33,9 @@ export async function renewAccountToken(
     !/^https:\/\/[a-z0-9-]+\.dexie\.cloud$/.test(url.origin)
   )
     throw new Error('The configured sync service could not be verified.');
-  const key = login.nonExportablePrivateKey;
-  const refresh = login.refreshToken;
-  if (
-    !login.isLoggedIn ||
-    !login.userId ||
-    !key ||
-    key.extractable !== false ||
-    !refresh ||
-    (login.refreshTokenExpiration &&
-      !(+login.refreshTokenExpiration > Date.now()))
-  )
-    throw expired();
+  const credentials = refreshCredentials(login, Date.now());
+  if (!credentials) throw expired();
+  const { key, refresh } = credentials;
 
   // Dexie Cloud's documented device-bound refresh grant. Only its issuer
   // receives this proof. The wire fields follow Dexie's RefreshTokenRequest
