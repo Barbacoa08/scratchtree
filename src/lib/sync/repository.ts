@@ -261,6 +261,20 @@ const stale = () =>
   );
 class InvalidRetiredLibrary extends Error {}
 
+// Only synchronous data validation belongs here. Keep storage failures and
+// capacity errors distinct from an unreadable previous library.
+function validateRetired<T>(validate: () => T): T {
+  try {
+    return validate();
+  } catch (error) {
+    if (error instanceof LibraryCapacityError) throw error;
+    throw new InvalidRetiredLibrary(
+      'The previous shared library needs recovery.',
+      { cause: error },
+    );
+  }
+}
+
 /** Local acknowledgment is IndexedDB durability only, never server acceptance. */
 export class DexieRepository implements Repository {
   private lastHistoryWrite: string | undefined;
@@ -512,7 +526,13 @@ export class DexieRepository implements Repository {
       recovery,
       undo,
     };
-    const backupBytes = measureCloudBackup(this.backupOf(state));
+    // Group membership and other references are checked on the complete
+    // envelope, after projection and checkpoint reconciliation.
+    const backup = this.backupOf(state);
+    const backupBytes =
+      epoch === library.epoch
+        ? measureCloudBackup(backup)
+        : validateRetired(() => measureCloudBackup(backup));
     rememberBackupSize(snapshot, backupBytes);
     return { ...state, backupBytes };
   }
@@ -601,38 +621,36 @@ export class DexieRepository implements Repository {
       !rows.groupRow
     )
       return lastValid;
-    try {
-      const projection = projectLibrary(
+    const projection = validateRetired(() =>
+      projectLibrary(
         rows.notes,
         rows.orders,
         rows.purges,
         epoch,
         rows.groupRow,
+      ),
+    );
+    // Projection tolerates dangling order entries. Do not retire the last
+    // device view until every saved note has a row or an exact purge fact.
+    const accounted = new Set(projection.purgedIds);
+    for (const item of projection.items) accounted.add(item.id);
+    if (lastValid.items.some((item) => !accounted.has(item.id)))
+      throw new InvalidRetiredLibrary(
+        'The previous shared library is incomplete.',
       );
-      const retired = await this.read(epoch, true, projection);
-      // read() moves checkpoints for missing owners into device recovery.
-      // Keep those drafts alongside any created while reading the new epoch.
-      const recovery = new Map(current.recovery.map((row) => [row.id, row]));
-      for (const row of retired.recovery)
-        if (
-          row.kind === 'draft' &&
-          row.reason === 'purged' &&
-          row.originEpoch === epoch
-        )
-          recovery.set(row.id, row);
-      current.recovery = [...recovery.values()];
-      return retired.snapshot;
-    } catch (error) {
-      // Never archive a pre-purge view over evidence of a permanent deletion.
-      if (rows.purges.length) {
-        if (error instanceof LibraryCapacityError) throw error;
-        throw new InvalidRetiredLibrary(
-          'The previous shared library needs recovery.',
-          { cause: error },
-        );
-      }
-      return lastValid;
-    }
+    const retired = await this.read(epoch, true, projection);
+    // read() moves checkpoints for missing owners into device recovery.
+    // Keep those drafts alongside any created while reading the new epoch.
+    const recovery = new Map(current.recovery.map((row) => [row.id, row]));
+    for (const row of retired.recovery)
+      if (
+        row.kind === 'draft' &&
+        row.reason === 'purged' &&
+        row.originEpoch === epoch
+      )
+        recovery.set(row.id, row);
+    current.recovery = [...recovery.values()];
+    return retired.snapshot;
   }
   private async prepareAdoption(
     current: State,

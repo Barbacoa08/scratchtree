@@ -1144,6 +1144,112 @@ export async function run(
         controller.dispose();
       }
       return 'ok';
+    } else if (
+      scenario === 'retired-order-only' ||
+      scenario === 'retired-partial' ||
+      scenario === 'retired-partial-purge' ||
+      scenario === 'retired-partial-malformed'
+    ) {
+      const other = crypto.randomUUID(),
+        next = crypto.randomUUID();
+      const partial = scenario !== 'retired-order-only';
+      const purge = scenario === 'retired-partial-purge';
+      if (partial) {
+        await repo.captureItem({
+          id: other,
+          location: { scope: 'live', itemId: null },
+          markdown: 'second note',
+          draft: { key: 'compose', revision: 0 },
+        });
+        if (purge) {
+          await db.notes.delete([epoch, other]);
+          await db.purges.put({ id: other, epoch, purgedAt: Date.now() });
+        } else
+          await db.notes.update([epoch, other], {
+            markdown: 'newer surviving source',
+          });
+      }
+      const malformed = scenario === 'retired-partial-malformed';
+      if (malformed) {
+        const broken = { id: groupRowId(epoch), epoch, invalid: 'malformed' };
+        await db.libraries.put(broken);
+      }
+      const missing = (await db.notes.get([epoch, id]))!;
+      await db.notes.delete([epoch, id]);
+      await db.libraries.put({ id: repo.libraryId, epoch: next });
+      assert(
+        (await repo.assessView()).kind === 'invalid-shared',
+        'an unexplained gap must block adoption and allow raw recovery',
+      );
+      let blocked = false;
+      try {
+        await repo.loadWorkspace();
+      } catch {
+        blocked = true;
+      }
+      const raw = await rawRecovery(db, repo.libraryId, next);
+      assert(
+        blocked &&
+          raw.retired?.epoch === epoch &&
+          raw.retired.orders.length === 1 &&
+          raw.retired.lastValid.items.some(
+            (row) => row.id === id && row.markdown === missing.markdown,
+          ) &&
+          raw.retired.purges.length === Number(purge) &&
+          (!partial ||
+            purge ||
+            raw.retired.notes.some(
+              (row) =>
+                typeof row === 'object' &&
+                row !== null &&
+                'markdown' in row &&
+                row.markdown === 'newer surviving source',
+            )) &&
+          !raw.recovery.some(
+            (row) => row.kind === 'library' && row.originEpoch === epoch,
+          ),
+        'preserve the exact last view and retained rows for raw recovery',
+      );
+      await db.notes.add(missing);
+      if (malformed) {
+        assert(
+          (await repo.assessView()).kind === 'invalid-shared',
+          'a surviving unreadable group must keep raw recovery reachable',
+        );
+        const dangling = {
+          id: groupRowId(epoch),
+          epoch,
+          ['m_favorites_' + crypto.randomUUID()]: 0,
+        };
+        await db.libraries.put(dangling);
+        assert(
+          (await repo.assessView()).kind === 'invalid-shared' &&
+            (await rawRecovery(db, repo.libraryId, next)).retired?.epoch ===
+              epoch,
+          'an invalid group membership after projection must retain raw export',
+        );
+        await db.libraries.delete(groupRowId(epoch));
+      }
+      await repo.loadWorkspace();
+      const copies = (await db.recovery.toArray()).filter(
+        (r) => r.kind === 'library' && r.originEpoch === epoch,
+      );
+      assert(
+        copies.length === 1 &&
+          copies[0].kind === 'library' &&
+          copies[0].snapshot.items.length === (partial && !purge ? 2 : 1) &&
+          copies[0].snapshot.items.some(
+            (row) => row.id === id && row.markdown === missing.markdown,
+          ) &&
+          (!partial ||
+            purge ||
+            copies[0].snapshot.items.some(
+              (row) =>
+                row.id === other && row.markdown === 'newer surviving source',
+            )),
+        'once complete, archive only retained sources, including later edits',
+      );
+      return 'ok';
     } else if (scenario === 'retired-invalid-with-purge') {
       await db.notes.delete([epoch, id]);
       await db.purges.add({ epoch, id, purgedAt: Date.now() });
