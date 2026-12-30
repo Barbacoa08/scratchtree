@@ -1,11 +1,8 @@
-import { once } from 'node:events';
+import { race } from '../scale-app/quota/race-clients';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
-import { fileURLToPath } from 'node:url';
-import { Worker } from 'node:worker_threads';
-import { build } from 'vite';
 import { afterEach, beforeEach, expect, it } from 'vitest';
 import {
   sharedKey,
@@ -576,75 +573,26 @@ it(
   },
 );
 
-async function workerReply(worker: Worker) {
-  const controller = new AbortController();
-  const { signal } = controller;
-  try {
-    return await Promise.race([
-      once(worker, 'message', { signal }),
-      once(worker, 'exit', { signal }).then(() => {
-        throw Error('Quota worker exited before replying.');
-      }),
-    ]);
-  } finally {
-    controller.abort();
-  }
-}
-
 it(
   'admits just one of two simultaneous exact fits on independent service connections',
   { timeout: 30_000 },
   async () => {
     nearLimit();
-    const bundle = await build({
-      configFile: false,
-      envFile: false,
-      publicDir: false,
-      logLevel: 'error',
-      build: {
-        write: false,
-        ssr: fileURLToPath(
-          new URL('../scale-app/quota/race.ts', import.meta.url),
-        ),
-      },
-    });
-    const output = Array.isArray(bundle) ? bundle[0] : bundle;
-    if (!('output' in output)) throw Error('Expected a worker bundle.');
-    const entry = output.output.find(
-      (item) => item.type === 'chunk' && item.isEntry,
-    );
-    if (entry?.type !== 'chunk') throw Error('Expected a quota worker entry.');
-    const url = new URL(
-      'data:text/javascript;base64,' +
-        Buffer.from(entry.code).toString('base64'),
-    );
     const requests = [1, 2].map((n) => edit(note(n), 'x'.repeat(200_000)));
-    const workers: Worker[] = [];
-    try {
-      for (const request of requests)
-        workers.push(
-          new Worker(url, { workerData: { file, account, request } }),
-        );
-      await Promise.all(workers.map(workerReply));
-      const replies = workers.map(workerReply);
-      for (const worker of workers) worker.postMessage('commit');
-      const statuses = (await Promise.all(replies)).map(([status]) => status);
-      expect([...statuses].sort()).toEqual(['accepted', 'stale']);
-      const stale = requests[statuses.indexOf('stale')];
-      expect(server.commit(account, { ...stale, revision: 2 }).status).toBe(
-        'blocked',
-      );
-      const current = server.read(account);
-      expect(current.revision).toBe(2);
-      expect(measure(current.shared)).toBe(36_000_000);
-      expect(
-        current.shared.notes
-          .slice(0, 2)
-          .map((n) => n.markdown.length)
-          .sort(),
-      ).toEqual([0, 200_000]);
-    } finally {
-      await Promise.all(workers.map((w) => w.terminate()));
-    }
+    const statuses = await race(file, account, requests);
+    expect([...statuses].sort()).toEqual(['accepted', 'stale']);
+    const stale = requests[statuses.indexOf('stale')];
+    expect(server.commit(account, { ...stale, revision: 2 }).status).toBe(
+      'blocked',
+    );
+    const current = server.read(account);
+    expect(current.revision).toBe(2);
+    expect(measure(current.shared)).toBe(36_000_000);
+    expect(
+      current.shared.notes
+        .slice(0, 2)
+        .map((n) => n.markdown.length)
+        .sort(),
+    ).toEqual([0, 200_000]);
   },
 );

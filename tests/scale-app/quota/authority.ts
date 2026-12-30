@@ -1,4 +1,5 @@
 // Synthetic service boundary. Only this authority owns the shared database.
+import { FirstPublication, wire, write } from './publication';
 import { createHash } from 'node:crypto';
 import type { DatabaseSync } from 'node:sqlite';
 import { directEntries } from '../../../src/lib/domain/hierarchy';
@@ -84,23 +85,6 @@ export function usage(bytes: number) {
           ? 'approaching'
           : 'normal';
   return { bytes, level };
-}
-
-// Select shared fields explicitly. Device state must never enter storage or receipts.
-function wire({
-  epoch,
-  notes,
-  orders,
-  purges,
-  groupRow,
-}: SharedEnvelope): SharedEnvelope {
-  return {
-    epoch,
-    notes,
-    orders,
-    purges,
-    ...(groupRow !== undefined && { groupRow }),
-  };
 }
 
 // JSON.parse can produce Infinity for 1e999. Never let serialization coerce
@@ -190,6 +174,7 @@ function fingerprint(req: Request, serialized?: string) {
 
 export class Authority {
   private readonly db: DatabaseSync;
+  readonly first: FirstPublication;
   constructor(db: DatabaseSync) {
     this.db = db;
     db.exec(`
@@ -204,14 +189,41 @@ export class Authority {
         PRIMARY KEY(account, id)
       ) STRICT;
     `);
+    // FirstPublication holds the same write lock across candidate removal,
+    // account creation, validated publication, and receipt insertion.
+    this.first = new FirstPublication(
+      db,
+      maximum,
+      (account, id, shared, proof) => {
+        const request: Request = {
+          account,
+          id,
+          epoch: shared.epoch,
+          revision: 0,
+          change: { kind: 'publish', shared },
+        };
+        validateAttempt(request);
+        this.create(account, shared.epoch);
+        if (this.apply(account, request, proof).status !== 'accepted')
+          throw Error('First publication failed.');
+      },
+    );
   }
 
   create(account: string, epoch: string) {
     if (!validKey(account)) throw Error('Invalid account.');
     projectLibrary([], [], [], epoch);
-    this.db
-      .prepare('INSERT INTO libraries VALUES (?, 0, ?)')
-      .run(account, sharedKey({ epoch, notes: [], orders: [], purges: [] }));
+    const result = this.db
+      .prepare(
+        `INSERT INTO libraries SELECT ?,0,? WHERE NOT EXISTS
+      (SELECT 1 FROM first_parts WHERE account=?)`,
+      )
+      .run(
+        account,
+        sharedKey({ epoch, notes: [], orders: [], purges: [] }),
+        account,
+      );
+    if (result.changes !== 1) throw Error('First publication in progress.');
   }
 
   read(actor: string) {
@@ -232,18 +244,10 @@ export class Authority {
   commit(actor: string, req: Request) {
     if (actor !== req.account) throw Error('Wrong account.');
     validateAttempt(req);
-    this.db.exec('BEGIN IMMEDIATE');
-    try {
-      const result = this.apply(actor, req);
-      this.db.exec('COMMIT');
-      return result;
-    } catch (error) {
-      if (this.db.isTransaction) this.db.exec('ROLLBACK');
-      throw error;
-    }
+    return write(this.db, () => this.apply(actor, req));
   }
 
-  private apply(actor: string, req: Request) {
+  private apply(actor: string, req: Request, firstProof?: string) {
     const { revision, shared, bytes, level } = this.read(actor);
     if (req.epoch !== shared.epoch) throw Error('Wrong epoch.');
     const current = { revision, bytes, level };
@@ -251,7 +255,7 @@ export class Authority {
       req.change.kind === 'publish'
         ? sharedKey(wire(req.change.shared))
         : undefined;
-    const proof = fingerprint(req, encoded);
+    const proof = firstProof ?? fingerprint(req, encoded);
     const receipt = this.db
       .prepare(
         'SELECT fingerprint,revision FROM receipts WHERE account=? AND id=?',

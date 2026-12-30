@@ -6,8 +6,11 @@ const { file, account, request } = workerData;
 const db = new DatabaseSync(file);
 const server = new Authority(db);
 parentPort!.once('message', () => {
-  const result = server.commit(account, request);
+  const result =
+    'change' in request
+      ? server.commit(account, request).status
+      : server.first.publish(account, request);
   db.close();
-  parentPort!.postMessage(result.status);
+  parentPort!.postMessage(result);
 });
 parentPort!.postMessage('ready');
