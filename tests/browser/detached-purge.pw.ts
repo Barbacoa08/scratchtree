@@ -9,6 +9,9 @@ for (const scenario of [
   'edit',
   'color',
   'clean',
+  'done',
+  'restored',
+  'replaced',
   'unrelated',
   'purged',
   'draft',
@@ -36,17 +39,19 @@ for (const scenario of [
       },
       { scenario, days90 },
     );
-    const applies = scenario === 'clean' || scenario === 'unrelated';
-    const rejected = scenario === 'edit' || scenario === 'color';
+    const applies = ['clean', 'unrelated', 'color', 'done', 'edit'].includes(
+      scenario,
+    );
+    const rejected = scenario === 'restored' || scenario === 'replaced';
     for (const result of results)
       expect(result).toEqual({
         source:
-          scenario === 'edit'
-            ? 'peer 📝\r\n'
-            : scenario === 'color'
-              ? 'original'
+          scenario === 'restored'
+            ? 'original'
+            : scenario === 'replaced'
+              ? 'different note'
               : null,
-        color: scenario === 'color' ? 'green' : null,
+        color: null,
         outside: scenario === 'unrelated' ? 'outside' : 'unrelated',
         purged: rejected ? 0 : 2,
         exactMarkers: true,

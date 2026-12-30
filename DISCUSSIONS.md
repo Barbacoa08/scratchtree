@@ -40,6 +40,8 @@ The current picker offers nine fixed colors and Reset. Decide whether arbitrary 
 
 ## Trash purge
 
+**Accepted.** When a signed-out device rejoins, an explicit permanent deletion takes priority over a competing saved edit to the same notes in Trash, including changes to text, completion, or color. Check the original identity and tree structure against the pulled library. Refuse stale requests when the target was restored, replaced, or moved, or its subtree changed. Preserve unconfirmed input for recovery without bringing a deleted note back. A normal permanent deletion does not create a safety backup.
+
 **Accepted.** Notes become eligible for automatic permanent deletion after more than 180 days in Trash. Preserve each descendant’s retention window and use the saved dates after a backup restore. Local-only notes catch up when opened. A Netlify Scheduled Function runs the synced sweep directly, and a Cronitor heartbeat reports a failed or missed run. Keep manual Delete in Trash available. [Configuration and verification](docs/TRASH-MAINTENANCE.md)
 
 ## Accounts and synchronization

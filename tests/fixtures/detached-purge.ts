@@ -20,7 +20,16 @@ function device() {
 // Model a completed pull with an independent IndexedDB and a known baseline.
 // Reconcile real journal entries, adopt the result, and reopen the new cache.
 export async function exercise(
-  scenario: 'edit' | 'color' | 'clean' | 'unrelated' | 'purged' | 'draft',
+  scenario:
+    | 'edit'
+    | 'color'
+    | 'done'
+    | 'replaced'
+    | 'restored'
+    | 'clean'
+    | 'unrelated'
+    | 'purged'
+    | 'draft',
   advance: () => void,
 ) {
   const a = device(),
@@ -86,6 +95,14 @@ export async function exercise(
       await b.repo.purgeItem(purge);
     } else {
       await a.repo.purgeItem(purge);
+      if (scenario === 'done') await b.repo.setItemDone(child, true);
+      if (scenario === 'restored') await b.repo.restoreItem(parent);
+      if (scenario === 'replaced') {
+        await b.db.notes.update([epoch, child], {
+          createdAt: 2,
+          markdown: 'different note',
+        });
+      }
       if (scenario === 'color') await b.repo.setItemColor(parent, 'green');
       if (scenario === 'edit') await edit(b.repo, child, 'peer 📝\r\n');
       if (scenario === 'unrelated') await edit(b.repo, other, 'outside');
@@ -126,7 +143,7 @@ export async function exercise(
       exactMarkers: [parent, child].every(
         (id) =>
           library.purgedIds.includes(id) ===
-            (scenario !== 'edit' && scenario !== 'color') &&
+            (scenario !== 'replaced' && scenario !== 'restored') &&
           saved.purges.some((row) => row.id === id && row.epoch === epoch) ===
             library.purgedIds.includes(id),
       ),
