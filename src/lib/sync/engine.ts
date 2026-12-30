@@ -20,6 +20,7 @@ import {
   historyMatches,
 } from '../domain/workspace-history';
 import { liveQuery } from 'dexie';
+import { refreshCredentials } from './account-token';
 import type { ScratchtreeDatabase } from './database';
 import type { DexieRepository } from './repository';
 import { LibraryCapacityError } from './backup';
@@ -146,6 +147,8 @@ export class SyncEngine implements SyncPort {
   private connectionRevision = 0;
   private reconnecting = false;
   private resumes = 0;
+  private pullQueued = false;
+  private attemptedExpiry?: number;
   private offlineTimer?: ReturnType<typeof setTimeout>;
   private receiptTimer?: ReturnType<typeof setTimeout>;
   private deliveryTimer?: ReturnType<typeof setTimeout>;
@@ -234,36 +237,83 @@ export class SyncEngine implements SyncPort {
         // A window can receive both focus and visibility events on return.
         // Blur or hide cancels a queued pull and permits a new one, even
         // while an older pull is finishing on the session lifecycle queue.
-        let arrival: object | undefined;
+        let arrival: object | 'offline' | undefined;
+        let renewing: object | undefined;
         const leave = () => {
           arrival = undefined;
+          this.pullQueued = false;
+        };
+        // The browser's offline event and the SDK rejection can arrive in
+        // either order, and connectivity may already be back at settlement.
+        const recordInterruption = () => {
+          if (!navigator.onLine && renewing) {
+            this.attemptedExpiry = undefined;
+            if (arrival === renewing) arrival = 'offline';
+          }
+        };
+        const recheckQuiet = () => {
+          if (this.state.state === 'offline' || this.state.quiet)
+            this.schedule();
         };
         const resume = () => {
           if (inBackground()) return leave();
           this.resumes++;
           const pull = this.options.pullOnResume;
-          if (pull && !arrival) {
+          const reconnect = arrival === 'offline' && navigator.onLine;
+          if (pull && (!arrival || reconnect)) {
             const current = (arrival = {});
+            let checkingConnection = reconnect;
+            this.pullQueued = true;
             void this.options
               .serialize(async () => {
-                if (
-                  this.closed ||
-                  arrival !== current ||
-                  inBackground() ||
-                  navigator.onLine === false
-                )
+                if (this.closed || arrival !== current) return;
+                this.pullQueued = false;
+                if (inBackground()) return;
+                if (navigator.onLine === false) {
+                  arrival = 'offline';
+                  recheckQuiet();
                   return;
-                await pull();
+                }
+                // A background check can be ahead of this pull on the queue.
+                // Recheck even if the SDK emits no event or focus leaves mid-pull.
+                const user = this.options.db.cloud.currentUser.getValue();
+                const expiry = user.accessTokenExpiration?.getTime();
+                if (
+                  expiry !== undefined &&
+                  expiry <= (this.options.now?.() ?? Date.now())
+                ) {
+                  checkingConnection = true;
+                  this.attemptedExpiry = expiry;
+                  renewing = current;
+                }
+                // Confirmation uses the same queue, so this check runs
+                // after the bounded pull, including when it rejects.
+                if (checkingConnection) this.checkConnection();
+                else recheckQuiet();
+                try {
+                  await pull();
+                } finally {
+                  recordInterruption();
+                  renewing = undefined;
+                }
               })
               .catch(() => {
-                if (!this.closed && arrival === current && !inBackground())
+                if (
+                  !checkingConnection &&
+                  !this.closed &&
+                  arrival === current &&
+                  !inBackground()
+                )
                   this.checkConnection();
               });
-          }
-          if (this.state.state === 'offline' || this.state.quiet)
-            this.schedule();
+          } else if (!pull) recheckQuiet();
         };
-        const networkChanged = () => this.checkConnection();
+        const networkChanged = () => {
+          recordInterruption();
+          if (arrival === 'offline' && navigator.onLine && !inBackground())
+            return resume();
+          this.checkConnection();
+        };
         window.addEventListener('blur', leave);
         window.addEventListener('focus', resume);
         document.addEventListener('visibilitychange', resume);
@@ -325,10 +375,15 @@ export class SyncEngine implements SyncPort {
       return;
     }
     this.scheduled = true;
-    this.rerun = false;
     let more = false;
     void this.options
-      .serialize(() => this.confirm('automatic'))
+      .serialize(() => {
+        // This turn observes all events queued before it starts, including
+        // SDK status changes during a foreground pull. Only later events
+        // need another confirmation.
+        this.rerun = false;
+        return this.confirm('automatic');
+      })
       .then((value) => {
         more = value;
       })
@@ -465,18 +520,54 @@ export class SyncEngine implements SyncPort {
     if (this.baseline?.shared.epoch !== currentEpoch) this.baseline = null;
     const user = db.cloud.currentUser.getValue(),
       databaseUrl = db.cloud.options?.databaseUrl;
+    const now = this.options.now?.() ?? Date.now();
+    const expiry = user.accessTokenExpiration?.getTime();
+    const deferExpiry = (at: number) => {
+      if (
+        trigger !== 'automatic' ||
+        (!inBackground() && !this.pullQueued) ||
+        !this.options.pullOnResume ||
+        !databaseUrl ||
+        !user.accessToken ||
+        expiry === undefined ||
+        !Number.isFinite(expiry) ||
+        expiry > at ||
+        expiry === this.attemptedExpiry ||
+        !refreshCredentials(user, at)
+      )
+        return false;
+      // Preserve any actionable warning until the normal foreground pull
+      // can renew access and confirm a fresh shared view.
+      this.baseline = null;
+      this.reconnecting = true;
+      if (this.state.state !== 'needs-sync')
+        publish({
+          state: 'syncing',
+          quiet: true,
+          pending: local.pendingCount > 0,
+          detail: null,
+          recoveries,
+        });
+      return true;
+    };
+    if (deferExpiry(now)) return;
     if (
       !user.isLoggedIn ||
       !user.accessToken ||
-      !user.accessTokenExpiration ||
-      !Number.isFinite(+user.accessTokenExpiration) ||
-      +user.accessTokenExpiration <= (this.options.now?.() ?? Date.now()) ||
+      expiry === undefined ||
+      !Number.isFinite(expiry) ||
+      expiry <= now ||
       !databaseUrl
     ) {
       publish({
         state: 'needs-sync',
         issue: 'syncSignIn',
-        detail: 'Sign in to confirm shared notes.',
+        detail:
+          expiry !== undefined &&
+          expiry === this.attemptedExpiry &&
+          user.isLoggedIn
+            ? 'Retry sync. If it still fails, sign out and sign back in.'
+            : 'Sign in to confirm shared notes.',
         recoveries,
       });
       return;
@@ -990,6 +1081,24 @@ export class SyncEngine implements SyncPort {
             : error instanceof ConfirmationInterrupted
               ? 'syncNetwork'
               : 'syncFailed';
+      // Only the credential used by the failed request was rejected.
+      if (issue === 'syncSignIn' && trigger === 'automatic') {
+        const current = db.cloud.currentUser.getValue();
+        const at = this.options.now?.() ?? Date.now();
+        if (current.accessToken === options.token) {
+          if (deferExpiry(at)) return;
+        } else if (
+          current.isLoggedIn &&
+          current.userId === user.userId &&
+          current.accessToken &&
+          current.accessTokenExpiration &&
+          +current.accessTokenExpiration > at &&
+          expiry <= at
+        ) {
+          this.checkConnection();
+          return;
+        }
+      }
       publish({
         state: 'needs-sync',
         issue,

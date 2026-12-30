@@ -6,7 +6,7 @@ import type { RemoteBuffer, Repository } from '../platform/workspace';
 import type { WorkspaceController } from '../workspace/controller';
 import { CloudAuthController, type AuthHost } from './auth';
 import { createAccountPreflight } from './account-preflight';
-import { renewAccountToken } from './account-token';
+import { refreshCredentials, renewAccountToken } from './account-token';
 import { ScratchtreeDatabase, type DatabaseOptions } from './database-core';
 import { DexieRepository } from './repository';
 import { SyncEngine } from './engine';
@@ -1322,6 +1322,41 @@ export class PersistentSession {
     this.preservingSwitch = undefined;
     this.bind(repo);
   }
+  private async pullOnReturn(db: ScratchtreeDatabase, subject: string) {
+    const user = db.cloud.currentUser.getValue();
+    const now = Date.now();
+    const pull = () => db.cloud.sync({ purpose: 'pull', wait: true });
+    const timeout = 'Sync timed out.';
+    if (
+      !user.accessTokenExpiration ||
+      +user.accessTokenExpiration > now ||
+      !refreshCredentials(user, now)
+    ) {
+      await this.bound(pull(), timeout);
+      return;
+    }
+    // Dexie publishes the renewed login and completed pull through independent
+    // observables. Give both the same deadline and release on rejection.
+    let finish!: () => void;
+    const renewed = new Promise<void>((resolve) => {
+      finish = resolve;
+    });
+    const subscription = db.cloud.currentUser.subscribe((next) => {
+      if (
+        !next.isLoggedIn ||
+        next.userId !== subject ||
+        (next.accessToken &&
+          next.accessTokenExpiration &&
+          +next.accessTokenExpiration > Date.now())
+      )
+        finish();
+    });
+    try {
+      await this.bound(Promise.all([pull(), renewed]), timeout);
+    } finally {
+      subscription.unsubscribe();
+    }
+  }
   // Reopening transport serves the same view, including any unfinished controller preservation.
   private bind(repo: DexieRepository) {
     this.engine?.close();
@@ -1357,10 +1392,7 @@ export class PersistentSession {
                   Date.now() >= this.grantDeadline)
               )
                 return;
-              await this.bound(
-                repo.db.cloud.sync({ purpose: 'pull', wait: true }),
-                'Sync timed out.',
-              );
+              await this.pullOnReturn(repo.db, subject);
             }
           : undefined,
       beforeUpToDate: this.accountService

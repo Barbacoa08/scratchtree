@@ -80,6 +80,8 @@ export async function run(which: string) {
     stagingOffline;
   let entitled = !stagingRestart;
   let offline = false;
+  let confirmationError: (() => Promise<Response>) | undefined;
+  let notifyUser: () => void;
   const firstOfflineStatus = latch();
   let billingState: 'trial' | 'paid' | 'grace' | 'lifetime' = 'trial';
   let failPausedOpen = false;
@@ -143,6 +145,10 @@ export async function run(which: string) {
       if (!opts.automaticSync) controlled = db;
       else if (controlled) onReopen?.(controlled, db);
       const authListeners = new Set<(user: UserLogin) => void>();
+      if (opts.automaticSync)
+        notifyUser = () => {
+          for (const listener of authListeners) listener(profileUser);
+        };
       const api = {
         currentUser: {
           getValue: () => profileUser,
@@ -410,6 +416,7 @@ export async function run(which: string) {
           });
         }
         if (serveConfirmation) {
+          if (confirmationError) return confirmationError();
           const path = new URL(String(url)).pathname.split('/');
           // The synthetic account uses its shared tables as the server.
           // Single-row confirmation reads must return the requested row.
@@ -568,28 +575,233 @@ export async function run(which: string) {
       if (foreground) {
         // Up to date is published before the startup confirmation queue drains.
         // Keep the synthetic idle clock from interrupting that unrelated work.
-        const pollDeadline = performance.now() + 2500;
-        for (;;) {
-          await s['lifecycle'](async () => {});
-          const engine = s['engine'];
-          if (!engine['scheduled'] && !engine['active'] && !engine['rerun']) {
-            assert(
-              engine['state'].state === 'up-to-date',
-              'the idle scenario begins with confirmed shared notes',
-            );
-            break;
+        const settle = async () => {
+          const pollDeadline = performance.now() + 2500;
+          for (;;) {
+            await s['lifecycle'](async () => {});
+            const engine = s['engine'];
+            if (!engine['scheduled'] && !engine['active'] && !engine['rerun'])
+              return;
+            if (performance.now() >= pollDeadline)
+              throw Error('Confirmation did not settle.');
+            await new Promise((resolve) => setTimeout(resolve, 10));
           }
-          // The enclosing test and confirmation deadlines also bound the barrier.
-          if (performance.now() >= pollDeadline)
-            throw Error('Initial confirmation did not settle.');
-          await new Promise((resolve) => setTimeout(resolve, 10));
-        }
-        const before = pulls;
+        };
+        await settle();
+        const status = () => s['engine']['state'];
+        assert(
+          status().state === 'up-to-date',
+          'the idle scenario begins with confirmed shared notes',
+        );
         const advance = (
           window as Window & {
             advanceClock?(ms: number): Promise<void>;
           }
         ).advanceClock;
+        if (which.startsWith('foreground-renew')) {
+          let focused = false;
+          Object.defineProperty(document, 'hasFocus', {
+            configurable: true,
+            value: () => focused,
+          });
+          const changeFocus = (next: boolean) => {
+            focused = next;
+            window.dispatchEvent(new Event(next ? 'focus' : 'blur'));
+          };
+          try {
+            const warning = which === 'foreground-renew-warning';
+            if (warning) {
+              confirmationError = async () =>
+                new Response(null, { status: 503 });
+              for (const completion of syncCompletions) completion();
+              await settle();
+              assert(
+                status().issue === 'syncUnavailable',
+                'a genuine service error is visible',
+              );
+              confirmationError = undefined;
+            }
+            changeFocus(false);
+            const collections = fullReads;
+            const last = status().lastConfirmed,
+              reads = fetches,
+              initialPulls = pulls;
+            const seen: SyncState[] = [];
+            const stop = s.sync.subscribe((value) => seen.push(value));
+            const expiredGrant = which === 'foreground-renew-expired-grant';
+            Object.assign(user, {
+              accessTokenExpiration: new Date(Date.now() - 1),
+              refreshToken: 'synthetic-refresh',
+              refreshTokenExpiration: new Date(
+                Date.now() + (expiredGrant ? -1 : 60000),
+              ),
+              nonExportablePrivateKey: { extractable: false },
+            });
+            const replaced = which === 'foreground-renew-replaced';
+            const inflight = replaced || which === 'foreground-renew-inflight';
+            const unauthorized = which === 'foreground-renew-unauthorized';
+            if (inflight || unauthorized) {
+              user.accessTokenExpiration = new Date(Date.now() + 1000);
+              confirmationError = async () => {
+                if (inflight) {
+                  if (!advance) throw Error('Missing foreground test clock.');
+                  await advance(1001);
+                }
+                if (replaced) {
+                  user.accessToken = 'replacement';
+                  user.accessTokenExpiration = new Date(Date.now() + 60000);
+                  notifyUser();
+                  confirmationError = undefined;
+                }
+                return new Response(null, { status: 401 });
+              };
+            }
+            const race = which === 'foreground-renew-race';
+            const reblur = which === 'foreground-renew-reblur';
+            const reject = reblur || which === 'foreground-renew-rejected';
+            const stale = which === 'foreground-renew-stale';
+            const lateOffline = which === 'foreground-renew-late-offline';
+            const reconnected = which === 'foreground-renew-reconnected';
+            const interrupted =
+              lateOffline ||
+              reconnected ||
+              which === 'foreground-renew-interrupted';
+            const disconnect = () => {
+              Object.defineProperty(navigator, 'onLine', {
+                configurable: true,
+                value: false,
+              });
+              if (!lateOffline) window.dispatchEvent(new Event('offline'));
+            };
+            deliver = async () => {
+              if (interrupted && pulls === initialPulls + 1) {
+                disconnect();
+                if (reconnected) {
+                  Reflect.deleteProperty(navigator, 'onLine');
+                  window.dispatchEvent(new Event('online'));
+                }
+                throw Error('Offline during renewal');
+              }
+              if (reblur) changeFocus(false);
+              if (reject) {
+                // The SDK can report sync activity while the pull still owns the queue.
+                for (const completion of syncCompletions) completion();
+                throw Error('Synthetic renewal rejected');
+              }
+              const renew = () => {
+                user.accessTokenExpiration = new Date(Date.now() + 60000);
+                notifyUser();
+              };
+              if (which === 'foreground-renew-delayed') setTimeout(renew, 80);
+              else if (!stale) renew();
+            };
+            for (const completion of syncCompletions) completion();
+            if (!race) {
+              await settle();
+              confirmationError = undefined;
+              if (replaced) {
+                assert(
+                  status().state === 'up-to-date' &&
+                    fullReads > collections &&
+                    !seen.some((x) => x.state === 'needs-sync'),
+                  'a stale rejection rechecks the renewed login without a warning',
+                );
+                stop();
+                return 'ok';
+              }
+              if (unauthorized) {
+                assert(
+                  status().state === 'needs-sync' &&
+                    status().issue === 'syncSignIn',
+                  'a rejected unexpired token stays actionable',
+                );
+                stop();
+                return 'ok';
+              }
+              assert(
+                fetches === reads + Number(inflight) &&
+                  pulls === initialPulls &&
+                  status().lastConfirmed === last,
+                'no expired credential sent or new confirmation claimed',
+              );
+              if (warning) {
+                assert(
+                  status().issue === 'syncUnavailable',
+                  'renewable expiry preserves an existing service warning',
+                );
+                stop();
+                return 'ok';
+              }
+              if (expiredGrant) {
+                assert(
+                  status().state === 'needs-sync' &&
+                    status().issue === 'syncSignIn',
+                  'expired refresh credentials require sign-in immediately',
+                );
+                stop();
+                return 'ok';
+              }
+              assert(
+                status().state === 'syncing' &&
+                  status().quiet &&
+                  !seen.some((x) => x.state === 'needs-sync'),
+                'renewable background expiry stays quiet',
+              );
+            }
+            const disconnected = which === 'foreground-renew-offline';
+            if (disconnected) disconnect();
+            changeFocus(true);
+            await settle();
+            if (disconnected || (interrupted && !reconnected)) {
+              assert(
+                pulls === initialPulls + Number(interrupted) &&
+                  status().state === 'offline',
+                'offline return waits for connectivity',
+              );
+              if (lateOffline) window.dispatchEvent(new Event('offline'));
+              Reflect.deleteProperty(navigator, 'onLine');
+              window.dispatchEvent(new Event('online'));
+              await settle();
+            }
+            assert(
+              pulls === initialPulls + 1 + Number(interrupted),
+              'one return pull attempts renewal per connected return',
+            );
+            if (reject || stale) {
+              assert(
+                status().state === 'needs-sync' &&
+                  !status().quiet &&
+                  status().issue === 'syncSignIn' &&
+                  status().detail ===
+                    'Retry sync. If it still fails, sign out and sign back in.' &&
+                  status().lastConfirmed === last &&
+                  fetches === reads,
+                'failed renewal surfaces a sign-in warning without confirming',
+              );
+              assert(
+                seen.filter((x) => x.issue === 'syncSignIn').length === 1,
+                'one failed pull yields one sign-in warning',
+              );
+            } else {
+              assert(
+                status().state === 'up-to-date' &&
+                  fetches > reads &&
+                  !seen.some((x) => x.state === 'needs-sync'),
+                'renewal confirms without flashing a sign-in warning',
+              );
+              assert(
+                fullReads > collections,
+                'renewal requires a fresh shared view, even within the same epoch',
+              );
+            }
+            stop();
+            return 'ok';
+          } finally {
+            Reflect.deleteProperty(document, 'hasFocus');
+            Reflect.deleteProperty(navigator, 'onLine');
+          }
+        }
+        const before = pulls;
         if (!advance) throw Error('Missing foreground test clock.');
         await advance(181000);
         assert(pulls === before, 'no periodic pull during inactivity');
