@@ -67,7 +67,7 @@ export interface StagingBillingPort {
   refresh(): Promise<void>;
   resumeSetup(): Promise<void>;
   cancelEarly(id: string): Promise<void>;
-  checkout(quote: CheckoutQuote): Promise<string>;
+  checkout(quote: CheckoutQuote, stillEligible: () => boolean): Promise<string>;
   manage(): Promise<string>;
 }
 

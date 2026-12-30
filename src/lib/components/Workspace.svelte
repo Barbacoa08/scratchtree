@@ -2,6 +2,9 @@
   import { SearchPreviews } from '../workspace/search-preview';
   import { siblingOrder, streamSiblings } from '../workspace/window';
   import { observeActivity } from '../diagnostics/workspace-activity';
+  import StorageView from './StorageView.svelte';
+  import { storageDisplay, STORAGE_LIMIT } from '../sync/storage-usage';
+  import { readSavedUsage, type SavedUsage } from '../domain/saved-usage';
   import HelpPanel from './HelpPanel.svelte';
   import DiagnosticsPanel from './DiagnosticsPanel.svelte';
   import * as health from '../diagnostics/runtime';
@@ -152,7 +155,8 @@
     authenticated: false,
     configured: false,
   });
-  let syncState = $state<SyncState>({
+  // Session scope is an identity token shared across status publications.
+  let syncState = $state.raw<SyncState>({
     state: 'local-only',
     lastConfirmed: null,
     detail: null,
@@ -1425,10 +1429,114 @@
   });
   let windowClosePending = $state(false);
   let billingOpen = $state(false);
+  let storageOpen = $state(false);
+  const localCatalog =
+    import.meta.env.MODE === 'public-web-catalog' ||
+    import.meta.env.MODE === 'native-catalog';
+  // The ordinary V8 editor cannot yet honor a 36 MB plan. Show actual
+  // measurements there and exercise the proposed terms only in test builds.
+  const showAllowance =
+    localCatalog ||
+    import.meta.env.DEV ||
+    import.meta.env.MODE === 'public-web-staging' ||
+    import.meta.env.MODE === 'native-sync-probe';
+  const showStorage = $derived(
+    localCatalog || (!!auth && authState.configured),
+  );
+  let measured = $state.raw<{
+    snapshot: typeof savedSnapshot;
+    usage?: SavedUsage;
+    withTrash: boolean;
+  }>();
+  $effect(() => {
+    if (
+      !showStorage ||
+      !viewState.loaded ||
+      (!storageOpen && (localCatalog || !authState.authenticated))
+    )
+      return;
+    const snapshot = savedSnapshot;
+    const withTrash = storageOpen;
+    let active = true;
+    void readSavedUsage(snapshot, withTrash).then((usage) => {
+      if (active) measured = { snapshot, usage, withTrash };
+    });
+    return () => {
+      active = false;
+    };
+  });
+  // A pending measurement must never authorize checkout for a different snapshot.
+  const usage = $derived(
+    measured?.snapshot === savedSnapshot ? measured.usage : undefined,
+  );
+  const storageSignedIn = $derived(
+    authState.authenticated && authState.phase === 'signed-in',
+  );
+  const confirmedBytes = $derived.by(() => {
+    const sample = syncState.confirmedStorage;
+    if (savedSnapshot.window && savedSnapshot.window.epoch !== sample?.epoch)
+      return null;
+    return sample?.bytes ?? null;
+  });
+  // Keep the warning until the smaller library has actually been confirmed.
+  let overLimit = $state.raw<{
+    scope?: object;
+    prior?: SyncState['confirmedStorage'];
+  }>();
+  $effect(() => {
+    if (
+      !storageSignedIn ||
+      (overLimit && overLimit.scope !== syncState.scope)
+    ) {
+      overLimit = undefined;
+    }
+    if (!storageSignedIn || !usage) return;
+    if (usage.localBytes > STORAGE_LIMIT) {
+      // Capture the prior receipt once. The new confirmation may arrive
+      // before the controller publishes its smaller snapshot.
+      if (!overLimit)
+        overLimit = {
+          scope: syncState.scope,
+          prior: syncState.confirmedStorage,
+        };
+    } else if (
+      overLimit &&
+      syncState.confirmedStorage !== overLimit.prior &&
+      syncState.state === 'up-to-date' &&
+      !syncState.pending &&
+      confirmedBytes === usage.localBytes
+    ) {
+      overLimit = undefined;
+    }
+  });
+  const storage = $derived(
+    storageDisplay(
+      usage,
+      storageSignedIn,
+      confirmedBytes,
+      !!overLimit && overLimit.scope === syncState.scope,
+      syncState.pending,
+    ),
+  );
+  let dismissal = $state.raw<{
+    stage: typeof storage.stage;
+    scope: object | undefined;
+  }>();
+  $effect(() => {
+    if (
+      !storage.signedIn ||
+      (storage.stage !== 'unknown' &&
+        usage &&
+        dismissal?.stage !== storage.stage)
+    )
+      dismissal = undefined;
+  });
+
   const stagedSetup = $derived(!!billing && authState.phase === 'syncing');
   let diagnosticsOpen = $state(false);
   let workspaceModal = $derived(
     diagnosticsOpen ||
+      storageOpen ||
       !!overflow ||
       !!viewState.preview ||
       !!groupPicker ||
@@ -3964,9 +4072,26 @@
             {@render webActions()}
           </div>
         {/if}
+        {#if showStorage}
+          <StorageView
+            {storage}
+            {localCatalog}
+            {showAllowance}
+            localKnown={!!usage}
+            trashKnown={!!usage && !!measured?.withTrash}
+            blocked={operationBlocked && !storageOpen}
+            dismissed={dismissal?.stage === storage.stage &&
+              dismissal.scope === syncState.scope}
+            ondismiss={() =>
+              (dismissal = { stage: storage.stage, scope: syncState.scope })}
+            onmodalchange={(open) => (storageOpen = open)}
+          />
+        {/if}
         {#if billing && authState.authenticated}
           <StagingAccount
             {billing}
+            {showAllowance}
+            savedMarkdownBytes={usage?.localBytes}
             blocked={operationBlocked}
             onmodalchange={(open) => (billingOpen = open)}
           />

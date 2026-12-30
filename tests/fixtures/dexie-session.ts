@@ -1292,13 +1292,35 @@ export async function run(which: string) {
         const unsubscribe = s.observeDesktopUpdateAccess((receipt) =>
           receipts.push(receipt?.paidUntil),
         );
-        await billing.checkout({
-          mode: 'deferred',
-          offer: 'standard-monthly',
-          dueTodayCents: 0,
-          firstChargeAt: new Date(end).toISOString(),
-          cancelBefore: new Date(end - 1800000).toISOString(),
-        });
+        if (which === 'staging-early-payment') {
+          let eligible = true;
+          const queued = billing.checkout(
+            {
+              mode: 'deferred',
+              offer: 'standard-monthly',
+              dueTodayCents: 0,
+              firstChargeAt: new Date(end).toISOString(),
+              cancelBefore: new Date(end - 1800000).toISOString(),
+            },
+            () => eligible,
+          );
+          eligible = false;
+          await refuses(queued, 'stale checkout was sent');
+          assert(
+            !scheduled,
+            'a queued purchase cannot dispatch after its storage sample changed',
+          );
+        }
+        await billing.checkout(
+          {
+            mode: 'deferred',
+            offer: 'standard-monthly',
+            dueTodayCents: 0,
+            firstChargeAt: new Date(end).toISOString(),
+            cancelBefore: new Date(end - 1800000).toISOString(),
+          },
+          () => true,
+        );
         // An offline second device may still have only the initial trial grant.
         if (which !== 'first-payment-offline') await billing.refresh();
         assert(
@@ -1609,12 +1631,15 @@ export async function run(which: string) {
       );
       assert(pulls === pullsBeforePause, 'the paused editor does not pull');
       assert(
-        (await billing.checkout({
-          offer: 'standard-monthly',
-          mode: 'immediate',
-          dueTodayCents: 200,
-          firstChargeAt: null,
-        })) === 'https://account.example.invalid/payments/#synthetic',
+        (await billing.checkout(
+          {
+            offer: 'standard-monthly',
+            mode: 'immediate',
+            dueTodayCents: 200,
+            firstChargeAt: null,
+          },
+          () => true,
+        )) === 'https://account.example.invalid/payments/#synthetic',
         'expired account can access checkout',
       );
       const buyer = updateReceipts.at(-1)?.account;

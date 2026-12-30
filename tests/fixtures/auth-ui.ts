@@ -189,6 +189,24 @@ export function install() {
     authUiFixture: {
       setAuth,
       setSync,
+      async setStorageUsage(localBytes: number | undefined, trashBytes = 0) {
+        const { attachSavedUsage } =
+          await import('../../src/lib/domain/saved-usage');
+        const { repo, controller } = (window as any).__test;
+        const original = repo.loadWorkspace;
+        repo.loadWorkspace = async () => {
+          const snapshot = await original.call(repo);
+          attachSavedUsage(snapshot, () =>
+            localBytes === undefined ? undefined : { localBytes, trashBytes },
+          );
+          return snapshot;
+        };
+        try {
+          await controller.start();
+        } finally {
+          repo.loadWorkspace = original;
+        }
+      },
       setGrant(patch: Partial<StagingGrant>) {
         currentGrant = { ...currentGrant, ...patch };
         for (const listener of grantListeners) listener(currentGrant);

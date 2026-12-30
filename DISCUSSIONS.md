@@ -60,6 +60,14 @@ For a verified scheduled subscription, keep sync available while the first charg
 
 Use available Dexie evaluation days for new accounts. A trusted scheduled first payment, verified paid coverage, or renewal grace qualifies for a production seat. Bridge exhausted evaluation time during eligible setup or a promised trial. Keep access through a canceled trial. Only return a seat after coverage clearly ends and Scratchtree can prove it assigned that seat. Preserve the recorded evaluation balance and independently managed accounts. [Seat operations](deploy/seats/README.md) are isolated from billing and note synchronization.
 
+### Saved text and sync storage
+
+**Accepted for the new storage architecture.** Measure the UTF-8 bytes of saved Markdown, including tree text and retained Trash. Exclude drafts, recovery, and sync metadata. One MB is 1,000,000 bytes. Sync includes 32 MB plus 4 MB at no charge without expiration. Keep technical limits separate. The existing V8 safety ceiling still applies until the replacement and recovery paths are proven.
+
+The sidebar notice is dismissible within each of the first four stages, with transitions at 28, 32, and 35 MB. Keep full (exactly 36 MB) and paused (above 36 MB) visible. A full library can be up to date. Above the allowance, preserve local editing and exports, queue outgoing work, accept safe reductions, and resume when the changes fit. Keep the warning until confirmation. Check the current local amount before starting checkout. An app check alone cannot enforce account-wide admission.
+
+**View Storage** opens a read-only dialog with local usage, the Trash share, last confirmed cloud usage when known, and the amount to free when applicable. Close is its only action. Leave backups in the sidebar. Defer cleanup tools and optional additional paid storage.
+
 ### Agreed sync account screens
 
 1. **Sign-in.** Show a numbered two-step sequence for email and code. Show only the current field. Put Change email at the left of the verification footer, styled like Cancel.

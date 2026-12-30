@@ -238,9 +238,13 @@ export class PersistentSession {
               throw inactive();
             await this.refreshGrant(true);
           }),
-        checkout: (quote) =>
-          this.paymentLink('checkout', (identity) =>
-            service.checkout(identity, quote),
+        checkout: (quote, stillEligible) =>
+          this.paymentLink(
+            'checkout',
+            (identity) => service.checkout(identity, quote),
+            () => {
+              if (!stillEligible()) throw inactive();
+            },
           ),
         manage: () =>
           this.paymentLink('manage', (identity) => service.manage(identity)),
@@ -775,11 +779,13 @@ export class PersistentSession {
     request: (
       identity: ReturnType<PersistentSession['identity']>,
     ) => Promise<string>,
+    checkAction?: () => void,
   ) {
     const grant = this.grant;
     return this.lifecycle(async () => {
       await this.restorePausedCache();
-      const identity = this.identity(this.billingDatabase());
+      // Recheck the storage sample on dispatch, including after token renewal.
+      const identity = this.identity(this.billingDatabase(), checkAction);
       const current = this.grant;
       // A background status check may have returned an equivalent reservation
       // while Manage waited in the queue. Checkout still needs the exact quote.

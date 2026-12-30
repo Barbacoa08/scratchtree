@@ -10,6 +10,11 @@
   import SyncPlanPicker from './SyncPlanPicker.svelte';
   import { openExternal } from '../platform/actions';
   import {
+    formatStorage,
+    INCLUDED_STORAGE,
+    STORAGE_LIMIT,
+  } from '../sync/storage-usage';
+  import {
     checkingFirstPayment,
     type StagingBillingPort,
     type StagingGrant,
@@ -20,10 +25,14 @@
   let {
     billing,
     blocked,
+    savedMarkdownBytes,
+    showAllowance,
     onmodalchange,
   }: {
     billing: StagingBillingPort;
     blocked: boolean;
+    savedMarkdownBytes: number | undefined;
+    showAllowance: boolean;
     onmodalchange: (open: boolean) => void;
   } = $props();
 
@@ -57,7 +66,19 @@
       : 0,
   );
   const mayCancel = $derived(!!grant?.earlyId && cancelUntil > serverNow);
-  let handoff = $state<{ url: string; label: string }>();
+  // A checkout link belongs to the measurement used to prepare it.
+  const checkoutUsage = $derived({ bytes: savedMarkdownBytes });
+  const shortfall = $derived(
+    checkoutUsage.bytes === undefined
+      ? undefined
+      : Math.max(0, checkoutUsage.bytes - STORAGE_LIMIT),
+  );
+  const checkoutAllowed = $derived(!!view?.canCheckout && shortfall === 0);
+  let handoff = $state.raw<{
+    url: string;
+    label: string;
+    usage?: typeof checkoutUsage;
+  }>();
   let body = $state<HTMLDivElement>();
   let trigger: HTMLButtonElement;
   let openPaymentButton = $state<HTMLButtonElement>();
@@ -65,6 +86,14 @@
   let generation = 0;
   let awaitReturn = false;
   const headingId = $props.id();
+  $effect(() => {
+    const usage = checkoutUsage;
+    if (handoff?.usage && handoff.usage !== usage) {
+      if (document.activeElement === openPaymentButton)
+        heading?.focus({ preventScroll: true });
+      handoff = undefined;
+    }
+  });
   function localTime(iso: string) {
     const date = new Date(iso);
     const zone = new Intl.DateTimeFormat().resolvedOptions().timeZone;
@@ -222,16 +251,20 @@
     });
   }
 
-  async function run<T>(pending: string, action: () => Promise<T>) {
+  async function run<T>(
+    pending: string,
+    action: () => Promise<T>,
+    acceptsResult = () => true,
+  ) {
     if (busy) return;
     const owner = generation;
     busy = pending;
     error = '';
     try {
       const result = await action();
-      if (owner === generation) return result;
+      if (owner === generation && acceptsResult()) return result;
     } catch (cause) {
-      if (owner === generation)
+      if (owner === generation && acceptsResult())
         error =
           cause instanceof Error ? cause.message : 'Try again when connected.';
     } finally {
@@ -271,10 +304,12 @@
     if (
       busy ||
       !view ||
-      (kind === 'checkout' ? !choice || !view.canCheckout : !view.canManage)
+      (kind === 'checkout' ? !choice || !checkoutAllowed : !view.canManage)
     )
       return;
     const owner = generation;
+    const usage = kind === 'checkout' ? checkoutUsage : undefined;
+    const acceptsResult = () => !usage || usage === checkoutUsage;
     const initiatingFocus = document.activeElement;
     let newerFocus = false;
     const observeFocus = (event: FocusEvent) => {
@@ -284,30 +319,40 @@
     document.addEventListener('focusin', observeFocus);
     handoff = undefined;
     try {
-      const url = await run('Preparing your payment link…', () =>
-        kind === 'checkout' && choice
-          ? billing.checkout(
-              early
-                ? {
-                    offer: choice,
-                    mode: 'deferred',
-                    firstChargeAt: end!,
-                    cancelBefore: cancelBefore(Date.parse(end!)),
-                    dueTodayCents: 0,
-                  }
-                : {
-                    offer: choice,
-                    mode: 'immediate',
-                    firstChargeAt: null,
-                    dueTodayCents: planFor(choice)!.cents,
-                  },
-            )
-          : billing.manage(),
+      const url = await run(
+        'Preparing your payment link…',
+        () =>
+          kind === 'checkout' && choice
+            ? billing.checkout(
+                early
+                  ? {
+                      offer: choice,
+                      mode: 'deferred',
+                      firstChargeAt: end!,
+                      cancelBefore: cancelBefore(Date.parse(end!)),
+                      dueTodayCents: 0,
+                    }
+                  : {
+                      offer: choice,
+                      mode: 'immediate',
+                      firstChargeAt: null,
+                      dueTodayCents: planFor(choice)!.cents,
+                    },
+                () =>
+                  open &&
+                  owner === generation &&
+                  checkoutAllowed &&
+                  acceptsResult(),
+              )
+            : billing.manage(),
+        acceptsResult,
       );
       checkDeadline();
-      if (!url || owner !== generation || choice !== offer) return;
+      if (!url || owner !== generation || choice !== offer || !acceptsResult())
+        return;
       handoff = {
         url,
+        usage,
         label:
           kind === 'checkout'
             ? 'Open checkout in browser'
@@ -317,6 +362,7 @@
       if (
         open &&
         owner === generation &&
+        acceptsResult() &&
         !newerFocus &&
         (document.activeElement === document.body ||
           document.activeElement === initiatingFocus)
@@ -330,7 +376,11 @@
   async function openPayment() {
     checkDeadline();
     const payment = handoff;
-    if (!payment) return;
+    if (
+      !payment ||
+      (payment.usage && (payment.usage !== checkoutUsage || !checkoutAllowed))
+    )
+      return;
     const launched = await run('Opening your browser…', async () => {
       await openExternal(payment.url);
       return true;
@@ -461,12 +511,12 @@
           {#if view.plan}<strong class="price">{rate(view.plan)}</strong>{/if}
         </div>
         {#if view.kind === 'trial'}
-          {#if view.canCheckout}
+          {#if checkoutAllowed}
             <p>
               Subscribe now and keep your full trial. You can also wait and keep
               writing locally for free.
             </p>
-          {:else}
+          {:else if !view.canCheckout}
             <p>
               You won’t be charged automatically. When your trial ends, you can
               subscribe to keep syncing or keep writing locally for free.
@@ -474,10 +524,10 @@
           {/if}
         {:else if view.kind === 'pending'}
           <p>
-            {#if view.canCheckout}
+            {#if checkoutAllowed}
               Finish adding your payment method or cancel this setup to choose
               another plan.
-            {:else}
+            {:else if !view.canCheckout}
               Payment setup is unavailable. Refresh your status or cancel the
               unfinished setup.
             {/if}
@@ -557,26 +607,49 @@
             </p>
           {/if}
         {/if}
+        {#if view.canCheckout}
+          {#if showAllowance}<p>
+              Each plan includes {formatStorage(INCLUDED_STORAGE)} of storage plus
+              {formatStorage(STORAGE_LIMIT - INCLUDED_STORAGE)} free with no expiry.
+              Saved Markdown in Trash counts toward the {formatStorage(
+                STORAGE_LIMIT,
+              )}
+              total.
+            </p>{/if}
+          <div aria-live="polite" aria-atomic="true">
+            {#if shortfall === undefined}
+              <p class="notice warning">
+                Scratchtree can’t check your saved Markdown yet. You can keep
+                writing locally for free.
+              </p>
+            {:else if shortfall > 0}
+              <p class="notice warning">
+                Free at least <strong>{formatStorage(shortfall, 'up')}</strong> of
+                saved Markdown before checkout. You can keep writing locally for free.
+              </p>
+            {/if}
+          </div>
+        {/if}
         {#if view.kind === 'trial' || (view.kind === 'expired' && view.canCheckout)}
           <SyncPlanPicker
             bind:expanded
             selected={offer}
             disabled={!!busy}
-            selectable={view.canCheckout}
+            selectable={checkoutAllowed}
             onselect={select}
             summary={view.plan
               ? 'Compare or change plans'
               : 'Sync plans and pricing'}
           />
         {/if}
-        {#if grant.state === 'trial' && view.canCheckout && selected && grant.trialEndsAt}
+        {#if grant.state === 'trial' && checkoutAllowed && selected && grant.trialEndsAt}
           <p>
             <strong>US$0 today.</strong> First payment of {selected.price} on {@render dated(
               grant.trialEndsAt,
             )}, then {rate(selected)} until canceled.
           </p>
         {/if}
-        {#if cancelUntil && ((view.canCheckout && selected) || grant.earlyId)}
+        {#if cancelUntil && ((checkoutAllowed && selected) || grant.earlyId)}
           {#if cancelUntil > serverNow}
             <p>
               Cancel before {@render dated(new Date(cancelUntil).toISOString())} to
@@ -632,7 +705,7 @@
               <button
                 type="button"
                 class="primary checkout"
-                disabled={!!busy || !selected}
+                disabled={!!busy || !selected || !checkoutAllowed}
                 onclick={() => preparePayment('checkout')}
                 >{grant.state === 'trial'
                   ? grant.earlyId
