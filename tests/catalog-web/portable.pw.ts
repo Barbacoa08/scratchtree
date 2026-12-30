@@ -154,6 +154,8 @@ test('V8 returns from the edited catalog to an ordinary local repository after r
   try {
     await ordinary.clock.setFixedTime(now);
     await installCatalogProbe(ordinary, './restore-v8.ts');
+    // WebKit also routes blob: requests. Let it read the real V8 download.
+    await ordinary.route(/^blob:/, (route) => route.continue());
     const restored = await ordinary.evaluate(
       (file) => probe.restoreV8(file),
       text,
