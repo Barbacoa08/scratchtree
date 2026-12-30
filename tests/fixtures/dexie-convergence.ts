@@ -193,7 +193,7 @@ async function checkNearLimitConfirmation(
     epoch,
     id: '00000000-0000-4000-8000-' + String(index + 1).padStart(12, '0'),
     kind: 'note' as const,
-    markdown: String(index).padEnd(20_180, 'x'),
+    markdown: ('🌱' + index).padEnd(20_178, 'x'),
     done: false,
     color: null,
     createdAt: 1_700_000_000_000,
@@ -205,7 +205,10 @@ async function checkNearLimitConfirmation(
       restoreIndex: null,
     },
   }));
-  await db.notes.bulkAdd(notes);
+  // A delayed body can coexist with the marker for its permanent deletion.
+  const shadowed = { ...notes[0], id: crypto.randomUUID(), markdown: 'purged' };
+  await db.notes.bulkAdd([...notes, shadowed]);
+  await db.purges.add({ epoch, id: shadowed.id, purgedAt: 42 });
   await db.orders.add({
     epoch,
     id: 'root:live',
@@ -236,7 +239,7 @@ async function checkNearLimitConfirmation(
       apply(target, receiver, args) {
         const value = args[0];
         if (
-          value?.notes?.length === notes.length ||
+          value?.notes?.length === notes.length + 1 ||
           (Array.isArray(value) &&
             value.length === notes.length &&
             value[0]?.position !== undefined)
@@ -250,6 +253,12 @@ async function checkNearLimitConfirmation(
     assert(
       h.state.state === 'up-to-date' && h.state.lastConfirmed,
       'shuffled rows confirm with the same Root order',
+    );
+    assert(
+      h.state.confirmedStorage?.bytes ===
+        notes.reduce((n, row) => n + bytes(row.markdown), 0) &&
+        h.state.confirmedStorage.epoch === epoch,
+      'cloud storage counts only confirmed UTF-8 note sources',
     );
     const first = h.state.lastConfirmed;
     const collections = h.collections;
@@ -298,9 +307,13 @@ async function checkNearLimitConfirmation(
       h.state.state === 'up-to-date' && h.state.lastConfirmed !== confirmed,
       'agreement restores confirmation',
     );
-    const rows = await db.notes.toArray();
+    const raw = await db.notes.toArray();
+    const rows = raw.filter((row) => row.id !== shadowed.id);
     assert(
-      rows.length === notes.length &&
+      raw.some(
+        (row) => row.id === shadowed.id && row.markdown === shadowed.markdown,
+      ) &&
+        rows.length === notes.length &&
         rows.every(
           (row, i) =>
             row.id === notes[i].id &&

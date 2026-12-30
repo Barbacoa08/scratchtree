@@ -6,6 +6,7 @@ import {
   type WorkspaceSnapshot,
 } from '../domain/notes';
 import { composeKey, scopeIndex } from '../domain/hierarchy';
+import { attachSavedUsage } from '../domain/saved-usage';
 import type { WindowEdit, WindowHydration } from '../platform/workspace';
 import type { CatalogSession } from './session';
 
@@ -111,8 +112,9 @@ export class WorkspaceWindows {
   ): Promise<WindowHydration> {
     const previous = this.presentation;
     const { focus, requested, hint, edit } = options;
-    const { db, info } = this.session;
-    const { epoch } = info;
+    const { session } = this;
+    const { db, info } = session;
+    const { epoch, sequence } = info;
     const result = await db.transaction(
       'r',
       [db.manifest, db.headers, db.orders, db.sources, db.drafts],
@@ -217,7 +219,9 @@ export class WorkspaceWindows {
     };
     checkCurrent();
     return {
-      snapshot: result.snapshot,
+      snapshot: attachSavedUsage(result.snapshot, (includeTrash) =>
+        session.readSavedUsage({ epoch, sequence }, includeTrash),
+      ),
       accept: () => {
         checkCurrent();
         this.presentation = { location, shown: result.shown, edit };

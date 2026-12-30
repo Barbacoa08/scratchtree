@@ -59,6 +59,8 @@ export type SyncState = {
   conflict?: boolean;
   state: 'local-only' | 'offline' | 'needs-sync' | 'syncing' | 'up-to-date';
   lastConfirmed: number | null;
+  /** Verified shared text on the same library, independent of device drafts. */
+  confirmedStorage?: { epoch: string; bytes: number };
   detail: string | null;
   recoveries: number;
   readOnlyRecovery?: boolean;

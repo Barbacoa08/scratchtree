@@ -184,6 +184,7 @@ export class PersistentSession {
   private paymentTimer?: ReturnType<typeof setTimeout>;
   private pausedCheckStart?: number;
   private statusEpoch?: string;
+  private statusAccount?: string;
   private statusScope = {};
   private receiptState: SyncState = {
     state: 'local-only',
@@ -352,7 +353,12 @@ export class PersistentSession {
     };
     const authority = bindSessionRepository({
       current: () => this.repo,
-      writes: this.writes,
+      writes: (work) =>
+        this.writes(async () => {
+          const result = await work();
+          this.checkStorageEpoch();
+          return result;
+        }),
       closed: () => this.closed,
       recoveryOnly: () => this.expiredRecovery,
       preservingInput: () =>
@@ -1938,18 +1944,47 @@ export class PersistentSession {
           void this.refreshController().catch(() => {});
       },
     });
-    this.engine.subscribe((s) => this.publish(s));
+    this.engine.subscribe((s) => {
+      if (this.repo === repo && !this.closed) this.publish(s);
+    });
     if (!this.expiredRecovery) this.engine.start();
+  }
+  // A replacement can reach the controller before the next confirmation turn.
+  private checkStorageEpoch() {
+    if (
+      this.receiptState.confirmedStorage &&
+      this.repo.viewEpoch !== this.receiptState.confirmedStorage.epoch
+    )
+      this.publish(this.receiptState);
   }
   private publish(s: SyncState) {
     // A transport-only rebind can reopen the same library. Rotate the
     // observer scope only when the validated library actually changes.
     const epoch = this.repo.viewEpoch;
-    if (epoch && epoch !== this.statusEpoch) {
+    const account =
+      this.activation.mode === 'attached'
+        ? (this.activation.account ?? undefined)
+        : undefined;
+    const sameOwner =
+      !!account && account === this.statusAccount && epoch === this.statusEpoch;
+    if (
+      (epoch && epoch !== this.statusEpoch) ||
+      account !== this.statusAccount
+    ) {
+      this.statusAccount = account;
       this.statusScope = {};
-      this.statusEpoch = epoch;
+      this.statusEpoch = epoch ?? undefined;
     }
-    this.receiptState = { ...s, scope: this.statusScope };
+    this.receiptState = {
+      ...s,
+      scope: this.statusScope,
+      confirmedStorage:
+        account && s.confirmedStorage?.epoch === epoch
+          ? s.confirmedStorage
+          : sameOwner
+            ? this.receiptState.confirmedStorage
+            : undefined,
+    };
     this.presentStatus();
   }
   private presentStatus() {
@@ -2057,6 +2092,7 @@ export class PersistentSession {
         await repo.archiveSwitchedBuffers(retired, old);
       // Repository handles ordinary origin labels and cross-epoch remote changes.
       const result = await repo.refreshFromRemote(remaining);
+      this.checkStorageEpoch();
       if (switched) {
         result.replaced = true;
         result.originEpoch = switched;

@@ -5,6 +5,7 @@ import {
   type Item,
   type Location,
   type NavigationHeader,
+  type SavedUsage,
 } from '../domain/notes';
 import { composeKey, composeOwner, itemLabel } from '../domain/hierarchy';
 import { utf8Bytes } from '../domain/utf8';
@@ -503,6 +504,120 @@ export class CatalogSession {
     );
     return m;
   }
+  // A draft checkpoint can advance the revision mid-scan without changing
+  // any saved source, ownership, or deletion. Validate the saved sequence.
+  private async verifySavedSequence(bound: SnapshotHeader) {
+    const m = await this.db.manifest.get('active');
+    verifyManifest(m, bound.profile);
+    valid(
+      m.epoch === bound.epoch &&
+        m.sequence === bound.sequence &&
+        m.revision >= bound.revision,
+    );
+    return m;
+  }
+  private savedTrash?: {
+    epoch: string;
+    sequence: number;
+    bytes: Promise<number>;
+  };
+  async readSavedUsage(
+    page: Pick<SnapshotHeader, 'epoch' | 'sequence'>,
+    includeTrash: boolean,
+  ): Promise<SavedUsage | undefined> {
+    const { bound } = this;
+    if (page.epoch !== bound.epoch || page.sequence !== bound.sequence) return;
+    const m = await this.verifySavedSequence(bound);
+    let trashBytes = 0;
+    if (includeTrash) {
+      let task = this.savedTrash;
+      if (task?.sequence !== page.sequence || task.epoch !== page.epoch) {
+        task = this.savedTrash = {
+          sequence: page.sequence,
+          epoch: page.epoch,
+          bytes: this.measureTrash(m, bound),
+        };
+      }
+      try {
+        trashBytes = await task.bytes;
+      } catch (error) {
+        if (this.savedTrash === task) this.savedTrash = undefined;
+        throw error;
+      }
+    }
+    if (
+      this.current.epoch !== page.epoch ||
+      this.current.sequence !== page.sequence
+    )
+      return;
+    return { localBytes: m.bytes, trashBytes };
+  }
+
+  private async measureTrash(
+    { epoch, items, bytes }: Manifest,
+    bound: SnapshotHeader,
+  ) {
+    const { db } = this;
+    const root = await db.transaction(
+      'r',
+      [db.manifest, db.orders],
+      async () => {
+        await this.verifySavedSequence(bound);
+        return siblings(db, epoch, { scope: 'trash', itemId: null });
+      },
+    );
+    const seen = new Set<string>();
+    const pending = [{ ids: root.ids, parentId: null as string | null }];
+    let trashBytes = 0;
+    while (pending.length) {
+      const { ids, parentId } = pending.pop()!;
+      valid(ids.length <= items - seen.size);
+      for (let start = 0; start < ids.length; start += 512) {
+        const batch = ids.slice(start, start + 512);
+        const keys = batch.map((id): [string, string] => [epoch, exactKey(id)]);
+        // Let writers run between batches, including on deep one-child chains.
+        // Reject any mix of revisions rather than displaying a partial result.
+        await db.transaction(
+          'r',
+          [db.manifest, db.headers, db.orders],
+          async () => {
+            await this.verifySavedSequence(bound);
+            const rows = await db.headers.bulkGet(keys);
+            const owners: [string, string][] = [];
+            for (const [i, row] of rows.entries()) {
+              const id = batch[i];
+              const h = requireHeader(row, epoch, keys[i][1], id);
+              valid(
+                !seen.has(id) &&
+                  h.parentId === parentId &&
+                  (parentId !== null || counter(h.deletedAt ?? -1)) &&
+                  counter(h.bytes) &&
+                  h.bytes <= MAX_SOURCE,
+              );
+              seen.add(id);
+              trashBytes += h.bytes;
+              if (h.kind === 'tree') owners.push([epoch, id]);
+            }
+            const orders = owners.length ? await db.orders.bulkGet(owners) : [];
+            for (const [i, order] of orders.entries()) {
+              if (!order) continue;
+              const owner = owners[i][1];
+              valid(
+                order.epoch === epoch &&
+                  order.owner === owner &&
+                  Array.isArray(order.ids),
+              );
+              if (order.ids.length)
+                pending.push({ ids: order.ids, parentId: owner });
+            }
+          },
+        );
+      }
+    }
+    valid(trashBytes <= bytes);
+    return trashBytes;
+  }
+
   command(change: Change): Command {
     return {
       id: crypto.randomUUID(),

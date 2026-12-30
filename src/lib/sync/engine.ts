@@ -13,6 +13,7 @@ import {
   membershipSuccessors,
 } from './group-metadata';
 import { uuid } from '../domain/validation';
+import { utf8Bytes } from '../domain/utf8';
 import {
   canonicalJson,
   digest,
@@ -1178,6 +1179,17 @@ export class SyncEngine implements SyncPort {
               ? 'Alternative input is retained in recovery.'
               : null,
         recoveries: final.recoveries,
+        ...(!remaining && this.baseline
+          ? {
+              confirmedStorage: {
+                epoch: final.shared.epoch,
+                bytes: final.items.reduce(
+                  (total, row) => total + utf8Bytes(row.markdown),
+                  0,
+                ),
+              },
+            }
+          : {}),
         ...(!remaining &&
         this.baseline &&
         (this.state.state === 'syncing' || wasOffline)

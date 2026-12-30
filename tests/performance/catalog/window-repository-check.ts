@@ -8,6 +8,7 @@ import {
 } from '../../../src/lib/sync/repository-facade';
 import type { Item, Location } from '../../../src/lib/domain/notes';
 import { composeKey } from '../../../src/lib/domain/hierarchy';
+import { readSavedUsage } from '../../../src/lib/domain/saved-usage';
 import { WorkspaceController } from '../../../src/lib/workspace/controller';
 import { CatalogDatabase } from '../../../src/lib/catalog/database';
 import { CatalogSession } from '../../../src/lib/catalog/session';
@@ -28,6 +29,127 @@ async function reject(action: () => Promise<unknown>) {
     return;
   }
   throw Error('Unexpected catalog admission.');
+}
+
+export async function auditSavedUsage() {
+  const db = new CatalogDatabase(
+    'scratchtree-synthetic-catalog-' + crypto.randomUUID(),
+  );
+  const profile = { kind: 'local' } as const;
+  const root = { scope: 'live', itemId: null } as const;
+  const tree = uuid(0),
+    child = uuid(1),
+    nested = uuid(2),
+    descendant = uuid(3),
+    live = uuid(4);
+  const items = [
+    { id: tree, kind: 'tree', parentId: null, markdown: '🌳', deletedAt: 2 },
+    {
+      id: child,
+      kind: 'note',
+      parentId: tree,
+      markdown: 'é\r\n',
+      deletedAt: null,
+    },
+    { id: nested, kind: 'tree', parentId: tree, markdown: '中', deletedAt: 3 },
+    {
+      id: descendant,
+      kind: 'note',
+      parentId: nested,
+      markdown: 'child',
+      deletedAt: null,
+    },
+    {
+      id: live,
+      kind: 'note',
+      parentId: null,
+      markdown: 'live',
+      deletedAt: null,
+    },
+  ].map((row, position): Item => ({
+    ...row,
+    kind: row.kind as Item['kind'],
+    done: false,
+    color: null,
+    position,
+    createdAt: 1,
+    updatedAt: 1,
+    restoreParentId: null,
+    restoreIndex: row.deletedAt === null ? null : position,
+  }));
+  try {
+    await stageLibrary(
+      db,
+      profile,
+      {
+        items,
+        drafts: [
+          { key: 'compose', markdown: 'Unsaved', updatedAt: 1, revision: 1 },
+        ],
+        purgedIds: [],
+        undoDeleteIds: [tree, nested],
+      },
+      null,
+    );
+    const session = await CatalogSession.open(db, profile);
+    const views = new WorkspaceWindows(session);
+    const page = await views.load(root);
+    check(
+      page.items.length === 1 && page.items[0].id === live,
+      'Expected only the live note to be loaded.',
+    );
+    const headers: string[] = [];
+    db.headers.hook('reading', (row) => {
+      if (row) headers.push(row.id);
+      return row;
+    });
+    const forbidSource = () => {
+      throw Error('Usage must not read note bodies.');
+    };
+    db.sources.hook('reading', forbidSource);
+    const total = await readSavedUsage(page, false);
+    check(
+      total?.localBytes === 20 && total.trashBytes === 0 && !headers.at(0),
+      'The saved total must use only the manifest.',
+    );
+    const pending = readSavedUsage(page);
+    await session.checkpoint({
+      key: 'compose',
+      markdown: 'New draft',
+      updatedAt: 2,
+      revision: 2,
+    });
+    const usage = await pending;
+    check(
+      (await readSavedUsage(page))?.trashBytes === 16,
+      'A concurrent draft-only checkpoint must preserve the exact saved total.',
+    );
+    check(
+      usage?.localBytes === 20 && usage.trashBytes === 16,
+      'The Trash total must count inherited and independently deleted descendants once.',
+    );
+    check(
+      headers.length === 4 && !headers.includes(live),
+      'Only Trash headers should be read.',
+    );
+    db.sources.hook('reading').unsubscribe(forbidSource);
+    await session.commit(
+      session.command({ kind: 'trash', id: live, location: root, position: 0 }),
+    );
+    check(
+      (await readSavedUsage(page)) === undefined,
+      'An old page must not report usage for a newer saved revision.',
+    );
+    const after = await views.load(root);
+    const moved = await readSavedUsage(after);
+    check(
+      moved?.localBytes === 20 && moved.trashBytes === 20,
+      'Moving to Trash must preserve the total and update the Trash share.',
+    );
+    return 'passed';
+  } finally {
+    await db.delete();
+  }
 }
 
 export async function auditHydration(kind: 'scroll' | 'edit') {

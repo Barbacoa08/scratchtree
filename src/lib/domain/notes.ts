@@ -64,7 +64,18 @@ export interface WorkspaceWindow {
   trash: string[];
 }
 
+/** Bytes of saved Markdown, including note tree source. Local includes Trash. */
+export interface SavedUsage {
+  localBytes: number;
+  trashBytes: number;
+}
+export type SavedUsageReader = (
+  includeTrash: boolean,
+) => SavedUsage | undefined | Promise<SavedUsage | undefined>;
+export const savedUsageReader = Symbol('savedUsageReader');
+
 export interface WorkspaceSnapshot {
+  [savedUsageReader]?: SavedUsageReader;
   window?: WorkspaceWindow;
   items: Item[];
   drafts: Draft[];

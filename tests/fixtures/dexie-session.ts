@@ -3526,6 +3526,14 @@ export async function run(which: string) {
       return 'ok';
     }
     if (which === 'queued-recovery-export') {
+      s['publish']({
+        ...syncStatus(),
+        confirmedStorage: { epoch, bytes: 1234 },
+      });
+      assert(
+        syncStatus().confirmedStorage?.bytes === 1234,
+        'confirmed while attached',
+      );
       const markdown = 'preserve this exact alternative';
       await remote.recovery.add({
         id: crypto.randomUUID(),
@@ -3543,6 +3551,10 @@ export async function run(which: string) {
         s['rebindTransport'](libraryId, false),
       );
       const [result] = await Promise.all([ordinary, pause]);
+      assert(
+        syncStatus().confirmedStorage?.bytes === 1234,
+        'same-epoch transport rebind retains confirmed usage',
+      );
       assert(
         result === 'saved' &&
           JSON.parse(exported).recovery[0]?.markdown === markdown,
@@ -3670,6 +3682,24 @@ export async function run(which: string) {
       assert(
         (await refused) && !exported,
         'stale export followed a replacement library',
+      );
+      assert(
+        !syncStatus().confirmedStorage,
+        'a replacement epoch retires confirmed usage',
+      );
+      s['publish']({
+        ...syncStatus(),
+        confirmedStorage: { epoch: 'new-epoch', bytes: 876 },
+      });
+      assert(
+        syncStatus().confirmedStorage?.bytes === 876,
+        'new epoch can confirm usage',
+      );
+      await remote.libraries.put({ id: libraryId, epoch: 'another-epoch' });
+      await load();
+      assert(
+        !syncStatus().confirmedStorage,
+        'newly loaded library cannot display the previous confirmation',
       );
       return 'ok';
     }

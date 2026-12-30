@@ -9,10 +9,13 @@ import type {
   Item,
   Location,
   NavigationHeader,
+  SavedUsage,
   WorkspaceSnapshot,
   WorkspaceWindow,
 } from '../domain/notes';
 import type { WindowEdit, WindowHydration } from '../platform/workspace';
+import { attachSavedUsage } from '../domain/saved-usage';
+import { utf8Bytes } from '../domain/utf8';
 
 const root: Location = { scope: 'live', itemId: null };
 const trash: Location = { scope: 'trash', itemId: null };
@@ -42,6 +45,8 @@ export class SessionProjection {
   private readonly drafts: Map<string, Draft>;
   private readonly scopes: Map<string, Location['scope']>;
   private readonly navigation: NavigationHeader[];
+  private readonly sourceSizes = new Map<string, number>();
+  private readonly usage: SavedUsage;
   private readonly deleted: string[];
   private current?: WorkspaceSnapshot;
 
@@ -50,19 +55,35 @@ export class SessionProjection {
     private readonly epoch: string,
     private readonly generation: number,
     private readonly revision: number,
+    previous?: SessionProjection,
   ) {
     if (full.window) throw Error('A complete Session snapshot is required.');
-    this.items = new Map(full.items.map((item) => [item.id, item]));
+    this.items = new Map();
     this.drafts = new Map(full.drafts.map((draft) => [draft.key, draft]));
     this.scopes = scopeIndex(full.items);
     this.deleted = directEntries(full, trash).map((item) => item.id);
     const grouped = new Set(full.groups?.flatMap((group) => group.itemIds));
-    this.navigation = full.items
-      .filter((item) => item.kind === 'tree' || grouped.has(item.id))
-      .map((item) => {
+    this.navigation = [];
+    let localBytes = 0;
+    let trashBytes = 0;
+    for (const item of full.items) {
+      const { id, markdown } = item;
+      this.items.set(id, item);
+      const priorBytes = previous?.sourceSizes.get(id);
+      const bytes =
+        priorBytes !== undefined &&
+        previous?.items.get(id)?.markdown === markdown
+          ? priorBytes
+          : utf8Bytes(markdown);
+      this.sourceSizes.set(id, bytes);
+      localBytes += bytes;
+      if (this.scopes.get(id) === 'trash') trashBytes += bytes;
+      if (item.kind === 'tree' || grouped.has(id)) {
         const { markdown: _, ...header } = item;
-        return { ...header, label: itemLabel(item) };
-      });
+        this.navigation.push({ ...header, label: itemLabel(item) });
+      }
+    }
+    this.usage = { localBytes, trashBytes };
   }
 
   show(location: Location, options: PageOptions = {}): WorkspaceSnapshot {
@@ -198,6 +219,7 @@ export class SessionProjection {
       if (draft) drafts.push({ ...draft });
     }
     const { groups, undoDeleteIds } = this.full;
+    const usage = this.usage;
     const page: WorkspaceSnapshot = {
       window: {
         epoch: this.epoch,
@@ -219,6 +241,6 @@ export class SessionProjection {
       }),
     };
     presentations.set(page, { shown, edit: edit && { ...edit } });
-    return page;
+    return attachSavedUsage(page, () => usage);
   }
 }

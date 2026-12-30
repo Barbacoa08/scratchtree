@@ -32,6 +32,15 @@ type ProbePage = typeof window & {
   probe: typeof import('../performance/catalog/window-repository-check');
 };
 
+test('windowed storage usage counts off-page Trash without reading saved bodies', async ({
+  page,
+}) => {
+  await attachProbe(page);
+  expect(
+    await page.evaluate(() => (window as ProbePage).probe.auditSavedUsage()),
+  ).toBe('passed');
+});
+
 test('windowed catalog writes use authoritative storage and exact retries', async ({
   page,
 }) => {

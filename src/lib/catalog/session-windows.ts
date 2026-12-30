@@ -104,6 +104,7 @@ export function sessionWindows(
       epoch,
       generation + 1,
       changed ? revision + 1 : revision,
+      !replaced && previous?.binding === token ? previous.source : undefined,
     );
     const page =
       previous && !replaced
