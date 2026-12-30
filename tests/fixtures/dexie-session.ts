@@ -37,6 +37,7 @@ export async function run(which: string) {
     fetches = 0,
     logouts = 0,
     hang = false,
+    withheldResponse = false,
     holding = false,
     who = 'synthetic',
     failBarrier = false,
@@ -145,8 +146,10 @@ export async function run(which: string) {
         which === 'pending-adoption-signout' &&
         !opts.automaticSync &&
         profileUser.isLoggedIn
-      )
+      ) {
+        withheldResponse = true;
         db.on('ready', () => adoptionGate.wait);
+      }
       if (failAuto && opts.automaticSync) {
         reopenFailed.release();
         throw Error('Synthetic transport reopen failure');
@@ -480,7 +483,11 @@ export async function run(which: string) {
         }
         return Response.json({ exists: true });
       },
-      timeoutMs: 300,
+      // Use the app deadline for normal setup. Accelerate only deliberate
+      // stalls in logout, cache readiness, or credential renewal.
+      get timeoutMs() {
+        return hang || withheldResponse ? 300 : undefined;
+      },
     });
   let s = await open(),
     state!: AuthState;
@@ -690,6 +697,7 @@ export async function run(which: string) {
             const reblur = which === 'foreground-renew-reblur';
             const reject = reblur || which === 'foreground-renew-rejected';
             const stale = which === 'foreground-renew-stale';
+            withheldResponse = stale;
             const lateOffline = which === 'foreground-renew-late-offline';
             const reconnected = which === 'foreground-renew-reconnected';
             const interrupted =
@@ -2941,6 +2949,7 @@ export async function run(which: string) {
         state.authenticated && state.error && logouts === 0,
         'sign-out cannot leave authenticated SDK readiness behind',
       );
+      withheldResponse = false;
       adoptionGate.release();
       const count = constructs;
       await s.auth.signOut();
@@ -3726,6 +3735,7 @@ export async function run(which: string) {
         proceed = latch();
       let spare: ScratchtreeDatabase | undefined;
       onReopen = (_old, next) => {
+        withheldResponse = true;
         spare = next;
         next.on('ready', async () => {
           entered.release();
@@ -3743,6 +3753,7 @@ export async function run(which: string) {
           (await load()).items[0].markdown === 'local',
         'blocked automatic open cannot outlive logout or detach the current cache',
       );
+      withheldResponse = false;
       proceed.release();
       const until = performance.now() + 1500;
       while (spare?.isOpen() && performance.now() < until)
