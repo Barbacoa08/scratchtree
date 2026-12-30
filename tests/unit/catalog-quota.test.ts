@@ -14,6 +14,7 @@ import {
 import type { SharedItem } from '../../src/lib/sync/types';
 import {
   Authority,
+  trashLeaf,
   usage,
   type Edit,
   type Request,
@@ -199,6 +200,185 @@ it('rejects stale authority, request reuse, missing purge facts, marker edits, a
     expect(() => server.commit(account, publish(shared, 2))).toThrow(/purge/);
   expect(server.read(account)).toMatchObject({ shared: removed, revision: 2 });
   expect(server.read('second').revision).toBe(0);
+});
+
+function preparePurge(target: SharedItem) {
+  const { shared, revision } = server.read(account);
+  const before = trashLeaf(shared, target.id);
+  if (!before) throw Error('Expected a Trash leaf.');
+  return {
+    account,
+    epoch,
+    revision,
+    id: 'purge-' + target.id,
+    change: { kind: 'purge-leaf', before, purgedAt: 20 },
+  } as const;
+}
+
+it('purges a confirmed edit without publishing a stale copy of another note', () => {
+  const trash = note(1, 'initial');
+  trash.placement.deletedAt = 10;
+  const live = note(2, 'unrelated');
+  const order = {
+    epoch,
+    id: 'trash',
+    parentId: null,
+    scope: 'trash' as const,
+    ids: [trash.id],
+  };
+  const groupRow = {
+    epoch,
+    id: 'note-groups:' + epoch,
+    ['m_favorites_' + live.id]: 0,
+  };
+  const original = { ...library(trash, live), orders: [order], groupRow };
+  server.commit(account, publish(original));
+  const purge = preparePurge(trash);
+  const removed = {
+    ...library(live),
+    groupRow,
+    orders: [{ ...order, ids: [] }],
+    purges: [{ epoch, id: trash.id, purgedAt: 20 }],
+  };
+  const stale = publish(removed, purge.revision);
+
+  const other = new DatabaseSync(file);
+  const device = new OfflineEdits(join(dir, 'device.db'));
+  const markdown = '**saved** 🌲\n  with spaces  \n';
+  const survivor = { ...live, markdown: 'also changed', updatedAt: 11 };
+  const confirmed = {
+    revision: 3,
+    shared: { ...original, notes: [{ ...trash, markdown }, survivor] },
+  };
+  try {
+    const peer = new Authority(other);
+    const base = peer.read(account);
+    const save = edit(base.shared.notes[0], markdown, base.revision);
+    save.change.updatedAt = trash.updatedAt;
+    device.save(save);
+    expect(peer.commit(account, save).status).toBe('accepted');
+    device.flush(account, epoch, peer);
+    expect(device.pending(account, epoch)).toEqual([]);
+    expect(peer.commit(account, edit(live, survivor.markdown, 2)).status).toBe(
+      'accepted',
+    );
+    expect(server.read(account)).toMatchObject(confirmed);
+  } finally {
+    device.close();
+    other.close();
+  }
+
+  expect(server.commit(account, stale).status).toBe('stale');
+  expect(server.read(account)).toMatchObject(confirmed);
+  db.close();
+  db = new DatabaseSync(file);
+  server = new Authority(db);
+  expect(server.read(account)).toMatchObject(confirmed);
+  expect(server.commit(account, stale).status).toBe('stale');
+  expect(server.commit(account, purge).status).toBe('accepted');
+  expect(server.commit(account, purge).status).toBe('replay');
+  expect(server.read(account)).toMatchObject({
+    revision: 4,
+    shared: { ...removed, notes: [survivor] },
+  });
+});
+
+it.each([
+  'restored',
+  'replaced',
+  'moved',
+  'reordered',
+  'new child',
+  'incoming restore pointer',
+  'owned order row',
+  'raw group membership',
+])(
+  'refuses a captured Trash leaf purge after a structural change (%s)',
+  (change) => {
+    const trash = note(1, 'initial');
+    trash.placement.deletedAt = 10;
+    const sibling = note(2);
+    sibling.placement.deletedAt = 10;
+    sibling.kind = 'tree';
+    const shared = library(trash, sibling);
+    shared.orders.push({
+      epoch,
+      id: 'trash',
+      parentId: null,
+      scope: 'trash',
+      ids: [trash.id, sibling.id],
+    });
+    server.commit(account, publish(shared));
+    const purge = preparePurge(trash);
+    if (change === 'restored') trash.placement.deletedAt = null;
+    if (change === 'replaced') trash.createdAt = 9;
+    if (change === 'moved') trash.placement.parentId = sibling.id;
+    if (change === 'reordered') shared.orders[0].ids.reverse();
+    if (change === 'new child') {
+      const child = note(3);
+      child.placement.parentId = trash.id;
+      shared.notes.push(child);
+    }
+    if (change === 'incoming restore pointer') {
+      sibling.placement.restoreParentId = trash.id;
+      sibling.placement.restoreIndex = 0;
+    }
+    if (change === 'owned order row') {
+      shared.orders.unshift({
+        epoch,
+        id: 'children',
+        parentId: trash.id,
+        scope: 'trash',
+        ids: [],
+      });
+    }
+    if (change === 'raw group membership') {
+      // The membership survives in storage even without a visible group name.
+      shared.groupRow = {
+        epoch,
+        id: 'note-groups:' + epoch,
+        ['m_' + note(3).id + '_' + trash.id]: 0,
+      };
+    }
+    expect(server.commit(account, publish(shared, 1)).status).toBe('accepted');
+    expect(server.commit(account, purge).status).toBe('conflict');
+    expect(server.read(account)).toMatchObject({ revision: 2, shared });
+  },
+);
+
+it('retains a queued edit across reopen when another connection already purged the note', () => {
+  const trash = note(1, 'initial');
+  trash.placement.deletedAt = 10;
+  server.commit(account, publish(library(trash)));
+  const purge = preparePurge(trash);
+  const other = new DatabaseSync(file);
+  const path = join(dir, 'device.db');
+  let device = new OfflineEdits(path);
+  try {
+    const peer = new Authority(other);
+    const base = peer.read(account);
+    const save = edit(base.shared.notes[0], 'unconfirmed 🌲\n', base.revision);
+    device.save(save);
+    expect(server.commit(account, purge).status).toBe('accepted');
+    device.flush(account, epoch, peer);
+    device.close();
+    device = new OfflineEdits(path);
+    const waiting = { ...save, revision: 2 };
+    expect(device.pending(account, epoch)).toEqual([waiting]);
+    expect(peer.commit(account, waiting).status).toBe('conflict');
+    device.flush(account, epoch, peer);
+    expect(device.pending(account, epoch)).toEqual([waiting]);
+    expect(peer.read(account)).toMatchObject({
+      revision: 2,
+      shared: {
+        ...library(),
+        purges: [{ epoch, id: trash.id, purgedAt: 20 }],
+      },
+    });
+  } finally {
+    device.close();
+    other.close();
+  }
 });
 
 it('rejects malformed commands and oversized individual sources without changing storage', () => {

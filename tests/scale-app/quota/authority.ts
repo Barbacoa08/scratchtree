@@ -1,6 +1,7 @@
 // Synthetic service boundary. Only this authority owns the shared database.
 import { createHash } from 'node:crypto';
 import type { DatabaseSync } from 'node:sqlite';
+import { directEntries } from '../../../src/lib/domain/hierarchy';
 import { validateSnapshotStructure } from '../../../src/lib/domain/validation';
 import { projectLibrary } from '../../../src/lib/sync/canonical';
 import {
@@ -24,8 +25,46 @@ export type Edit = Attempt & {
     updatedAt: number;
   };
 };
+// Limit this experiment to one direct Trash leaf with no dependent metadata.
+export function trashLeaf(shared: SharedEnvelope, id: string) {
+  const { notes, orders, purges, epoch, groupRow } = shared;
+  const target = notes.find((row) => row.id === id);
+  if (
+    target?.kind !== 'note' ||
+    target.placement.parentId !== null ||
+    target.placement.deletedAt === null ||
+    notes.some(
+      (row) =>
+        row.placement.parentId === id || row.placement.restoreParentId === id,
+    ) ||
+    orders.some((row) => row.parentId === id) ||
+    Object.keys(groupRow ?? {}).some(
+      (key) => key.startsWith('m_') && key.endsWith('_' + id),
+    )
+  )
+    return;
+  const { items } = projectLibrary(notes, orders, purges, epoch, groupRow);
+  const siblings = directEntries(
+    { items, drafts: [], undoDeleteIds: [] },
+    { scope: 'trash', itemId: null },
+  ).map((item) => item.id);
+  return {
+    id,
+    createdAt: target.createdAt,
+    placement: { ...target.placement },
+    siblings,
+  };
+}
+
 export type Request =
   | Edit
+  | (Attempt & {
+      change: {
+        kind: 'purge-leaf';
+        before: NonNullable<ReturnType<typeof trashLeaf>>;
+        purgedAt: number;
+      };
+    })
   | (Attempt & {
       change: { kind: 'publish'; shared: SharedEnvelope };
     });
@@ -81,7 +120,9 @@ export function validateAttempt(req: Request) {
     !Number.isSafeInteger(req.revision) ||
     req.revision < 0 ||
     Object.is(req.revision, -0) ||
-    (req.change?.kind !== 'edit' && req.change?.kind !== 'publish')
+    (req.change?.kind !== 'edit' &&
+      req.change?.kind !== 'purge-leaf' &&
+      req.change?.kind !== 'publish')
   )
     throw Error('Invalid operation.');
   checkNumbers(
@@ -226,7 +267,9 @@ export class Authority {
     }
     if (req.revision > revision)
       return { ...current, status: 'conflict' } as const;
-    if (req.revision < revision)
+    // Only this scoped command rechecks its original structure against the
+    // locked current state. Never refresh the revision on a full publication.
+    if (req.revision < revision && req.change.kind !== 'purge-leaf')
       return { ...current, status: 'stale' } as const;
 
     let candidate: SharedEnvelope;
@@ -242,6 +285,21 @@ export class Authority {
       }
       candidate = { ...shared, notes: [...shared.notes] };
       candidate.notes[index] = edited(req.change);
+    } else if (req.change.kind === 'purge-leaf') {
+      const { before, purgedAt } = req.change;
+      const actual = trashLeaf(shared, before.id);
+      if (!actual || canonicalJson(actual) !== canonicalJson(before))
+        return { ...current, status: 'conflict' } as const;
+      const { id } = before;
+      candidate = {
+        ...shared,
+        notes: shared.notes.filter((row) => row.id !== id),
+        orders: shared.orders.map((row) => ({
+          ...row,
+          ids: row.ids.filter((entry) => entry !== id),
+        })),
+        purges: [...shared.purges, { epoch: shared.epoch, id, purgedAt }],
+      };
     } else {
       candidate = wire(req.change.shared);
     }
