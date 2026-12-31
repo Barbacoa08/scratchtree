@@ -128,6 +128,14 @@ export async function catalogAccountAccess(
       caller.throwIfAborted();
       await write({ key, url, mode: 'cleanup', account: null });
       const cache = await open(caller);
+      // A transfer operator may have released this editor and then exited
+      // before logout. No attachment authorizes using that identity here.
+      // Clear it under the cleanup barrier only on an explicit sign-in.
+      if (cache.subject()) {
+        await cache.logout();
+        caller.throwIfAborted();
+        signal.throwIfAborted();
+      }
       return {
         ...cache.login,
         login: (hint) =>

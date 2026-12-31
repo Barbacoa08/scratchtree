@@ -264,10 +264,14 @@ export function answer(phase: Phase, challenge: string) {
 export function activate() {
   return operator.activate(askPeer);
 }
-export async function finish(role: 'lead' | 'peer') {
+// The test closes the lead page immediately after authorizing editing.
+// Its saved SDK login can outlive the operator's page and editor lease.
+export function releaseLead() {
+  return operator.openEditors(askPeer);
+}
+export async function finishPeer() {
   try {
-    if (role === 'lead') await operator.openEditors(askPeer);
-    else await operator.admitEditor();
+    await operator.admitEditor();
   } finally {
     await open.close();
   }

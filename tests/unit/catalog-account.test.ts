@@ -435,6 +435,87 @@ test('an attached expired setup stays writable over capacity and sign-out cancel
   editor.close();
 });
 
+test('an interrupted operator login stays offline until explicit sign-in and cannot attach itself', async () => {
+  const f = fixture();
+  f.switchSubject('prior-operator');
+  const editor = await f.open();
+  await advance(60_000);
+  expect(mocks.open).not.toHaveBeenCalled();
+  expect(f.logout).not.toHaveBeenCalled();
+  f.logout.mockImplementationOnce(async () => {
+    expect(f.marker()).toMatchObject({ mode: 'cleanup', account: null });
+    expect(f.login).not.toHaveBeenCalled();
+    expect(mocks.pass).not.toHaveBeenCalled();
+    f.switchSubject(null);
+  });
+  await editor.signIn();
+  expect(f.logout).toHaveBeenCalledTimes(1);
+  expect(f.login).toHaveBeenCalledTimes(1);
+  expect(f.marker()).toMatchObject({ mode: 'attached', account });
+  editor.close();
+});
+
+test('dismissing sign-in during operator logout cannot start login or attach that session', async () => {
+  const f = fixture();
+  f.switchSubject(account);
+  const wait = deferred<void>();
+  f.logout.mockImplementationOnce(async () => {
+    await wait.promise;
+    f.switchSubject(null);
+  });
+  const editor = await f.open();
+  const request = editor.signIn();
+  await advance();
+  expect(f.logout).toHaveBeenCalledTimes(1);
+  editor.auth.dismiss();
+  wait.resolve();
+  await request;
+  await advance();
+  expect(editor.authState.authenticated).toBe(false);
+  expect(f.login).not.toHaveBeenCalled();
+  expect(mocks.pass).not.toHaveBeenCalled();
+  expect(f.marker()).toBeUndefined();
+  await editor.signIn();
+  expect(f.login).toHaveBeenCalledTimes(1);
+  expect(f.marker()).toMatchObject({ mode: 'attached', account });
+  editor.close();
+});
+
+test('another Send code in the same editor retries interrupted operator logout', async () => {
+  const f = fixture();
+  f.switchSubject(account);
+  f.logout.mockRejectedValueOnce(Error('offline'));
+  const editor = await f.open();
+  await editor.signIn();
+  expect(editor.authState.phase).toBe('email');
+  expect(f.login).not.toHaveBeenCalled();
+  await editor.auth.submitEmail(email);
+  expect(f.logout).toHaveBeenCalledTimes(2);
+  expect(f.login).toHaveBeenCalledTimes(1);
+  expect(f.marker()).toMatchObject({ mode: 'attached', account });
+  editor.close();
+});
+
+test('failed operator logout retains the barrier and blocks a new login until reopen and sign-in', async () => {
+  const f = fixture();
+  f.switchSubject(account);
+  f.logout.mockRejectedValueOnce(Error('offline'));
+  const editor = await f.open();
+  await editor.signIn();
+  expect(f.marker()).toMatchObject({ mode: 'cleanup', account: null });
+  expect(editor.authState.authenticated).toBe(false);
+  expect(f.login).not.toHaveBeenCalled();
+  expect(mocks.pass).not.toHaveBeenCalled();
+  editor.close();
+  const next = await f.open();
+  expect(f.logout).toHaveBeenCalledTimes(1);
+  await next.signIn();
+  expect(f.logout).toHaveBeenCalledTimes(2);
+  expect(f.login).toHaveBeenCalledTimes(1);
+  expect(f.marker()).toMatchObject({ mode: 'attached', account });
+  next.close();
+});
+
 test('writes the cleanup barrier before login, resumes only the same subject, and cold starts locally after logout', async () => {
   const f = fixture();
   const notice = vi.fn(async () => {

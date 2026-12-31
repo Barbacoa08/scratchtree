@@ -1784,12 +1784,11 @@ test('two frozen stations activate through the SDK and reopen in separate compil
       ).toHaveCount(0);
       await page.goto('about:blank');
       await restart('lead');
-      const first = await lead.evaluate(() => probe.finish('lead'));
+      await lead.evaluate(() => probe.releaseLead());
+      await lead.close();
       expect(cloud.controls()).toEqual(['b1', 'c1', 'a1', 'r1']);
       expect(cloud.control.slotAttempts).toBe(5);
-      expect(first.before).toEqual(initialLead);
-      expect(first.after).toEqual(first.before);
-      await lead.close();
+
       await page.goto('/');
       await expect(saved(page, 'Shared before transfer')).toBeVisible();
       await login(page);
@@ -1810,11 +1809,11 @@ test('two frozen stations activate through the SDK and reopen in separate compil
         })
         .toBe(false);
       await restart('peer');
-      const second = await peer.evaluate(() => probe.finish('peer'));
+      const second = await peer.evaluate(() => probe.finishPeer());
       expect(cloud.control.slotAttempts).toBe(6);
       expect(second.before).toEqual(initialPeer);
       expect(second.after).toEqual(second.before);
-      expect(first.before.device.drafts).not.toEqual(
+      expect(initialLead.device.drafts).not.toEqual(
         second.before.device.drafts,
       );
       await peer.close();
@@ -1830,9 +1829,9 @@ test('two frozen stations activate through the SDK and reopen in separate compil
       const shared = await cloud.readShared();
       const local = await snapshot(page),
         remote = await snapshot(other);
-      expect(local.original).toEqual(first.before);
+      expect(local.original).toEqual(initialLead);
       expect(remote.original).toEqual(second.before);
-      expect(local.copy.device).toEqual(first.before.device);
+      expect(local.copy.device).toEqual(initialLead.device);
       expect(remote.copy.device).toEqual(second.before.device);
       expect(remote.copy.library).toEqual(local.copy.library);
       expect(shared.items).toEqual(
