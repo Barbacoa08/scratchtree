@@ -1,0 +1,256 @@
+// Disposable operator pages run in separate browser contexts. Playwright
+// relays only the public preparation and challenge responses. All network
+// requests are intercepted by the same synthetic account as the editors.
+import { acquireEditor } from '../../src/lib/platform/editor-lock';
+import { CatalogDatabase } from '../../src/lib/catalog/database';
+import { catalogGrantService } from '../../src/lib/catalog/cloud-account-grant';
+import { openCatalogIdentity } from '../../src/lib/catalog/cloud-identity';
+import {
+  stationId,
+  upgradeStation,
+} from '../../src/lib/catalog/upgrade-station';
+import {
+  reviewStation,
+  stageStation,
+} from '../../src/lib/catalog/coordinated-transfer';
+import type { StationPair } from '../../src/lib/catalog/cloud-activation';
+import type { Head } from '../../src/lib/catalog/cloud-protocol';
+import { check } from '../../src/lib/catalog/transfer-validation';
+import { signOutPilot } from './catalog-v8-signout';
+import type { Transfer } from '../../src/lib/sync/detached';
+import { libraryIdForUser } from '../../src/lib/sync/intents';
+import { initialGroupRow } from '../../src/lib/sync/group-metadata';
+import { orderRows, toSharedItem } from '../../src/lib/sync/representation';
+import { item } from './items';
+import { readV8, sourceName } from './profile-transfer';
+
+const account = 'fixture-user';
+const databaseUrl =
+  'https://invalid-synthetic-scratchtree-database-with-a-label-longer-than-63-characters.dexie.cloud';
+type Operator = Awaited<ReturnType<typeof upgradeStation>>;
+type Phase = Parameters<Operator['confirm']>[0];
+type Answer = Awaited<ReturnType<Operator['confirm']>>;
+declare function askPeer(phase: Phase, challenge: string): Promise<Answer>;
+
+export async function original() {
+  const epoch = crypto.randomUUID();
+  const tree = crypto.randomUUID(),
+    child = crypto.randomUUID(),
+    deleted = crypto.randomUUID(),
+    purged = crypto.randomUUID();
+  const library = {
+    items: [
+      item({ id: tree, kind: 'tree', markdown: 'Shared before transfer' }),
+      item({ id: child, parentId: tree, markdown: '雪\r\n**child**' }),
+      item({
+        id: deleted,
+        deletedAt: Date.now(),
+        markdown: 'Recently deleted',
+        restoreIndex: 1,
+      }),
+    ],
+    groups: [{ id: 'favorites', name: 'Favorites', itemIds: [child, deleted] }],
+    purgedIds: [purged],
+  };
+  const purges = [{ epoch, id: purged, purgedAt: 191 }];
+  const remote = {
+    pointer: { id: await libraryIdForUser(account), epoch },
+    favorites: initialGroupRow(epoch, library)!,
+    notes: library.items.map((row) => toSharedItem(row, epoch)),
+    orders: orderRows(
+      { ...library, drafts: [], undoDeleteIds: [deleted] },
+      epoch,
+    ),
+    purges,
+  };
+  return { library, remote };
+}
+export type Original = Awaited<ReturnType<typeof original>>;
+let operator: Operator;
+let open: Awaited<ReturnType<typeof begin>>;
+function fixture({ library, remote }: Original, label: string) {
+  const { epoch } = remote.pointer;
+  const [tree, child, deleted] = library.items;
+  const source: Transfer = {
+    epoch,
+    pending: [],
+    archived: [],
+    journal: { sequence: 0, sources: [] },
+    purges: remote.purges,
+    backup: {
+      format: 'scratchtree',
+      version: 8,
+      exportedAt: new Date(0).toISOString(),
+      library,
+      device: {
+        drafts: [
+          {
+            key: 'compose:' + tree.id,
+            markdown: 'Private draft ' + label,
+            revision: 1,
+            updatedAt: 17,
+          },
+        ],
+        undoDeleteIds: [deleted.id],
+        recovery: [
+          {
+            id: crypto.randomUUID(),
+            originEpoch: epoch,
+            kind: 'source',
+            reason: 'unknown',
+            recordedAt: 12,
+            itemId: child.id,
+            markdown: 'Recovery ' + label,
+          },
+        ],
+      },
+    },
+  };
+  return source;
+}
+
+async function begin(name: string, source?: Transfer) {
+  const lifetime = new AbortController();
+  const { signal } = lifetime;
+  const lease = await acquireEditor(signal);
+  check(lease);
+  const release = lease;
+  const db = new CatalogDatabase(name);
+  let auth: Awaited<ReturnType<typeof openCatalogIdentity>> | undefined;
+  let dispose: (() => void) | undefined;
+  async function close() {
+    try {
+      dispose?.();
+      await auth?.logout();
+    } finally {
+      auth?.close();
+      db.close();
+      lifetime.abort();
+      await release();
+    }
+  }
+  try {
+    if (source) await signOutPilot(sourceName, account, source);
+    const before = await readV8(sourceName);
+    const identity = (auth = await openCatalogIdentity(databaseUrl, signal));
+    const prompts = identity.login.userInteraction.subscribe((prompt) => {
+      if (prompt?.type === 'otp') prompt.onSubmit({ otp: '000000' });
+    });
+    try {
+      await identity.login.login({
+        email: 'fixture@example.test',
+        grant_type: 'otp',
+        intent: 'login',
+      });
+    } finally {
+      prompts.unsubscribe();
+    }
+    const current = () => {
+      signal.throwIfAborted();
+      check(identity.subject() === account);
+    };
+    current();
+    const grant = await catalogGrantService('https://catalog.invalid')(
+      identity,
+      account,
+      signal,
+      current,
+    );
+    dispose = () => grant.dispose();
+    const station = {
+      sourceName,
+      account,
+      signal: grant.signal,
+      remote: {
+        databaseUrl,
+        token: await identity.token(account, grant.signal),
+      },
+    };
+    const checkpoint = await reviewStation(station);
+    const id = await stationId(db);
+
+    return { id, checkpoint, station, identity, grant, db, before, close };
+  } catch (error) {
+    await close();
+    throw error;
+  }
+}
+export async function prepare(source: Original, label: string, name: string) {
+  open = await begin(name, fixture(source, label));
+  return { id: open.id, shared: open.checkpoint.shared };
+}
+export async function resume(name: string, pair: StationPair) {
+  const previous = open;
+  open = await begin(name);
+  check(
+    previous.id === open.id &&
+      previous.checkpoint.shared === open.checkpoint.shared &&
+      previous.checkpoint.source === open.checkpoint.source,
+  );
+  const { db, station, checkpoint, identity, grant } = open;
+  operator = await upgradeStation(db, station, checkpoint, pair, {
+    identity,
+    grant,
+  });
+}
+export async function stage(pair: StationPair, shared: string) {
+  const { db, station, checkpoint, identity, grant } = open;
+  await stageStation(db, station, checkpoint, shared);
+  operator = await upgradeStation(db, station, checkpoint, pair, {
+    identity,
+    grant,
+  });
+}
+export async function seed(shared: string) {
+  await operator.begin(shared);
+  const seeded = await operator.seed();
+  check(seeded.status === 'confirmed' && seeded.head);
+  await operator.ready();
+  return seeded.head;
+}
+export async function join(seed: Head) {
+  const join = await operator.seed(seed);
+  check(join.status === 'merge');
+  await operator.seed(seed, join.review);
+  await operator.seed(seed);
+  await operator.ready();
+}
+export function answer(phase: Phase, challenge: string) {
+  return operator.confirm(phase, challenge, open.grant.signal);
+}
+export function activate() {
+  return operator.activate(askPeer);
+}
+export async function pause() {
+  await open.close();
+}
+export async function finish(role: 'lead' | 'peer') {
+  try {
+    if (role === 'lead') await operator.openEditors(askPeer);
+    else await operator.admitEditor();
+  } finally {
+    await open.close();
+  }
+  return { before: open.before, after: await readV8(sourceName) };
+}
+
+export async function reserve(name: string) {
+  const db = new CatalogDatabase(name);
+  try {
+    return await stationId(db);
+  } finally {
+    db.close();
+  }
+}
+export async function inspectReservation(name: string) {
+  const db = new CatalogDatabase(name);
+  try {
+    return {
+      station: await stationId(db, false),
+      active: !!(await db.manifest.get('active')),
+      rows: await db.manifest.count(),
+    };
+  } finally {
+    db.close();
+  }
+}

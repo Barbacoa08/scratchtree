@@ -10,7 +10,8 @@ test.skip(
 );
 const account = 'fixture-user';
 const token = 'fixture-bearer';
-const issuer = 'https://fixture.dexie.cloud';
+const issuer =
+  'https://invalid-synthetic-scratchtree-database-with-a-label-longer-than-63-characters.dexie.cloud';
 const email = 'fixture@example.test';
 const otherEmail = 'different@example.test';
 
@@ -38,7 +39,13 @@ async function login(p: Page, address = email) {
   await p.getByRole('textbox', { name: 'Email code' }).fill('000000');
   await button(p, 'Verify code').click();
 }
-function trial(origin: string) {
+type Pilot = typeof import('../fixtures/catalog-pilot');
+declare const probe: Pilot;
+function trial(
+  origin: string,
+  frozen?: Awaited<ReturnType<Pilot['original']>>['remote'],
+) {
+  const receipts = new Map<string, object>();
   const rows = new Map<string, Record<string, unknown>>();
   const slots = new Map<string, Slot>();
   const port = { head: async () => [...slots.values()].at(-1)?.head };
@@ -68,7 +75,7 @@ function trial(origin: string) {
     slotAttempts: 0,
     parts: 0,
   };
-  async function install(page: Page) {
+  async function install(page: Page, operator = false) {
     let calls = 0;
     let subject = account;
     let bearer = token;
@@ -183,6 +190,29 @@ function trial(origin: string) {
           if (req.headers().authorization !== 'Bearer ' + token)
             return r.fulfill({ status: 401, headers });
           const [, , table, key] = url.pathname.split('/');
+          if (
+            frozen &&
+            ['libraries', 'orders', 'notes', 'purges'].includes(table)
+          ) {
+            if (req.method() !== 'GET') throw Error('V8 write attempted');
+            if (table === 'libraries') {
+              control.legacyChecks++;
+              const data = [frozen.pointer, frozen.favorites].find(
+                (row) => row.id === decodeURIComponent(key),
+              );
+              if (!data) throw Error('Unknown V8 row');
+              return r.fulfill({
+                headers,
+                json: { ...data, realmId: account },
+              });
+            }
+            if (url.searchParams.get('epoch') !== frozen.pointer.epoch)
+              throw Error('Wrong epoch');
+            return r.fulfill({
+              headers,
+              json: frozen[table as 'orders' | 'notes' | 'purges'],
+            });
+          }
           if (table === 'libraries' && req.method() === 'GET') {
             control.legacyChecks++;
             return control.legacy
@@ -221,7 +251,9 @@ function trial(origin: string) {
           }
           if (req.method() === 'GET') {
             const value =
-              table === 'catalogSlots' ? slots.get(key) : rows.get(key);
+              table === 'catalogSlots'
+                ? (slots.get(key) ?? receipts.get(key))
+                : rows.get(key);
             return value
               ? r.fulfill({ headers, json: { ...value, realmId: account } })
               : r.fulfill({ headers, status: 404, json: {} });
@@ -265,7 +297,10 @@ function trial(origin: string) {
               if (mut.type !== 'insert' || mut.userId !== account)
                 throw Error('Expected a scoped insertion');
               for (const value of mut.values as Slot[]) {
-                if (!slots.has(value.id)) slots.set(value.id, value);
+                if (frozen && /^[abcr]1-/.test(value.id)) {
+                  if (receipts.has(value.id)) throw Error('Duplicate control');
+                  receipts.set(value.id, value);
+                } else if (!slots.has(value.id)) slots.set(value.id, value);
               }
             }
           }
@@ -312,6 +347,7 @@ function trial(origin: string) {
       unexpected.push(url.origin + url.pathname);
       return r.abort();
     });
+    if (operator) return () => calls;
     await page.goto('/');
     await expect(button(page, 'Sign in')).toBeVisible();
     expect(calls).toBe(0);
@@ -322,6 +358,7 @@ function trial(origin: string) {
     port,
     unexpected,
     control,
+    controls: () => [...receipts.keys()].map((id) => id.slice(0, 2)),
     history: () => [...slots.values()],
     partKeys: () => [...rows.keys()],
     async readShared() {
@@ -1439,6 +1476,219 @@ test('an interrupted detached upgrade reaches a second editor and rolls back wit
   } finally {
     await other.close();
     cloud.close();
+  }
+});
+
+test('a reserved transfer blocks ordinary editor creation across reload and retry', async ({
+  page,
+  baseURL,
+}) => {
+  const profile = catalogSyncConfig({
+    SCRATCHTREE_CATALOG_SYNC: '1',
+    SCRATCHTREE_STAGING_DATABASE_URL: issuer,
+    SCRATCHTREE_STAGING_ACCOUNT_URL: 'https://catalog.invalid',
+  })!;
+  const name = 'scratchtree-synthetic-catalog-editor-' + profile.storageId;
+  await installCatalogProbe(page, './catalog-pilot.ts');
+  const station = await page.evaluate((name) => probe.reserve(name), name);
+  await page.unrouteAll();
+  const cloud = trial(baseURL!);
+  const calls = await cloud.install(page, true);
+  await page.goto('/');
+  const held = page.getByText(/transfer has not been released for editing/i);
+  await expect(held).toBeVisible();
+  await button(page, 'Try again').click();
+  await expect(held).toBeVisible();
+  await page.reload();
+  await expect(held).toBeVisible();
+  await expect(
+    page.getByRole('textbox', { name: 'New note Markdown' }),
+  ).toHaveCount(0);
+  expect(calls()).toBe(0);
+  await page.evaluate(async () => {
+    for (const worker of await navigator.serviceWorker.getRegistrations())
+      await worker.unregister();
+  });
+  await page.goto('about:blank');
+  await page.context().unrouteAll();
+  await installCatalogProbe(page, './catalog-pilot.ts');
+  expect(
+    await page.evaluate((name) => probe.inspectReservation(name), name),
+  ).toEqual({ station, active: false, rows: 1 });
+  expect(cloud.unexpected).toEqual([]);
+});
+test('two frozen stations activate through the SDK and reopen in separate compiled editors', async ({
+  page,
+  browser,
+  baseURL,
+}) => {
+  test.setTimeout(120000);
+  const otherContext = await browser.newContext({ baseURL });
+  try {
+    const other = await otherContext.newPage();
+    const lead = await page.context().newPage();
+    const peer = await otherContext.newPage();
+    const profile = catalogSyncConfig({
+      SCRATCHTREE_CATALOG_SYNC: '1',
+      SCRATCHTREE_STAGING_DATABASE_URL: issuer,
+      SCRATCHTREE_STAGING_ACCOUNT_URL: 'https://catalog.invalid',
+    })!;
+    const name = 'scratchtree-synthetic-catalog-editor-' + profile.storageId;
+    for (const station of [lead, peer]) {
+      await installCatalogProbe(station, './catalog-pilot.ts');
+      await station.unrouteAll();
+    }
+    const source = await lead.evaluate(() => probe.original());
+    const cloud = trial(baseURL!, source.remote);
+    const confirmed = (p: Page) =>
+      expect(p.getByText('Up to date', { exact: true })).toBeVisible({
+        timeout: 20000,
+      });
+    async function snapshot(p: Page) {
+      await button(p, 'Sign out').click();
+      await expect(button(p, 'Sign in')).toBeVisible({ timeout: 15000 });
+      await p.evaluate(async () => {
+        for (const worker of await navigator.serviceWorker.getRegistrations())
+          await worker.unregister();
+      });
+      await p.goto('about:blank');
+
+      await installCatalogProbe(p, './profile-transfer.ts');
+      return p.evaluate(
+        async ({ name, account }) => {
+          const f = (window as unknown as V8Probe).probe;
+          return {
+            original: await f.readV8(f.sourceName),
+            copy: await f.inspectEditor(name, account, false),
+          };
+        },
+        { name, account },
+      );
+    }
+    try {
+      await cloud.install(lead, true);
+      await cloud.install(peer, true);
+      await lead.exposeFunction(
+        'askPeer',
+        (phase: Parameters<Pilot['answer']>[0], challenge: string) =>
+          peer.evaluate(
+            ({ phase, challenge }) => probe.answer(phase, challenge),
+            { phase, challenge },
+          ),
+      );
+      const a = await lead.evaluate(
+        ({ source, name }) => probe.prepare(source, 'A', name),
+        { source, name },
+      );
+      const b = await peer.evaluate(
+        ({ source, name }) => probe.prepare(source, 'B', name),
+        { source, name },
+      );
+      expect(a.shared).toBe(b.shared);
+      expect(a.id).not.toBe(b.id);
+      const pair = { lead: a.id, peer: b.id };
+      await lead.evaluate(({ pair, shared }) => probe.stage(pair, shared), {
+        pair,
+        shared: b.shared,
+      });
+      await peer.evaluate(({ pair, shared }) => probe.stage(pair, shared), {
+        pair,
+        shared: a.shared,
+      });
+      const seed = await lead.evaluate(
+        (shared) => probe.seed(shared),
+        b.shared,
+      );
+      await peer.evaluate((seed) => probe.join(seed), seed);
+      expect(await lead.evaluate(() => probe.activate())).toEqual(seed);
+      expect(cloud.controls()).toEqual(['b1', 'c1', 'a1']);
+      await lead.evaluate(() => probe.pause());
+      await page.goto('/');
+      await expect(
+        page.getByText(/transfer has not been released for editing/i),
+      ).toBeVisible();
+      await expect(
+        page.getByRole('textbox', { name: 'New note Markdown' }),
+      ).toHaveCount(0);
+      await page.goto('about:blank');
+      await lead.evaluate(({ name, pair }) => probe.resume(name, pair), {
+        name,
+        pair,
+      });
+      const first = await lead.evaluate(() => probe.finish('lead'));
+      expect(cloud.controls()).toEqual(['b1', 'c1', 'a1', 'r1']);
+      expect(first.after).toEqual(first.before);
+      await lead.close();
+      await page.goto('/');
+      await expect(saved(page, 'Shared before transfer')).toBeVisible();
+      await login(page);
+      await confirmed(page);
+      expect(cloud.history()).toHaveLength(1);
+      const oldParts = cloud.partKeys();
+      expect(oldParts.length).toBeGreaterThan(0);
+      await save(page, 'Lead after activation 雪');
+      await expect
+        .poll(async () => (await cloud.port.head())?.revision, {
+          timeout: 20000,
+        })
+        .toBe(2);
+      await confirmed(page);
+      await expect
+        .poll(() => cloud.partKeys().some((key) => oldParts.includes(key)), {
+          timeout: 20000,
+        })
+        .toBe(false);
+      const second = await peer.evaluate(() => probe.finish('peer'));
+      expect(second.after).toEqual(second.before);
+      expect(first.before.device.drafts).not.toEqual(
+        second.before.device.drafts,
+      );
+      await peer.close();
+      await other.goto('/');
+      await expect(saved(other, 'Shared before transfer')).toBeVisible();
+      await login(other);
+      await confirmed(other);
+      await other.reload();
+      await expect(saved(other, 'Lead after activation 雪')).toBeVisible({
+        timeout: 20000,
+      });
+      await confirmed(other);
+      const shared = await cloud.readShared();
+      const local = await snapshot(page),
+        remote = await snapshot(other);
+      expect(local.original).toEqual(first.before);
+      expect(remote.original).toEqual(second.before);
+      expect(local.copy.device).toEqual(first.before.device);
+      expect(remote.copy.device).toEqual(second.before.device);
+      expect(remote.copy.library).toEqual(local.copy.library);
+      expect(shared.items).toEqual(
+        expect.arrayContaining(local.copy.library.items),
+      );
+      expect(shared.items).toHaveLength(local.copy.library.items.length);
+      expect(shared.items).toHaveLength(source.library.items.length + 1);
+      expect(shared.items).toEqual(
+        expect.arrayContaining([
+          ...source.library.items,
+          expect.objectContaining({ markdown: 'Lead after activation 雪' }),
+        ]),
+      );
+      expect(shared.purges).toEqual(
+        source.remote.purges.map(({ id, purgedAt }) => ({ id, purgedAt })),
+      );
+      expect(local.copy.library.purgedIds).toEqual(source.library.purgedIds);
+      expect(remote.copy.purges).toEqual(local.copy.purges);
+      expect(shared.groups).toEqual(source.library.groups);
+      expect(shared.purges).toEqual(local.copy.purges);
+      expect(cloud.control.ready).toBe(0);
+      expect(cloud.control.restartRequests).toBe(0);
+      expect(cloud.unexpected).toEqual([]);
+    } finally {
+      await lead.close();
+      await peer.close();
+      cloud.close();
+    }
+  } finally {
+    await otherContext.close();
   }
 });
 
