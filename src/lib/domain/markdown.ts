@@ -207,6 +207,61 @@ function sourceLines(source: string) {
     .map((match) => ({ text: match[1], ending: match[2] }));
 }
 
+// The collapsed card still checks the rendered prefix for overflow at its
+// actual width. The limits here control work, not expansion eligibility.
+const PLAIN_PREVIEW_MIN_SOURCE = 64 * 1024;
+const PLAIN_PREVIEW_PREFIX = 4 * PREVIEW_PROBE_CHARS;
+
+export function prepareLargeParagraph(source: string) {
+  if (source.length < PLAIN_PREVIEW_MIN_SOURCE || /[^ -~\r\n]|&/.test(source))
+    return;
+
+  const tokens = parser.parse(source, {});
+  let rendered: ReturnType<typeof renderFull> | undefined;
+  return {
+    prefix: plainParagraphPrefix(source, tokens),
+    full: () =>
+      (rendered ??= renderFull(source, tokens, {
+        code: [],
+        lines: sourceLines(source),
+      })),
+  };
+}
+
+function plainParagraphPrefix(
+  source: string,
+  tokens: ReturnType<typeof parser.parse>,
+) {
+  if (tokens.length !== 3 || tokens[0].type !== 'paragraph_open') return;
+
+  const children = tokens[1].children ?? [];
+  if (
+    children.some(
+      ({ type }) =>
+        type !== 'text' && type !== 'softbreak' && type !== 'hardbreak',
+    )
+  )
+    return;
+
+  let remaining = PLAIN_PREVIEW_PREFIX;
+  let html = '<p>';
+  for (const child of children) {
+    if (child.type === 'text') {
+      html += escape(child.content.slice(0, remaining));
+      remaining -= child.content.length;
+    } else {
+      html += parser.renderer.renderInline([child], parser.options, {});
+      remaining--;
+    }
+    if (remaining <= 0)
+      return {
+        html: `${html}</p>\n`,
+        code: [],
+        singleRow: isSingleLine(source) ? classifyRow(tokens) : undefined,
+      };
+  }
+}
+
 export function renderMarkdownBlocks(source: string) {
   const env: CodeEnvironment = { code: [], lines: sourceLines(source) };
   return renderFull(source, parser.parse(source, env), env);

@@ -4428,6 +4428,7 @@
                 baseline={editHeights[entry.id]}
                 states={editorStates}
                 readOnly={editorReadOnly}
+                allowPlainPreview={!viewState.catalogRecovery}
                 disabled={blocked}
                 expanded={expandedNotes[entry.id] ?? false}
                 outsideSearch={viewState.activeKey === entry.id &&

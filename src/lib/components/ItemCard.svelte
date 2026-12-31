@@ -29,6 +29,7 @@
     baseline,
     states,
     readOnly,
+    allowPlainPreview = true,
     disabled,
     expanded,
     outsideSearch,
@@ -76,6 +77,7 @@
     baseline?: number;
     states: Map<string, EditorState>;
     readOnly: boolean;
+    allowPlainPreview?: boolean;
     disabled: boolean;
     expanded: boolean;
     outsideSearch: boolean;
@@ -305,6 +307,7 @@
     {baseline}
     {states}
     {readOnly}
+    {allowPlainPreview}
     onchange={onsource}
     {onsubmit}
     oncancel={onfinish}

@@ -1,5 +1,9 @@
 import { describe, expect, it } from 'vitest';
-import { renderMarkdown, externalUrl } from '../../src/lib/domain/markdown';
+import {
+  renderMarkdown,
+  externalUrl,
+  prepareLargeParagraph,
+} from '../../src/lib/domain/markdown';
 describe('saved Markdown', () => {
   it('renders emphasis, paragraphs, nested lists, and literal code', () => {
     const html = renderMarkdown(
@@ -43,5 +47,46 @@ describe('saved Markdown', () => {
       'https://' + 'a'.repeat(4096),
     ])
       expect(externalUrl(url)).toBeNull();
+  });
+});
+
+describe('large collapsed plain paragraphs', () => {
+  const body = 'word '.repeat(14000);
+  it('keeps the rendered first lines and escapes literal HTML', () => {
+    const source = '<span>  \nsecond\r\n' + body;
+    const prepared = prepareLargeParagraph(source)!;
+    const preview = prepared.prefix!;
+    expect(prepared.full().html).toEqual(renderMarkdown(source));
+    expect(preview.html).toContain('&lt;span&gt;<br>\nsecond<br>\n');
+    expect(renderMarkdown(source).startsWith(preview.html.slice(0, -5))).toBe(
+      true,
+    );
+    expect(preview.html.length).toBeLessThan(4200);
+  });
+  it('preserves exact copied code on fallback and repeat reads', () => {
+    const code = 'const x = 2;\r\n// test  \r\n';
+    const prepared = prepareLargeParagraph(
+      body + '\r\n\r\n```js\r\n' + code + '```',
+    )!;
+    expect(prepared.prefix).toBeUndefined();
+    expect(prepared.full().code).toEqual([code]);
+    expect(prepared.full().code).toEqual([code]);
+  });
+  it('requires a large single plain paragraph all the way through the suffix', () => {
+    for (const source of [
+      'a'.repeat(65535),
+      body + '雪',
+      body + '&amp;',
+      body + '**bold**',
+      body + '\n\n```js\nconst x = 2;\n```',
+      body + '\n\nnext',
+      body + '[link](https://example.test)',
+      body + '※',
+      body + '~~marked~~',
+    ]) {
+      const prepared = prepareLargeParagraph(source);
+      expect(prepared?.prefix).toBeUndefined();
+      if (prepared) expect(prepared.full().html).toBe(renderMarkdown(source));
+    }
   });
 });

@@ -9,6 +9,7 @@
     renderMarkdownBlocks,
     singleRowCardSource,
     prepareMarkdownContext,
+    prepareLargeParagraph,
   } from '../domain/markdown';
   import {
     countRenderedRows,
@@ -27,6 +28,7 @@
     alignSingleRow,
     baseline,
     readOnly,
+    allowPlainPreview,
     states,
     onchange,
     onsubmit,
@@ -57,6 +59,7 @@
     alignSingleRow: boolean;
     baseline?: number;
     readOnly: boolean;
+    allowPlainPreview: boolean;
     states: Map<string, EditorState>;
     onchange: (source: string) => void;
     onsubmit: () => void;
@@ -73,17 +76,36 @@
   let baselineMirror: HTMLDivElement | undefined = $state();
   let savedRows = $state(0);
   let singleEditRowHeight = $state<number>();
+  let savedMarkdown = $derived(markdown);
   let prepared = $derived(
     matchedLine === undefined
       ? undefined
-      : (previews?.prepare(id, markdown) ?? prepareMarkdownContext(markdown)),
+      : (previews?.prepare(id, savedMarkdown) ??
+          prepareMarkdownContext(savedMarkdown)),
   );
-  let blocks = $derived(prepared?.full() ?? renderMarkdownBlocks(markdown));
+  let largeParagraph = $derived(
+    allowPlainPreview && matchedLine === undefined && !pending
+      ? prepareLargeParagraph(savedMarkdown)
+      : undefined,
+  );
+  let blocks = $derived(
+    prepared?.full() ??
+      largeParagraph?.full() ??
+      renderMarkdownBlocks(savedMarkdown),
+  );
+  let plainPrefix = $derived(largeParagraph?.prefix);
+  let rejectedPrefix = $state.raw<typeof plainPrefix>();
+  let collapsedPrefix = $derived(
+    !expanded && !editing && plainPrefix !== rejectedPrefix
+      ? plainPrefix
+      : undefined,
+  );
+  let displayedBlocks = $derived(collapsedPrefix ?? blocks);
   let alignedSource = $derived(
     alignSingleRow
       ? editing
         ? singleRowCardSource(source)
-        : blocks.singleRow
+        : displayedBlocks.singleRow
       : undefined,
   );
   let showOriginal = $state(false);
@@ -196,9 +218,16 @@
     }
 
     if (!editing && rendered && content) {
-      savedRows = sampleOverflows
+      const rows = sampleOverflows
         ? PREVIEW_ROWS + 1
         : countRenderedRows(content);
+      if (collapsedPrefix && rows <= PREVIEW_ROWS && content.clientWidth > 0) {
+        // An unusually wide body or sparse prefix may not prove overflow.
+        // Use the exact saved body for this source in that case.
+        rejectedPrefix = collapsedPrefix;
+        return;
+      }
+      savedRows = rows;
       const first = firstPreviewLine(rendered);
       firstLineHeight = first.height;
       firstLineOffset = first.offset;
@@ -284,7 +313,7 @@
     };
   });
   $effect(() => {
-    markdown;
+    savedMarkdown;
     // Centering can move the body without resizing it.
     layout.centerSingleRow;
     expanded;
@@ -412,11 +441,12 @@
     {#if !knownLong || !context}<div
         class="note-rendered"
         class:context-measure={context}
+        data-bounded-preview={collapsedPrefix ? '' : undefined}
         aria-hidden={context ? true : undefined}
         inert={context}
         bind:this={rendered}
       >
-        <MarkdownView rendered={blocks} {onopen} {oncopycode} />
+        <MarkdownView rendered={displayedBlocks} {onopen} {oncopycode} />
       </div>{/if}
     {#if context && matchedLine !== undefined}
       {#if matchedLine > 0}
