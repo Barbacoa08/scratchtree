@@ -43,7 +43,7 @@ export async function exercise(
 
   const seedParts = f.parts();
   const { items, groups } = sender.original.library;
-  const child = items.find(({ parentId }) => parentId !== null);
+  const child = items.find(({ id }) => id === f.child);
   check(child, 'Missing synthetic child note.');
   const session = await CatalogSession.open(sender.db, { kind: 'local' });
   const markdown = '## 雪 🪴\r\n\r\n- **Saved after activation**\n- `é`  \r\n';
@@ -70,10 +70,13 @@ export async function exercise(
     'The edit did not advance the activated library.',
   );
 
-  // This small seed fits in one part, which the edit replaces entirely.
+  // The larger rehearsal can retain unchanged blocks. A cold read below
+  // verifies that all required blocks are still available.
   const currentParts = new Set(f.parts());
   check(
-    seedParts.length === 1 && !currentParts.has(seedParts[0]),
+    seedParts.length === new Set(seed.chunks).size &&
+      seedParts.some((key) => !currentParts.has(key)) &&
+      currentParts.size === new Set(head.chunks).size,
     'The obsolete seed part was not retired.',
   );
   await resumeLead();
@@ -82,7 +85,7 @@ export async function exercise(
     'The peer did not confirm the edit.',
   );
 
-  for (const { db, original } of devices) {
+  for (const { db, original, rollback } of devices) {
     const { backup, purges } = await readV8Profile(db, await activeCatalog(db));
     check(
       equal(
@@ -98,6 +101,20 @@ export async function exercise(
     check(
       equal(backup.device, original.device),
       'Sync changed device-private data.',
+    );
+    const copy = await rollback();
+    check(
+      equal(
+        ordered({
+          items: copy.library.items,
+          groups: copy.library.groups,
+          purges: copy.purges.map(({ id, purgedAt }) => ({ id, purgedAt })),
+        }),
+        expected,
+      ) &&
+        equal(copy.device, original.device) &&
+        equal(copy.library.purgedIds, backup.library.purgedIds),
+      'The separate V8 copy lost the latest edit or private data.',
     );
   }
 

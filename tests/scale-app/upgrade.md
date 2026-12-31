@@ -21,6 +21,18 @@ Use a shell with no Scratchtree environment variables or service credentials. In
 
 Keep the fixture addresses unchanged. Playwright intercepts the synthetic sign-in, status, and storage requests. The two browser contexts hold separate IndexedDB stores, editor locks, and credentials. Playwright forwards the challenge and the peer's answer between operator pages. The rehearsal closes and replaces operator pages after staging, preparation, publication, readiness, and activation. A restart uses the same profile, a fresh grant, the reviewed pair, and the shared fingerprint. It checks the private copy against the local transfer record. The test relay is absent from the distributed app.
 
+## Rehearse near the V8 limit
+
+Use this optional Scale check after changing transfer, publication, or recovery. It can take several minutes per engine. From the same clean shell, run the following command.
+
+```sh
+SCRATCHTREE_SCALE_UPGRADE=1 pnpm test:browser tests/browser/catalog-cutover.pw.ts -g 'near-capacity V8' --browser=all --workers=1
+```
+
+Two separate synthetic IndexedDB stores in one browser context start with the same 20,000 entries, a 10,450,000-byte compact shared library, and different private drafts and recovery. The check repeats staging, reads back a full-size unchanged V8 copy, activates a multi-part revision, and reopens both catalogs. It then shortens one million-byte note, compares both devices to a fresh read of the simulated remote copy, reads back separate V8 copies with the new edit, and verifies the originals stayed unchanged. These copies test local recovery within V8 capacity. They cannot roll back an active cloud account. The check uses an in-memory provider and measures neither network performance nor provider request limits.
+
+A changed reverse copy has to fit V8's separate 10 MiB pending journal, including the replacement backup, sibling IDs, and any earlier commands. A valid backup can still exceed that journal. Preserve the originals and the full Catalog export if reverse transfer is refused. Keep any separate interrupted work export too.
+
 ## Test the desktop frontend
 
 Use Python 3 and a separate loopback port for the static frontend. The first build exercises interrupted-work recovery without sync. The second uses the same two-station scenario and existing-account mocks as the web suite. Run from the repository root in a clean shell.

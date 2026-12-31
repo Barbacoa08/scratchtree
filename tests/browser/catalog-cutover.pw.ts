@@ -436,22 +436,15 @@ test('restarted editors confirm an edit after the original transfer blocks retir
   page,
 }) => {
   const result = await page.evaluate(async () => {
-    const f = await probe.prepare();
+    const {
+      f,
+      leadReview: x,
+      lead: a,
+      peer: b,
+      head: first,
+    } = await probe.seedPair('normal');
     const { left, right } = f;
-    const x = await left.review(),
-      y = await right.review();
-    await left.stage(x, y.shared);
-    await right.stage(y, x.shared);
-    const a = await f.upgrade(left, x),
-      b = await f.upgrade(right, y);
-    await a.begin(y.shared);
-    const seed = await a.seed();
-    if (seed.status !== 'confirmed' || !seed.head) throw Error('Expected seed');
-    const join = await b.seed(seed.head);
-    if (join.status !== 'merge') throw Error('Expected review');
-    await b.seed(seed.head, join.review);
-    await b.seed(seed.head);
-    const blockKey = 'catalog-account-v1:' + seed.head.id + ':0';
+    const blockKey = 'catalog-account-v1:' + first.id + ':0';
     async function withDamagedSeed(
       station: typeof left,
       damage: 'missing' | 'changed',
@@ -584,4 +577,44 @@ test('a new transfer cannot take over a catalog that already has local data', as
     rejected: true,
     rows: [{ key: 'existing', retained: true }],
   });
+});
+
+test('near-capacity V8 copies survive activation, an edit, and reverse transfer', async ({
+  page,
+}) => {
+  test.skip(
+    process.env.SCRATCHTREE_SCALE_UPGRADE !== '1',
+    'Opt-in Scale rehearsal',
+  );
+  test.setTimeout(600_000);
+  const result = await page.evaluate(async () => {
+    const { f, lead, peer, head } = await probe.seedPair('near-capacity');
+    const { left, right } = f;
+    await lead.ready();
+    await peer.ready();
+    const active = await lead.activate(peer.confirm);
+    await lead.openEditors(peer.confirm);
+    await peer.admitEditor();
+    await f.admit(right);
+    const next = await probe.exercise(f, active, async () => {
+      await f.admit(left);
+    });
+    for (const station of [left, right]) {
+      if (
+        JSON.stringify(station.original) !==
+        JSON.stringify(await station.read())
+      )
+        throw Error('The original V8 profile changed.');
+    }
+    return {
+      items: left.original.library.items.length,
+      parts: head.chunks.length,
+      revision: next.revision,
+      keys: f.keys(),
+    };
+  });
+  expect(result.items).toBe(20_000);
+  expect(result.parts).toBeGreaterThan(1);
+  expect(result.revision).toBe(2);
+  expect(result.keys).toEqual(['a1', 'b1', 'c1', 'r1', 's1', 's1']);
 });

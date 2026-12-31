@@ -1,3 +1,4 @@
+import { equal } from '../../src/lib/catalog/cloud-journal';
 import { checkEditorAdmission } from '../../src/lib/catalog/editor-admission';
 export { exercise } from './catalog-after-activation';
 import {
@@ -31,7 +32,36 @@ import { rollbackV8Profile } from '../../src/lib/catalog/profile-transfer';
 import { readV8 } from './profile-transfer';
 import { item } from './items';
 
-export async function prepare(mode: 'normal' | 'mixed' | 'empty' = 'normal') {
+function fillLibrary(
+  library: { items: ReturnType<typeof item>[] },
+  parentId: string,
+) {
+  const first = library.items.length;
+  const count = 20_000 - first;
+  for (let index = 0; index < count; index++) {
+    library.items.push(
+      item({
+        id: crypto.randomUUID(),
+        parentId,
+        position: index + 1,
+        markdown: 'Synthetic ' + index + ' **雪**\r\n',
+      }),
+    );
+  }
+  const budget = 10_450_000;
+  const bytes = () => new TextEncoder().encode(JSON.stringify(library)).length;
+  const gap = budget - bytes();
+  if (gap < 0) throw Error('Unexpected V8 fixture size.');
+  for (let index = 0; index < count; index++)
+    library.items[first + index].markdown += 'A'.repeat(
+      Math.floor(gap / count) + Number(index < gap % count),
+    );
+  if (bytes() !== budget) throw Error('Unexpected V8 library size.');
+}
+
+export async function prepare(
+  mode: 'normal' | 'mixed' | 'empty' | 'near-capacity' = 'normal',
+) {
   const account = 'synthetic-coordinated';
   const namespace = await libraryIdForUser(account);
   const epoch = crypto.randomUUID();
@@ -39,15 +69,23 @@ export async function prepare(mode: 'normal' | 'mixed' | 'empty' = 'normal') {
     child = crypto.randomUUID(),
     deleted = crypto.randomUUID(),
     purged = crypto.randomUUID();
+  // The post-transfer edit shortens this specific note. A changed reverse
+  // copy must fit both the V8 backup and a separate journal with sibling IDs.
+  const padding = mode === 'near-capacity' ? 'B'.repeat(1_000_000) : '';
   const library = {
     items: [
       item({ id: tree, kind: 'tree', markdown: 'Tree 🪴' }),
-      item({ id: child, parentId: tree, markdown: '雪\r\n**child**' }),
+      item({
+        id: child,
+        parentId: tree,
+        markdown: '雪\r\n**child**' + padding,
+      }),
       item({ id: deleted, deletedAt: 43, markdown: 'Trash', restoreIndex: 1 }),
     ],
     groups: [{ id: 'favorites', name: 'Favorites', itemIds: [child, deleted] }],
     purgedIds: [purged],
   };
+  if (mode === 'near-capacity') fillLibrary(library, tree);
   const purges = [{ epoch, id: purged, purgedAt: 191 }];
   const notes = library.items.map((row) => toSharedItem(row, epoch));
   const orders = orderRows(
@@ -55,7 +93,7 @@ export async function prepare(mode: 'normal' | 'mixed' | 'empty' = 'normal') {
     epoch,
   );
   const groups = initialGroupRow(epoch, library)!;
-  if (mode !== 'normal') library.groups[0].itemIds = [];
+  if (mode === 'mixed' || mode === 'empty') library.groups[0].itemIds = [];
   let reads = 0;
   let cancelRead: AbortController | undefined,
     offset = 0;
@@ -191,14 +229,16 @@ export async function prepare(mode: 'normal' | 'mixed' | 'empty' = 'normal') {
       });
     const verify = (checkpoint: Awaited<ReturnType<typeof review>>) =>
       verifyStation(db, options, checkpoint, port());
-    async function rollback() {
-      const targetName = sourceName + '-copy';
+    async function rollback(suffix = '-copy') {
+      const targetName = sourceName + suffix;
       await rollbackV8Profile(db, {
         ...options,
         targetName,
         expected: (await db.manifest.get('active'))!,
       });
       const result = await readV8(targetName);
+      if (result.purges.some((row) => row.epoch !== result.epoch))
+        throw Error('Rollback did not bind purge facts to its own epoch.');
       return {
         library: result.library,
         device: result.device,
@@ -390,6 +430,7 @@ export async function prepare(mode: 'normal' | 'mixed' | 'empty' = 'normal') {
     left,
     right,
     purges,
+    child,
     notes,
     orders,
     driftNextPair: () => {
@@ -403,4 +444,33 @@ export async function prepare(mode: 'normal' | 'mixed' | 'empty' = 'normal') {
       for (const value of blocks.values()) value[0] ^= 1;
     },
   };
+}
+
+export async function seedPair(mode: 'normal' | 'near-capacity') {
+  const f = await prepare(mode);
+  const { left, right } = f;
+  const x = await left.review(),
+    y = await right.review();
+  await left.stage(x, y.shared);
+  await right.stage(y, x.shared);
+  if (mode === 'near-capacity') {
+    // Repeat staging, then reverse an unchanged full-size copy before
+    // the first publication.
+    await left.stage(x, y.shared);
+    const copy = await left.rollback('-before');
+    const { library, device, purges } = left.original;
+    if (!equal(copy, { library, device, purges }))
+      throw Error('The unchanged V8 copy differs from its source.');
+  }
+  const a = await f.upgrade(left, x),
+    b = await f.upgrade(right, y);
+  await a.begin(y.shared);
+  const seed = await a.seed();
+  if (seed.status !== 'confirmed' || !seed.head) throw Error('Expected seed');
+  const join = await b.seed(seed.head);
+  if (join.status !== 'merge') throw Error('Expected review');
+  await b.seed(seed.head, join.review);
+  await b.seed(seed.head);
+
+  return { f, leadReview: x, lead: a, peer: b, head: seed.head };
 }
