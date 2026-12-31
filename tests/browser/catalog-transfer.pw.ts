@@ -303,3 +303,199 @@ test('synthetic catalog transfer preserves facts and rejects incomplete or stale
   });
   expect(result).toEqual({ items: 8, recovery: 4 });
 });
+
+test('prior catalog pairs reopen, survive metadata changes, and rejoin on a source edit', async ({
+  page,
+}) => {
+  await installCatalogProbe(page, './catalog-transfer.ts');
+  const result = await page.evaluate(async () => {
+    const {
+      seed,
+      disposable,
+      copyToCatalogV2,
+      readSavedMarkdown,
+      fails,
+      collect,
+      exportLibrary,
+      CatalogSession,
+    } = (
+      window as unknown as {
+        probe: typeof import('../fixtures/catalog-transfer');
+      }
+    ).probe;
+    const {
+      db: source,
+      session,
+      profile,
+      request: { id },
+    } = await seed();
+    const db = disposable();
+    try {
+      const before = await collect(
+        exportLibrary(source, profile, session.bound),
+      );
+      await copyToCatalogV2(source, db.name);
+      let s = await CatalogSession.open(db, profile);
+      const initial = await collect(exportLibrary(db, profile, s.bound));
+      const key: [string, string] = [s.bound.epoch, id];
+      const old = await db.sources.get(key);
+      for (const done of [true, false]) {
+        await s.commit(
+          s.command({
+            kind: 'metadata',
+            targets: [{ id, version: (await s.header(id)).version }],
+            update: { kind: 'done', done },
+          }),
+        );
+      }
+      db.close();
+      await db.open();
+      s = await CatalogSession.open(db, profile);
+      const pinned = await s.header(id);
+      const unchanged = await db.sources.get(key);
+      if (!unchanged || !old) throw Error('Missing source.');
+      const [held] = await readSavedMarkdown(db, s.bound, [id]);
+      await db.sources.put({ ...unchanged, version: pinned.version });
+      await fails(
+        () => readSavedMarkdown(db, s.bound, [id]),
+        /saved notes changed/,
+      );
+      await db.sources.put(unchanged);
+      const chunks = await collect(exportLibrary(db, profile, s.bound));
+      const serialized = await new Blob(
+        chunks.map((bytes) => new Uint8Array(bytes)),
+      ).text();
+      const markdown = 'Edited after reopening 🌲';
+      await s.commit(
+        s.command({
+          kind: 'edit',
+          id,
+          version: pinned.version,
+          markdown,
+          draft: { key: id, revision: 0 },
+        }),
+      );
+      const edited = await s.header(id);
+      const body = await db.sources.get(key);
+      return {
+        identical: JSON.stringify(before) === JSON.stringify(initial),
+        pinned:
+          held === old.markdown &&
+          pinned.sourceVersion === old.version &&
+          pinned.version > old.version &&
+          JSON.stringify(old) === JSON.stringify(unchanged),
+        exported:
+          serialized.includes('New note 🌱') &&
+          !serialized.includes('sourceVersion'),
+        joined:
+          !Object.hasOwn(edited, 'sourceVersion') &&
+          edited.version === body?.version &&
+          body.markdown === markdown,
+      };
+    } finally {
+      await db.delete();
+      await source.delete();
+    }
+  });
+  expect(result).toEqual({
+    identical: true,
+    pinned: true,
+    exported: true,
+    joined: true,
+  });
+});
+
+test('a running catalog refuses a newer on-disk format after reopening', async ({
+  page,
+}) => {
+  await installCatalogProbe(page, './catalog-transfer.ts');
+  const message = await page.evaluate(async () => {
+    const { disposable } = (
+      window as unknown as {
+        probe: typeof import('../fixtures/catalog-transfer');
+      }
+    ).probe;
+    const db = disposable();
+    try {
+      await db.open();
+      const version = db.backendDB().version;
+      db.close();
+      await new Promise<void>((resolve, reject) => {
+        const request = indexedDB.open(db.name, version + 10);
+        request.onupgradeneeded = () => {
+          request.result.deleteObjectStore('orders');
+          request.result.createObjectStore('future').add('retained', 'proof');
+        };
+        request.onsuccess = () => {
+          request.result.close();
+          resolve();
+        };
+        request.onerror = () => reject(request.error);
+      });
+      const rejected = await db.open().then(
+        () => false,
+        () => true,
+      );
+      db.close();
+      return await new Promise<{ rejected: boolean; untouched: boolean }>(
+        (resolve, reject) => {
+          const fresh = indexedDB.open(db.name);
+          fresh.onsuccess = () => {
+            const handle = fresh.result;
+            const read = handle
+              .transaction('future')
+              .objectStore('future')
+              .get('proof');
+            read.onsuccess = () =>
+              resolve({
+                rejected,
+                untouched:
+                  handle.version === version + 10 &&
+                  !handle.objectStoreNames.contains('orders') &&
+                  read.result === 'retained',
+              });
+            read.onerror = () => reject(read.error);
+            handle.close();
+          };
+          fresh.onerror = () => reject(fresh.error);
+        },
+      );
+    } finally {
+      await db.delete();
+    }
+  });
+  expect(message).toEqual({ rejected: true, untouched: true });
+});
+
+test('an incomplete catalog at the current version cannot silently open or repair itself', async ({
+  page,
+}) => {
+  await installCatalogProbe(page, './catalog-transfer.ts');
+  const result = await page.evaluate(async () => {
+    const { disposable } = (
+      window as unknown as {
+        probe: typeof import('../fixtures/catalog-transfer');
+      }
+    ).probe;
+    const db = disposable();
+    try {
+      await new Promise<void>((resolve, reject) => {
+        const request = indexedDB.open(db.name, db.verno * 10);
+        request.onupgradeneeded = () =>
+          request.result.createObjectStore('manifest', { keyPath: 'key' });
+        request.onsuccess = () => {
+          request.result.close();
+          resolve();
+        };
+        request.onerror = () => reject(request.error);
+      });
+      return await db.open().then(
+        () => 'opened',
+        (e) => String(e),
+      );
+    } finally {
+      await db.delete();
+    }
+  });
+  expect(result).toContain('cannot be repaired automatically');
+});

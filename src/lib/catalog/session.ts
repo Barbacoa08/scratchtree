@@ -35,6 +35,7 @@ import {
 import {
   CatalogDatabase,
   LIMITS,
+  matchesSource,
   exactKey,
   ownerKey,
   splitItem,
@@ -265,13 +266,21 @@ function joinSource(
   source: Source | undefined,
   position: number,
 ): Item {
-  const { key, epoch, title, bytes, version, ...meta } = h;
+  const {
+    key,
+    epoch,
+    title,
+    bytes,
+    sourceVersion: _sourceVersion,
+    version: _version,
+    ...meta
+  } = h;
   valid(
     source &&
       source.key === key &&
       source.epoch === epoch &&
       source.id === meta.id &&
-      source.version === version &&
+      matchesSource(h, source.version) &&
       textSize(source.markdown) === bytes,
   );
   const item = { ...meta, markdown: source.markdown, position };
@@ -965,6 +974,7 @@ export class CatalogSession {
             epoch: _epoch,
             bytes: _bytes,
             version: _version,
+            sourceVersion: _sourceVersion,
             title,
             ...meta
           } = h;

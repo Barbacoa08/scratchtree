@@ -4,6 +4,7 @@ import { canonicalJson } from '../../../src/lib/sync/intents';
 import {
   CatalogDatabase,
   exactKey,
+  matchesSource,
   type Manifest,
   type Profile,
   type Receipt,
@@ -151,7 +152,7 @@ async function verifyPeer(peer: CatalogDatabase, link: Link, rows: Receipt[]) {
             h.version <= session.bound.revision &&
             source &&
             source.id === change.id &&
-            source.version === h.version,
+            matchesSource(h, source.version),
           'Peer outcome changed.',
         );
         return {

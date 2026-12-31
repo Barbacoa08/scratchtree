@@ -1,3 +1,4 @@
+import { readSavedMarkdown } from './metadata';
 import type { Draft } from '../domain/notes';
 import { prepareIncoming } from './cloud-apply';
 import { utf8Bytes } from '../domain/utf8';
@@ -96,22 +97,6 @@ export async function readLocal(
   return local;
 }
 
-async function savedSources(db: CatalogDatabase, m: Manifest, ids: string[]) {
-  if (!ids.length) return [];
-  const sources = await db.sources.bulkGet(
-    ids.map((id) => [m.epoch, id.toLowerCase()]),
-  );
-  return ids.map((id, i) => {
-    const source = sources[i];
-    check(
-      source?.id === id &&
-        source.epoch === m.epoch &&
-        source.version <= m.revision,
-    );
-    return source.markdown;
-  });
-}
-
 async function* withHeldSources(
   db: CatalogDatabase,
   m: Manifest,
@@ -125,7 +110,7 @@ async function* withHeldSources(
   let read = 0;
   for (let start = 0; start < merged.items.length; start += 16) {
     const page = merged.items.slice(start, start + 16);
-    const sources = await savedSources(
+    const sources = await readSavedMarkdown(
       db,
       m,
       page.filter((i) => held.has(i.id)).map((i) => i.id),
@@ -202,7 +187,7 @@ export async function adoptRemote(
   for (let start = 0; start < recoverSources.length; start += 16) {
     signal.throwIfAborted();
     const page = recoverSources.slice(start, start + 16);
-    const heldSources = await savedSources(
+    const heldSources = await readSavedMarkdown(
       db,
       m,
       page.filter((id) => held.has(id)),

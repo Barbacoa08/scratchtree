@@ -1,3 +1,4 @@
+import Dexie from 'dexie';
 import { CatalogDatabase, type Profile } from '../../src/lib/catalog/database';
 import { CatalogSession } from '../../src/lib/catalog/session';
 import {
@@ -18,6 +19,7 @@ export {
   exportWindowRecovery,
   archiveWindowRecovery,
 };
+export { readSavedMarkdown } from '../../src/lib/catalog/metadata';
 export * from '../../src/lib/catalog/transfer';
 export { openLocalCatalog } from '../../src/lib/catalog/local-editor';
 export {
@@ -69,6 +71,34 @@ export async function seed(profile: Profile = { kind: 'local' }) {
   await session.reserve(command);
   const receipt = await session.commit(command);
   return { db, session, before, request, receipt, profile };
+}
+
+// Seed the prior disposable schema with unmodified matching pairs. Freeze
+// the historical table definitions here independently of the new opener.
+export async function copyToCatalogV2(source: CatalogDatabase, name: string) {
+  if (
+    name === source.name ||
+    !name.startsWith('scratchtree-synthetic-catalog-')
+  )
+    throw Error('Expected an empty disposable test destination.');
+  const old = new Dexie(name, { addons: [] });
+  old.version(2).stores({
+    manifest: 'key',
+    headers: '[epoch+key],epoch,[epoch+kind],[epoch+deletedAt]',
+    sources: '[epoch+key],epoch',
+    orders: '[epoch+owner],epoch',
+    drafts: '[epoch+key],epoch',
+    tombstones: '[epoch+key],epoch',
+    receipts: '[epoch+id],&[epoch+sequence],epoch',
+    holds: '[epoch+id],epoch',
+    recovery: '[epoch+id],epoch',
+  });
+  try {
+    for (const table of old.tables)
+      await table.bulkAdd(await source.table(table.name).toArray());
+  } finally {
+    old.close();
+  }
 }
 
 export async function collect(stream: AsyncIterable<Uint8Array>) {

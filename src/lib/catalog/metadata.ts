@@ -16,6 +16,8 @@ import {
 import { uuid } from '../domain/validation';
 import { utf8Bytes } from '../domain/utf8';
 import {
+  advanceHeader,
+  matchesSource,
   exactKey,
   LIMITS,
   type CatalogDatabase,
@@ -172,7 +174,7 @@ export async function readVersionedSources(
         source.epoch === header.epoch &&
         source.key === header.key &&
         source.id === header.id &&
-        source.version === header.version &&
+        matchesSource(header, source.version) &&
         typeof source.markdown === 'string' &&
         header.bytes <= MAX_SOURCE &&
         utf8Bytes(source.markdown) === header.bytes &&
@@ -183,7 +185,23 @@ export async function readVersionedSources(
   });
 }
 
-/** Advance exact metadata and its unchanged source together. */
+/** Recheck the exact pair when rejoining held text after cloud preparation. */
+export async function readSavedMarkdown(
+  db: CatalogDatabase,
+  bound: Pick<Manifest, 'epoch' | 'revision'>,
+  ids: readonly string[],
+) {
+  if (!ids.length) return [];
+  return db.transaction('r', db.headers, db.sources, async () => {
+    const headers = await metadataHeaders(db, bound.epoch, ids);
+    check(headers.every((header) => header.version <= bound.revision));
+    return (await readVersionedSources(db, headers)).map(
+      ({ markdown }) => markdown,
+    );
+  });
+}
+
+/** Validate every saved body before advancing its metadata in the same transaction. */
 export async function putVersionedHeaders(
   db: CatalogDatabase,
   headers: readonly Header[],
@@ -201,11 +219,8 @@ export async function putVersionedHeaders(
       end++;
     }
     const batch = headers.slice(start, end);
-    const sources = await readVersionedSources(db, batch);
-    const touchedSources = sources.map((source) => ({ ...source, version }));
-    const touchedHeaders = batch.map((header) => ({ ...header, version }));
-    await db.headers.bulkPut(touchedHeaders);
-    await db.sources.bulkPut(touchedSources);
+    await readVersionedSources(db, batch);
+    await db.headers.bulkPut(batch.map((h) => advanceHeader(h, version)));
     start = end;
   }
 }

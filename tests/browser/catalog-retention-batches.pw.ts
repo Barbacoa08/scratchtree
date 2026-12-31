@@ -16,7 +16,7 @@ test('every permitted Trash prefix repairs its own references and preserves the 
     sizes: [192, 192, 2],
     more: [true, true, false],
     exactOrder: true,
-    updatedLater: [null, 6, 1, 1],
+    updatedLater: [null, 6, 1, 0, 0],
     undoCounts: [3, 2, 1],
     groupCounts: [2, 1, 1],
     survivor: [null, 11],

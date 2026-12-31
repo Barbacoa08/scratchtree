@@ -5,6 +5,7 @@ import { utf8Bytes } from '../domain/utf8';
 import {
   advanceIndex,
   CatalogDatabase,
+  matchesSource,
   exactKey,
   indexHeader,
   indexManifest,
@@ -76,7 +77,7 @@ async function sourceRows(
       source.epoch !== header.epoch ||
       source.key !== header.key ||
       source.id !== header.id ||
-      source.version !== header.version ||
+      !matchesSource(header, source.version) ||
       typeof source.markdown !== 'string' ||
       utf8Bytes(source.markdown) !== header.bytes
     )

@@ -74,3 +74,7 @@ Check p95 separately for each workload. Opening a note for editing should take a
 ## Native boundary
 
 The shared [catalog opener](../../src/lib/catalog/local-editor.ts) supports the `native-catalog` frontend build. Its assets belong in `.projects/native-catalog-dist`. Only a debug host with a verified disposable Scale identity may load them. [Build and run Scale on Mac](native/README.md) with a synthetic backup. The two full [workloads](../performance/catalog/workload.ts) run in browsers. Keep generated apps, profile data, and measurements out of Git. No release or Preview profile should be used for these tests.
+
+## Disposable catalog versions
+
+Catalog schema 3 can open schema 2 fixtures. Metadata-only writes keep the validated Markdown at its original revision. Close earlier tabs and workers before upgrading a fixture. Do not reopen that profile in an older build. The schema 2 reader can attach to the newer database and cannot interpret those revisions. Use a separate disposable profile and a verified portable export for a downgrade. Schema 3 checks the installed database version each time it opens. This experiment never opens the released application's BackupV8 profile.

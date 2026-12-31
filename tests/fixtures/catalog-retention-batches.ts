@@ -111,6 +111,7 @@ export async function sweepTreeInPrefixes() {
         laterHeader?.restoreParentId,
         laterHeader?.restoreIndex,
         laterHeader?.version,
+        laterHeader?.sourceVersion,
         laterSource?.version,
       ],
       undoCounts: [a, b, c].map(

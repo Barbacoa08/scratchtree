@@ -4,6 +4,7 @@ import type { Table } from 'dexie';
 import { utf8Bytes } from '../domain/utf8';
 import { itemLabel } from '../domain/hierarchy';
 import {
+  matchesSource,
   exactKey,
   LIMITS,
   type CatalogDatabase,
@@ -131,6 +132,7 @@ async function* records(db: CatalogDatabase, m: Manifest): AsyncGenerator<Row> {
             epoch: stored,
             key,
             version,
+            sourceVersion: _sourceVersion,
             title,
             bytes,
             ...meta
@@ -149,7 +151,7 @@ async function* records(db: CatalogDatabase, m: Manifest): AsyncGenerator<Row> {
             source.epoch === epoch &&
             source.id === meta.id &&
             source.key === key &&
-            source.version === version &&
+            matchesSource(headers[i], source.version) &&
             typeof source.markdown === 'string',
         );
         const item = {

@@ -4,6 +4,7 @@ import { MAX_SOURCE, type Item, type WorkspaceSnapshot } from '../domain/notes';
 import { utf8Bytes } from '../domain/utf8';
 import { applyCapturedHistory } from '../domain/workspace-history';
 import {
+  advanceHeader,
   exactKey,
   LIMITS,
   splitItem,
@@ -135,6 +136,7 @@ export async function readStructureRows(
         title: _title,
         bytes: _bytes,
         version: _version,
+        sourceVersion: _sourceVersion,
         ...meta
       } = h;
       items.push({ ...meta, position, markdown: '' });
@@ -347,7 +349,7 @@ export async function persistStructure(
       const changed = updatedHeader(h, item);
       if (changed) {
         updated.push(changed);
-        nextHeaders.set(item.id, { ...changed, version: m.revision + 1 });
+        nextHeaders.set(item.id, advanceHeader(changed, m.revision + 1));
         touched.push(item.id);
       }
     }

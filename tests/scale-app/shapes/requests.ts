@@ -76,7 +76,7 @@ async function auditBatchWrites() {
     };
 
     // The last source has the same UTF-8 byte count, with a different label.
-    // Failure in a later batch must roll back the earlier header and source writes.
+    // Failure in a later batch must roll back the earlier header writes.
     const last = keys[keys.length - 1];
     const saved = await db.sources.get(last);
     check(saved, 'Fixture source missing.');
@@ -95,6 +95,9 @@ async function auditBatchWrites() {
     await db.sources.put(saved);
     sizes.length = 0;
     observed.length = 0;
+    db.sources.bulkPut = () => {
+      throw Error('Metadata rewrote Markdown.');
+    };
     await write(updated);
     check(
       observed.length === notes.length &&
@@ -105,11 +108,40 @@ async function auditBatchWrites() {
     const exactHeaders = await db.headers.bulkGet(keys);
     const exactSources = await reads(keys);
     check(
-      exactHeaders.every((row) => row?.version === 1 && row.updatedAt === 1) &&
+      exactHeaders.every(
+        (row) =>
+          row?.version === 1 && row.sourceVersion === 0 && row.updatedAt === 1,
+      ) &&
         exactSources.every(
-          (row, i) => row?.version === 1 && row.markdown === notes[i].markdown,
+          (row, i) => row?.version === 0 && row.markdown === notes[i].markdown,
         ),
       'Batch write changed Markdown or mismatched source and header versions.',
+    );
+    const advanced = exactHeaders.map((row) => {
+      check(row, 'Missing advanced header.');
+      return row;
+    });
+    await db.transaction('rw', [db.headers, db.sources], () =>
+      putVersionedHeaders(db, advanced, 2),
+    );
+    const twice = await db.headers.get(last);
+    check(
+      twice?.version === 2 && twice.sourceVersion === 0,
+      'Lost original source revision.',
+    );
+    // A valid-looking body at the current header version is still stale
+    // unless it matches the exact content revision pinned by that header.
+    await db.sources.put({ ...saved, version: 2 });
+    await fails(
+      () =>
+        db.transaction('rw', [db.headers, db.sources], () =>
+          putVersionedHeaders(db, [twice], 3),
+        ),
+      /saved notes changed/,
+    );
+    check(
+      (await db.headers.get(last))?.version === 2,
+      'Mismatched content advanced the header.',
     );
     return counts;
   } finally {

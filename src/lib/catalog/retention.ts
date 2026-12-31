@@ -4,6 +4,7 @@ import { composeKey, composeOwner } from '../domain/hierarchy';
 import { MAX_SOURCE } from '../domain/notes';
 import { expiredTrashIds, trashCutoff } from '../domain/trash-retention';
 import {
+  advanceHeader,
   exactKey,
   indexHeader,
   LIMITS,
@@ -590,9 +591,8 @@ export async function prepareBatchedLocalSweep(
     }
     for (const row of plan.references)
       sweep.headers.set(row.id, {
-        ...row,
+        ...advanceHeader(row, manifest.revision),
         restoreParentId: null,
-        version: manifest.revision,
       });
     for (const { key, next } of plan.orders) {
       if (next) sweep.orders.set(key, next);

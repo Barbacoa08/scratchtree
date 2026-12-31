@@ -52,7 +52,28 @@ export interface Header extends Omit<Item, 'position' | 'markdown'> {
   title: string;
   bytes: number;
   version: number;
+  // Absent when the body and header were written in the same revision.
+  // A metadata-only change pins the earlier, validated body revision.
+  sourceVersion?: number;
 }
+
+export function matchesSource(h: Header, version: number) {
+  return (
+    Number.isSafeInteger(h.version) &&
+    Number.isSafeInteger(version) &&
+    version >= 0 &&
+    (h.sourceVersion === undefined
+      ? version === h.version
+      : version === h.sourceVersion && version < h.version)
+  );
+}
+
+export function advanceHeader(h: Header, version: number): Header {
+  if (!Number.isSafeInteger(version) || version <= h.version)
+    throw Error('The new header must advance the note revision.');
+  return { ...h, sourceVersion: h.sourceVersion ?? h.version, version };
+}
+
 export interface Source {
   epoch: string;
   key: string;
@@ -230,6 +251,26 @@ export function splitItem(
     { epoch, key, id: item.id, markdown, version },
   ];
 }
+const schema = 3;
+
+// Dexie can retry VersionError without a version and repair missing stores
+// before its ready event. Keep every open pinned, including that retry.
+// A newer format must be left intact. Dexie stores versions in tenths.
+function catalogFactory(factory: IDBFactory): IDBFactory {
+  return {
+    open(name, version) {
+      if (version !== undefined && version !== schema * 10)
+        throw Error(
+          'An unexpected catalog format cannot be repaired automatically.',
+        );
+      return factory.open(name, schema * 10);
+    },
+    deleteDatabase: (name) => factory.deleteDatabase(name),
+    cmp: (a, b) => factory.cmp(a, b),
+    databases: () => factory.databases(),
+  };
+}
+
 export class CatalogDatabase extends Dexie {
   manifest!: Table<Manifest, string>;
   headers!: Table<Header, [string, string]>;
@@ -243,8 +284,13 @@ export class CatalogDatabase extends Dexie {
   constructor(name: string) {
     if (!/^scratchtree-synthetic-catalog-[a-z0-9-]+$/.test(name))
       throw Error('Disposable catalog required.');
-    super(name, { addons: [] });
-    this.version(2).stores({
+    const factory = Dexie.dependencies.indexedDB;
+    super(name, {
+      addons: [],
+      ...(factory && { indexedDB: catalogFactory(factory) }),
+    });
+    // Existing header and body pairs remain valid without rewriting Markdown.
+    this.version(schema).stores({
       manifest: 'key',
       headers: '[epoch+key],epoch,[epoch+kind],[epoch+deletedAt]',
       sources: '[epoch+key],epoch',
