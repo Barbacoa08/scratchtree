@@ -1,13 +1,18 @@
 import { describe, expect, it } from 'vitest';
 import {
   captureFrozenSource,
+  recoverFrozenBackup,
   verifyFrozenSource,
 } from '../../src/lib/catalog/frozen-source';
 import { workspaceGroups } from '../../src/lib/domain/groups';
-import type { BackupV8 } from '../../src/lib/sync/backup';
+import { validateCloudBackup, type BackupV8 } from '../../src/lib/sync/backup';
 import { cloudConfiguration } from '../../src/lib/sync/configuration';
 import { groupRowId } from '../../src/lib/sync/group-metadata';
-import { libraryIdForUser } from '../../src/lib/sync/intents';
+import {
+  libraryIdForUser,
+  digest,
+  canonicalJson,
+} from '../../src/lib/sync/intents';
 import type { OrderRow, PurgeRow, SharedItem } from '../../src/lib/sync/types';
 import { item } from '../fixtures/items';
 
@@ -195,6 +200,36 @@ describe('frozen V8 source archive', () => {
     expect(
       (await verifyFrozenSource(differentIssuer, text, secondArchive)).shared,
     ).not.toBe(verified.shared);
+  });
+
+  it('reconstructs a valid shared-only backup offline from the independently recorded fingerprint', async () => {
+    const { backup, options, reads } = await fixture();
+    const text = JSON.stringify(backup);
+    const archive = await captureFrozenSource(options, text);
+    const { shared } = await verifyFrozenSource(options, text, archive);
+    const restored = validateCloudBackup(
+      await recoverFrozenBackup(archive, shared),
+    );
+    expect(restored).toMatchObject({
+      library: {
+        items: [root, child, trash],
+        purgedIds: purges.map((p) => p.id),
+        groups: explicitGroups,
+      },
+      device: { drafts: [], recovery: [], undoDeleteIds: [] },
+    });
+    expect(reads()).toBe(4);
+    await expect(
+      recoverFrozenBackup(archive, '0'.repeat(64)),
+    ).rejects.toThrow();
+    await expect(
+      recoverFrozenBackup(archive.replace('Parent', 'Changed'), shared),
+    ).rejects.toThrow();
+    const changed = JSON.parse(archive);
+    changed.rows.notes[0].epoch = 'different';
+    await expect(
+      recoverFrozenBackup(canonicalJson(changed), await digest(changed)),
+    ).rejects.toThrow();
   });
 
   it('matches implicit Favorites to an explicit empty default and retains the cloud representation', async () => {

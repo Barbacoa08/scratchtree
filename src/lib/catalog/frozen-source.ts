@@ -1,7 +1,8 @@
 // Operator workflow for a frozen V8 library. All old writers, including the
 // scheduled writer, must already be stopped. Matching reads do not lock them.
 import { workspaceGroups } from '../domain/groups';
-import { validateCloudBackup } from '../sync/backup';
+import { encodeCloudBackup, validateCloudBackup } from '../sync/backup';
+import { projectLibrary } from '../sync/canonical';
 import { cloudConfiguration } from '../sync/configuration';
 import {
   readRemoteLibrary,
@@ -11,7 +12,7 @@ import {
 } from '../sync/confirmation';
 import { canonicalJson, digest, libraryIdForUser } from '../sync/intents';
 import { validCatalogAccount, type SharedCatalog } from './cloud-protocol';
-import { check } from './transfer-validation';
+import { check, fields } from './transfer-validation';
 
 export interface FrozenSourceOptions {
   account: string;
@@ -126,4 +127,53 @@ export async function verifyFrozenSource(
   const shared = await digest(frozen.archive);
   signal.throwIfAborted();
   return { data: frozen.data, epoch: frozen.epoch, shared };
+}
+
+// Offline recovery takes a fingerprint saved independently during review.
+// It produces a V8 file for inspection without opening a profile or writing
+// to either cloud format. Keep the archive for the exact dated purge rows.
+export async function recoverFrozenBackup(archive: string, shared: string) {
+  const value = JSON.parse(archive);
+  check(
+    fields(value, ['format', 'version', 'issuer', 'namespace', 'rows']) &&
+      value.format === 'scratchtree-frozen-v8-source' &&
+      value.version === 1 &&
+      typeof value.issuer === 'string' &&
+      /^https:\/\/[a-z0-9-]+\.dexie\.cloud$/.test(value.issuer) &&
+      typeof value.namespace === 'string' &&
+      /^[a-f0-9]{64}$/.test(value.namespace) &&
+      canonicalJson(value) === archive &&
+      (await digest(value)) === shared,
+    'The archive does not match the recorded V8 source.',
+  );
+  const rows: SharedEnvelope = value.rows;
+  check(
+    rows &&
+      fields(rows, [
+        'epoch',
+        'notes',
+        'orders',
+        'purges',
+        ...(Object.hasOwn(rows, 'groupRow') ? ['groupRow'] : []),
+      ]),
+  );
+  const { epoch, notes, orders, purges, groupRow } = rows;
+  const { notices, ...library } = projectLibrary(
+    notes,
+    orders,
+    purges,
+    epoch,
+    groupRow,
+  );
+  check(
+    !notices.length &&
+      [notes, orders, purges].every((table) =>
+        table.every((row) => row.epoch === epoch),
+      ),
+    'The archived V8 rows do not form one complete library.',
+  );
+  return encodeCloudBackup({
+    library,
+    device: { drafts: [], undoDeleteIds: [], recovery: [] },
+  });
 }

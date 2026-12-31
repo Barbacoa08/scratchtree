@@ -16,7 +16,11 @@ import { assemble, equal, freeze, segment } from './cloud-journal';
 import { ALLOWANCE, validateShared } from './cloud-protocol';
 import type { CloudReceipt } from './cloud-release';
 import { catalogStorage } from './cloud-rest';
-import { captureFrozenSource, verifyFrozenSource } from './frozen-source';
+import {
+  captureFrozenSource,
+  recoverFrozenBackup,
+  verifyFrozenSource,
+} from './frozen-source';
 import { check } from './transfer-validation';
 
 interface Access {
@@ -110,6 +114,9 @@ export async function verifyMigrationBackup(
     (await phase()) === 'empty',
     'A transfer or Catalog already exists. Keep the original profiles.',
   );
+  // Prove that the standalone archive can produce a validated V8 export
+  // before the operator relies on it for recovery.
+  await recoverFrozenBackup(archive, preparation.shared);
   const review = await reviewId(backup, preparation);
   auth.current();
   return {
