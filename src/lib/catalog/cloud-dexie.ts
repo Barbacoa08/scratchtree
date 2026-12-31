@@ -24,12 +24,12 @@ export type { Slot } from './cloud-head';
 
 export interface CatalogStorage {
   assertNoLegacy?(): Promise<void>;
-  slot(key: string): Promise<unknown>;
+  slot(key: string, signal?: AbortSignal): Promise<unknown>;
   add(slot: Slot): Promise<void>;
   read(key: string): Promise<Uint8Array | null>;
   present?(key: string, size: number): Promise<boolean>;
   put(key: string, data: Uint8Array): Promise<void>;
-  remove(key: string): Promise<void>;
+  remove(key: string, signal?: AbortSignal): Promise<void>;
 }
 const same = (a: unknown, b: unknown) => canonicalJson(a) === canonicalJson(b);
 function block(source: string, digest: string) {
@@ -65,9 +65,9 @@ export function dexieCatalog(
     catalogSlotId(await namespace, revision);
   let latest = floor;
   let verified: Slot | undefined;
-  async function read(revision: number) {
+  async function read(revision: number, signal?: AbortSignal) {
     const key = await name(revision);
-    const slot = await storage.slot(key);
+    const slot = await storage.slot(key, signal);
     if (slot !== null) validateCatalogSlot(slot, key, revision, account);
     return slot;
   }
@@ -79,9 +79,9 @@ export function dexieCatalog(
     latest = current.head;
     return current.head;
   }
-  async function plan(p: Proposal) {
+  async function plan(p: Proposal, signal?: AbortSignal) {
     validateProposal(p, account);
-    const previous = p.base === 0 ? null : await read(p.base);
+    const previous = p.base === 0 ? null : await read(p.base, signal);
     check(!p.base || previous?.head.library === p.library);
     const refs = new Map(
       previous?.head.chunks.map((digest, index) => [
@@ -186,6 +186,41 @@ export function dexieCatalog(
       const actual = await read(revision);
       check(actual, 'Publication has not been verified.');
       return outcome(p, actual, previous, expected);
+    },
+    async retireAbandoned(p, retired, signal) {
+      validateProposal(p, account);
+      const winner = await read(p.base + 1, signal);
+      if (!winner) return retired;
+      const { revision: _, bytes: __, ...accepted } = winner.head;
+      if (accepted.id === p.id) {
+        check(same(accepted, p), 'Upload identity changed.');
+        return null;
+      }
+      const { previous, sources } = await plan(p, signal);
+      // A different immutable winner is the positive proof. The observed
+      // slot and its predecessor cannot carry keys from this losing upload.
+      check(!p.base || accepted.library === p.library);
+      check(
+        !winner.sources.includes(p.id) && !previous?.sources.includes(p.id),
+      );
+      const keys = [
+        ...new Set(
+          p.chunks.flatMap((hash, i) =>
+            sources[i] === p.id ? [block(p.id, hash)] : [],
+          ),
+        ),
+      ];
+      check(integer(retired) && retired <= keys.length);
+      const end = Math.min(keys.length, retired + 8);
+      for (let i = retired; i < end; i++) {
+        if (signal.aborted) return i;
+        try {
+          await storage.remove(keys[i], signal);
+        } catch {
+          return i;
+        }
+      }
+      return end === keys.length ? null : end;
     },
     async get(h, i, prior) {
       validateHead(h, account);

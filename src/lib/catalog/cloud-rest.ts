@@ -27,6 +27,7 @@ interface Access {
   url: string;
   account: string;
   token: (force?: boolean) => Promise<string>;
+  cleanupToken?: () => string | undefined;
   signal: AbortSignal;
   add: (slot: Slot) => Promise<void>;
   request?: typeof fetch;
@@ -54,18 +55,22 @@ export function catalogStorage(
     key: string,
     method: 'GET' | 'POST' | 'DELETE' | 'HEAD',
     bytes?: Uint8Array,
+    cleanup?: AbortSignal,
   ) {
     if (table === 'libraries')
       check(method === 'GET' && key === (await legacyKey));
     else check((table === 'catalogParts' ? part : catalogSlotKey).test(key));
     const signal = AbortSignal.any([
       access.signal,
+      ...(cleanup ? [cleanup] : []),
       AbortSignal.timeout(CATALOG_HTTP_TIMEOUT),
     ]);
     const endpoint =
       url + '/my/' + table + (method === 'POST' ? '' : '/' + key);
     async function send(force: boolean) {
-      const credential = await awaitCatalogSignal(signal, () => token(force));
+      const credential = await awaitCatalogSignal(signal, () =>
+        cleanup ? access.cleanupToken?.() : token(force),
+      );
       check(catalogToken(credential));
       return awaitCatalogSignal(signal, () =>
         request(endpoint, {
@@ -87,8 +92,9 @@ export function catalogStorage(
     }
     let res = await send(false);
     // One explicit authentication rejection can be retried within the
-    // original timeout. A denied grant or an ambiguous write cannot.
+    // original timeout. Abandoned uploads only reuse the existing token.
     if (
+      !cleanup &&
       res.status === 401 &&
       !res.redirected &&
       (!res.url || res.url === endpoint)
@@ -136,7 +142,7 @@ export function catalogStorage(
     async assertNoLegacy() {
       await call('libraries', await legacyKey, 'GET');
     },
-    slot: (id) => call('catalogSlots', id, 'GET'),
+    slot: (id, signal) => call('catalogSlots', id, 'GET', undefined, signal),
     add: access.add,
     async present(key, size) {
       const length = await call('catalogParts', key, 'HEAD');
@@ -170,8 +176,8 @@ export function catalogStorage(
     async put(id, data) {
       await call('catalogParts', id, 'POST', data);
     },
-    async remove(id) {
-      await call('catalogParts', id, 'DELETE');
+    async remove(id, signal) {
+      await call('catalogParts', id, 'DELETE', undefined, signal);
     },
   };
 }

@@ -4,6 +4,7 @@ import type { Manifest } from './database';
 import { dexieCatalog, type Slot } from './cloud-dexie';
 import { catalogStorage, LegacyLibraryPresent } from './cloud-rest';
 import type { CatalogIdentity } from './cloud-identity';
+import { catalogCleanupBudget } from './cloud-abandoned';
 
 function probeStorage(
   identity: CatalogIdentity,
@@ -59,7 +60,7 @@ export type WorkerReply =
   | { kind: 'ready' | 'failed' | 'conflict' | 'legacy' }
   | { kind: 'publish'; slot: Slot }
   | { kind: 'committed'; manifest: Manifest }
-  | { kind: 'done'; result: SyncResult };
+  | { kind: 'reconciled' | 'done'; result: SyncResult };
 
 export class CatalogConflict extends Error {
   constructor() {
@@ -88,6 +89,7 @@ export function runCatalogPass(
     let installing = false;
     let interrupted: Error | undefined;
     let refusal: { error: unknown } | undefined;
+    let reconciled: SyncResult | undefined;
     function fail(error: unknown) {
       if (stopped) return;
       // A lost response after allowing the transaction can mean that it
@@ -102,6 +104,7 @@ export function runCatalogPass(
         activation = undefined;
         return;
       }
+      if (reconciled && !signal.aborted) return complete(reconciled);
       stopped = true;
       reject(error);
     }
@@ -114,7 +117,7 @@ export function runCatalogPass(
       if (!installing) fail(signal.reason);
     };
     signal.addEventListener('abort', abort, { once: true });
-    const timer = setTimeout(failure, 5 * 60 * 1000);
+    let timer = setTimeout(failure, 5 * 60 * 1000);
     function dispose() {
       signal.removeEventListener('abort', abort);
       clearTimeout(timer);
@@ -158,6 +161,7 @@ export function runCatalogPass(
     worker.onmessageerror = failure;
     worker.onmessage = ({ data }: MessageEvent<WorkerReply>) => {
       if (stopped || interrupted) return;
+      if (reconciled && data.kind !== 'done') return failure();
       switch (data.kind) {
         case 'token':
           void identity
@@ -183,8 +187,15 @@ export function runCatalogPass(
           activation?.resolve(data.manifest);
           activation = undefined;
           break;
+        case 'reconciled':
+          // Reconciliation has finished. Give retirement its own short
+          // deadline and preserve the result even if the worker stops.
+          reconciled = data.result;
+          clearTimeout(timer);
+          timer = setTimeout(failure, catalogCleanupBudget + 500);
+          break;
         case 'done':
-          complete(data.result);
+          complete(reconciled ?? data.result);
           break;
         case 'legacy':
           fail(new LegacyLibraryPresent());

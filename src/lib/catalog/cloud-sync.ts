@@ -30,6 +30,7 @@ import {
 } from './cloud-local';
 import { adoptReplacement } from './cloud-restore';
 import { expiredCatalogTrash } from './cloud-maintenance';
+import { retireAbandonedUploads } from './cloud-abandoned';
 import { mergeIncomingShared, safeReductions } from './cloud-merge';
 
 interface Options {
@@ -39,6 +40,7 @@ interface Options {
   // Only the owner of the editor may arrange an incoming activation.
   adopt: AdoptCatalog;
   consent?: JoinReview;
+  beforeCleanup?: (result: SyncResult) => void;
 }
 export interface JoinReview {
   account: string;
@@ -224,6 +226,8 @@ async function reconcile(
         link,
         updateLedger(account, m, link.baseline, null),
         signal,
+        undefined,
+        { cancelledMaintenance: true },
       );
       return { status: 'pending', head: link.baseline };
     }
@@ -408,6 +412,7 @@ async function reconcile(
         const request: Ledger = {
           ...updateLedger(account, m, head, cleanup.proposal),
           maintenanceRevision: m.revision,
+          ...(port.retireAbandoned && { retireOnCancellation: true as const }),
         };
         await saveLedger(db, m, link, request, signal, cleanup);
         return send(db, m, request, port, head, signal);
@@ -436,7 +441,24 @@ export async function syncCatalog(
   const result = await navigator.locks.request(
     db.name + ':catalog-sync',
     { signal: options.signal },
-    () => reconcile(db, account, port, options),
+    async () => {
+      const result = await reconcile(db, account, port, options);
+      if (
+        result.status === 'confirmed' &&
+        result.head &&
+        port.retireAbandoned
+      ) {
+        options.beforeCleanup?.(result);
+        await retireAbandonedUploads(
+          db,
+          account,
+          result.head.revision,
+          port.retireAbandoned,
+          options.signal,
+        );
+      }
+      return result;
+    },
   );
   options.signal.throwIfAborted();
   return result;

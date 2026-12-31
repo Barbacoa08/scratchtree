@@ -19,6 +19,7 @@ async function run({
 }: PassRequest) {
   const db = new CatalogDatabase(name);
   const signal = new AbortController().signal;
+  let lastToken: string | undefined;
   try {
     await db.open();
     const port = dexieCatalog(
@@ -32,11 +33,14 @@ async function run({
             published = resolve;
             send({ kind: 'publish', slot });
           }),
-        token: (force) =>
-          new Promise((resolve) => {
+        token: async (force) => {
+          lastToken = await new Promise<string>((resolve) => {
             credential = resolve;
             send({ kind: 'token', force });
-          }),
+          });
+          return lastToken;
+        },
+        cleanupToken: () => lastToken,
       }),
     );
     const result = await syncCatalog(db, account, port, {
@@ -44,6 +48,7 @@ async function run({
       consent,
       sweepAt,
       expectedEpoch,
+      beforeCleanup: (result) => send({ kind: 'reconciled', result }),
       adopt: async (commit) => {
         const allowed = await new Promise<boolean>((resolve) => {
           permit = resolve;

@@ -43,6 +43,13 @@ export interface CatalogPort {
     sourceBytes?: number,
     beforeInsert?: () => Promise<void>,
   ): Promise<PublishResult>;
+  // Resolve an exact cancelled upload without inserting a slot. Return the
+  // next part to retry, or null when the publication outcome settles the record.
+  retireAbandoned?(
+    proposal: Proposal,
+    retired: number,
+    signal: AbortSignal,
+  ): Promise<number | null>;
   // Only a verified prior revision can supply matching content. New blocks
   // always require a full read, even when the uploader knows their bytes.
   get(head: Head, index: number, prior?: Uint8Array): Promise<Uint8Array>;

@@ -2,6 +2,7 @@ import type { CatalogDatabase, Manifest } from './database';
 import { check, fields, integer } from './transfer-validation';
 import { canonicalJson } from '../sync/intents';
 import { verifyManifest } from './session';
+import { rememberAbandonedUpload } from './cloud-abandoned';
 import {
   CHUNK_BYTES,
   partStart,
@@ -33,6 +34,7 @@ export interface Ledger {
   // A cleanup proposal was never written into the local notes. Its accepted
   // result must still arrive through a normal incoming reconciliation.
   maintenanceRevision?: number;
+  retireOnCancellation?: true;
 }
 export interface Frozen {
   proposal: Proposal;
@@ -179,6 +181,9 @@ export async function readLedger(
       ...(Object.hasOwn(l, 'maintenanceRevision')
         ? ['maintenanceRevision']
         : []),
+      ...(Object.hasOwn(l, 'retireOnCancellation')
+        ? ['retireOnCancellation']
+        : []),
       ...(Object.hasOwn(l, 'priorUpload') ? ['priorUpload'] : []),
       ...(Object.hasOwn(l, 'replacing') ? ['replacing'] : []),
     ]) &&
@@ -189,6 +194,9 @@ export async function readLedger(
           l.pending &&
           !l.priorUpload &&
           !l.replacing)) &&
+      (!Object.hasOwn(l, 'retireOnCancellation') ||
+        (l.retireOnCancellation === true &&
+          l.maintenanceRevision !== undefined)) &&
       (!Object.hasOwn(l, 'priorUpload') ||
         (l.priorUpload === true && l.pending !== null)) &&
       (!Object.hasOwn(l, 'replacing') || l.replacing === true) &&
@@ -237,6 +245,7 @@ export async function replaceLedger(
   after: Ledger,
   signal: AbortSignal,
   write?: Frozen,
+  cancellation?: { cancelledMaintenance: true },
 ) {
   signal.throwIfAborted();
   const current = await ledgers(db).get(key);
@@ -258,6 +267,10 @@ export async function replaceLedger(
       })),
     );
   }
+  if (cancellation && before?.retireOnCancellation && before.pending) {
+    check(before.pending.id !== after.pending?.id);
+    await rememberAbandonedUpload(db, before.pending);
+  }
   for (const old of [before?.baseline, before?.pending]) {
     if (old && old.id !== after.baseline?.id && old.id !== after.pending?.id)
       await blocks(db).bulkDelete(old.chunks.map((_, i) => part(old, i)));
@@ -273,6 +286,7 @@ export function saveLedger(
   after: Ledger,
   signal: AbortSignal,
   write?: Frozen,
+  cancellation?: { cancelledMaintenance: true },
 ) {
   return db.transaction('rw', [db.manifest, db.holds], async () => {
     const active = await activeCatalog(db);
@@ -280,6 +294,6 @@ export function saveLedger(
       equal(active, expected) && after.epoch === active.epoch,
       'Local notes changed.',
     );
-    await replaceLedger(db, before, after, signal, write);
+    await replaceLedger(db, before, after, signal, write, cancellation);
   });
 }

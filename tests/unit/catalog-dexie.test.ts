@@ -96,6 +96,69 @@ test('a dropped commit response is recoverable without duplicating the upload', 
   expect((await db.port().head())?.bytes).toBe(4);
   expect(db.blocks.size).toBe(1);
 });
+test('abandoned parts wait through an empty slot and a lost winning reply', async () => {
+  const db = memory();
+  const upload = await proposal(0);
+  const p = upload.proposal;
+  const signal = new AbortController().signal;
+  const port = db.port();
+  await stage(port, upload);
+  const keys = [...db.blocks.keys()];
+  expect(await port.retireAbandoned!(p, 0, signal)).toBe(0);
+  expect([...db.blocks.keys()]).toEqual(keys);
+
+  db.drop();
+  await expect(port.publish(p, 3)).rejects.toThrow('lost');
+  expect(await db.port().retireAbandoned!(p, 0, signal)).toBeNull();
+  expect([...db.blocks.keys()]).toEqual(keys);
+  expect(await db.port().get((await db.port().head())!, 0)).toEqual(
+    upload.bytes,
+  );
+});
+
+test('abandoned parts need an exact losing slot and retry a failed removal', async () => {
+  const db = memory();
+  const previous = await proposal(0);
+  const a = db.port();
+  await stage(a, previous);
+  await a.publish(previous.proposal, 3);
+  const abandoned = await proposal(1);
+  const p = abandoned.proposal;
+  await stage(a, abandoned);
+  const peer = await proposal(1, 'peer');
+  await stage(a, peer);
+  await a.publish(peer.proposal, 4);
+  const latest = await proposal(2, 'latest');
+  await stage(a, latest);
+  await a.publish(latest.proposal, 6);
+  const abandonedKey = 'p1-' + p.id + '-' + p.chunks[0];
+  const latestKey =
+    'p1-' + latest.proposal.id + '-' + latest.proposal.chunks[0];
+  const keys = [abandonedKey, latestKey];
+  expect([...db.blocks.keys()]).toEqual(keys);
+
+  const winner = [...db.slots.values()].find((s) => s.head.revision === 2)!;
+  db.slots.delete(winner.id);
+  const signal = new AbortController().signal;
+  expect(await db.port().retireAbandoned!(p, 0, signal)).toBe(0);
+  expect([...db.blocks.keys()]).toEqual(keys);
+  db.slots.set(winner.id, { ...winner, sources: [p.id] });
+  await expect(db.port().retireAbandoned!(p, 0, signal)).rejects.toThrow();
+  expect([...db.blocks.keys()]).toEqual(keys);
+  db.slots.set(winner.id, winner);
+
+  const failing = dexieCatalog(account, {
+    ...db.storage,
+    async remove() {
+      throw Error('lost removal');
+    },
+  });
+  expect(await failing.retireAbandoned!(p, 0, signal)).toBe(0);
+  expect([...db.blocks.keys()]).toEqual(keys);
+  expect(await db.port().retireAbandoned!(p, 0, signal)).toBeNull();
+  expect([...db.blocks.keys()]).toEqual([latestKey]);
+});
+
 test('missing or modified blocks cannot be published or installed', async () => {
   const db = memory(),
     a = db.port(),

@@ -130,3 +130,25 @@ it('only a direct, unambiguous absence of the exact account pointer admits catal
     await expect(check()).rejects.toThrow();
   }
 });
+
+it('does not acquire or refresh credentials for abandoned uploads', async () => {
+  const token = vi.fn(async () => 'required-token');
+  const request = vi
+    .fn<typeof fetch>()
+    .mockResolvedValue(new Response(null, { status: 401 }));
+  const store = catalogStorage({
+    url,
+    account: 'me',
+    request,
+    token,
+    signal,
+    cleanupToken: () => 'existing-token',
+    add: async () => {},
+  });
+  await expect(store.remove(key, signal)).rejects.toThrow();
+  expect(token).not.toHaveBeenCalled();
+  expect(request).toHaveBeenCalledTimes(1);
+  expect(
+    new Headers(request.mock.calls[0][1]?.headers).get('authorization'),
+  ).toBe('Bearer existing-token');
+});

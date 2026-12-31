@@ -106,6 +106,8 @@ export async function reviewRestoreBinding(
           ...(pending && { priorUpload: true as const }),
         },
         new AbortController().signal,
+        undefined,
+        { cancelledMaintenance: true },
       );
     },
   };

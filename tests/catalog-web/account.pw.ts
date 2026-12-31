@@ -61,6 +61,10 @@ function trial(origin: string) {
     legacyOnRead: false,
     legacyChecks: 0,
     uploadedParts: 0,
+    blockedRetirementKeys: new Set<string>(),
+    retirementRejections: 0,
+    rejectRefresh: false,
+    refreshAttempts: 0,
     slotAttempts: 0,
     parts: 0,
   };
@@ -198,6 +202,10 @@ function trial(origin: string) {
             return r.fulfill({ headers, json: { ok: true } });
           }
           if (table === 'catalogParts' && req.method() === 'DELETE') {
+            if (control.blockedRetirementKeys.has(key)) {
+              control.retirementRejections++;
+              return r.fulfill({ status: 401, headers });
+            }
             rows.delete(key);
             return r.fulfill({ headers, json: { ok: true } });
           }
@@ -273,6 +281,14 @@ function trial(origin: string) {
             },
           });
         }
+        if (
+          url.pathname === '/token' &&
+          body.grant_type === 'refresh_token' &&
+          control.rejectRefresh
+        ) {
+          control.refreshAttempts++;
+          return r.fulfill({ status: 401, headers });
+        }
         if (url.pathname === '/token' && body.grant_type === 'otp') {
           if (!body.otp) {
             subject = body.email === otherEmail ? 'different-user' : account;
@@ -307,6 +323,7 @@ function trial(origin: string) {
     unexpected,
     control,
     history: () => [...slots.values()],
+    partKeys: () => [...rows.keys()],
     async readShared() {
       const current = [...slots.values()].at(-1)!;
       const { head, sources } = current;
@@ -1480,50 +1497,93 @@ test('synced Trash waits through sign-out and catches up only with a fresh autho
   }
 });
 
-test('a new save during SDK startup supersedes automatic cleanup before its insert', async ({
-  page,
-  baseURL,
-}) => {
-  test.setTimeout(60000);
-  const cloud = trial(baseURL!);
-  let resume!: () => void;
-  const wait = new Promise<void>((resolve) => (resume = resolve));
-  try {
-    await cloud.install(page);
-    await save(page, 'Old deleted text');
-    await login(page);
-    const confirmed = page.getByText('Up to date', { exact: true });
-    await expect(confirmed).toBeVisible({ timeout: 15000 });
-    await saved(page, 'Old deleted text').click();
-    await page.keyboard.press('Meta+Backspace');
-    await expect
-      .poll(async () => (await cloud.port.head())?.revision, { timeout: 15000 })
-      .toBe(2);
-    const previous = await cloud.port.head();
-    const attempts = cloud.control.slotAttempts;
-    cloud.control.serverOffset = 181 * 86_400_000;
-    cloud.control.beforePublisher = () => wait;
-    await page.reload();
-    await expect
-      .poll(() => !!cloud.control.beforePublisher, { timeout: 12000 })
-      .toBe(false);
-    await save(page, 'Local checkpoint during cleanup');
-    resume();
-    await expect
-      .poll(async () => (await cloud.port.head())?.revision, { timeout: 20000 })
-      .toBeGreaterThan(2);
-    // The first new revision must include the later local save before any
-    // re-evaluated cleanup can run. An empty sweep here was stale.
-    expect(cloud.history()[2]?.head.bytes).toBe(
-      previous!.bytes + 'Local checkpoint during cleanup'.length,
-    );
-    expect(cloud.control.slotAttempts).toBeGreaterThan(attempts);
-    expect(cloud.unexpected).toEqual([]);
-  } finally {
-    resume();
-    cloud.close();
-  }
-});
+for (const denyRetirement of [false, true]) {
+  test(
+    denyRetirement
+      ? 'denied abandoned-part cleanup preserves confirmation and retries later'
+      : 'a new save during SDK startup supersedes automatic cleanup before its insert',
+    async ({ page, baseURL }) => {
+      test.setTimeout(60000);
+      const cloud = trial(baseURL!);
+      let resume!: () => void;
+      const wait = new Promise<void>((resolve) => (resume = resolve));
+      try {
+        await cloud.install(page);
+        await save(page, 'Old deleted text');
+        await login(page);
+        const confirmed = page.getByText('Up to date', { exact: true });
+        await expect(confirmed).toBeVisible({ timeout: 15000 });
+        await saved(page, 'Old deleted text').click();
+        await page.keyboard.press('Meta+Backspace');
+        await expect
+          .poll(async () => (await cloud.port.head())?.revision, {
+            timeout: 15000,
+          })
+          .toBe(2);
+        const previous = await cloud.port.head();
+        const attempts = cloud.control.slotAttempts;
+        const originalParts = new Set(cloud.partKeys());
+        cloud.control.serverOffset = 181 * 86_400_000;
+        cloud.control.beforePublisher = () => wait;
+        await page.reload();
+        await expect
+          .poll(() => !!cloud.control.beforePublisher, { timeout: 12000 })
+          .toBe(false);
+        const cancelledParts = cloud
+          .partKeys()
+          .filter((key) => !originalParts.has(key));
+        expect(cancelledParts.length).toBeGreaterThan(0);
+        await save(page, 'Local checkpoint during cleanup');
+        expect(cloud.partKeys()).toEqual(
+          expect.arrayContaining(cancelledParts),
+        );
+        if (denyRetirement) {
+          cloud.control.blockedRetirementKeys = new Set(cancelledParts);
+          cloud.control.rejectRefresh = true;
+        }
+        resume();
+        await expect
+          .poll(async () => (await cloud.port.head())?.revision, {
+            timeout: 20000,
+          })
+          .toBeGreaterThan(2);
+        // The first new revision must include the later local save before any
+        // re-evaluated cleanup can run. An empty sweep here was stale.
+        expect(cloud.history()[2]?.head.bytes).toBe(
+          previous!.bytes + 'Local checkpoint during cleanup'.length,
+        );
+        expect(cloud.control.slotAttempts).toBeGreaterThan(attempts);
+        if (denyRetirement) {
+          await expect
+            .poll(() => cloud.control.retirementRejections)
+            .toBeGreaterThan(0);
+          await expect(confirmed).toBeVisible({ timeout: 15000 });
+          expect(cloud.control.refreshAttempts).toBe(0);
+          expect(cloud.partKeys()).toEqual(
+            expect.arrayContaining(cancelledParts),
+          );
+          cloud.control.blockedRetirementKeys.clear();
+          await page.reload();
+        }
+        await expect
+          .poll(() =>
+            cloud.partKeys().filter((key) => cancelledParts.includes(key)),
+          )
+          .toEqual([]);
+        expect(
+          (await cloud.readShared()).items.some(
+            ({ markdown }) => markdown === 'Local checkpoint during cleanup',
+          ),
+        ).toBe(true);
+        await expect(confirmed).toBeVisible({ timeout: 15000 });
+        expect(cloud.unexpected).toEqual([]);
+      } finally {
+        resume();
+        cloud.close();
+      }
+    },
+  );
+}
 
 for (const during of [
   'first check',
