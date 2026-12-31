@@ -9,7 +9,7 @@ import { fileURLToPath } from 'node:url';
 const [size, mode, engine = 'chromium'] = process.argv.slice(2);
 if (
   !['tiny', 'initial', 'long-term'].includes(size) ||
-  !['operators', 'retention', 'requests', 'tree'].includes(mode) ||
+  !['operators', 'retention', 'requests', 'tree', 'tree-root'].includes(mode) ||
   !['chromium', 'webkit'].includes(engine)
 )
   throw Error(
@@ -126,7 +126,9 @@ try {
   await page.waitForFunction(() => typeof window.shapeAudit === 'function');
   const input = {
     size: /** @type {'tiny' | 'initial' | 'long-term'} */ (size),
-    mode: /** @type {'operators' | 'retention' | 'requests' | 'tree'} */ (mode),
+    mode: /** @type {'operators' | 'retention' | 'requests' | 'tree' | 'tree-root'} */ (
+      mode
+    ),
   };
   const result = await page.evaluate(
     ({ size, mode }) => window.shapeAudit(size, mode),

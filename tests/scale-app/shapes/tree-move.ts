@@ -7,7 +7,7 @@ import {
 } from '../../../src/lib/catalog/database';
 import { stageLibrary } from '../../../src/lib/catalog/transfer';
 import { openCatalogProfile } from '../../../src/lib/catalog/workspace';
-import type { Item } from '../../../src/lib/domain/notes';
+import type { Item, Location } from '../../../src/lib/domain/notes';
 import { utf8Bytes } from '../../../src/lib/domain/utf8';
 import { WorkspaceController } from '../../../src/lib/workspace/controller';
 import { uuid } from '../../performance/catalog/workload';
@@ -22,7 +22,8 @@ const firstDescendant = 8;
 const fanOut = 10;
 const batchSize = 512;
 const createdAt = 1_700_000_000_000;
-const live = (n: number) => ({ scope: 'live', itemId: uuid(n) }) as const;
+const root = { scope: 'live', itemId: null } as const;
+const live = (n: number): Location => ({ scope: 'live', itemId: uuid(n) });
 
 function check(value: unknown, message: string): asserts value {
   if (!value) throw Error(message);
@@ -55,14 +56,30 @@ function sameOrder(
   );
 }
 
-function treeFixture(total: number, descendants: number) {
+function treeFixture(total: number, descendants: number, crossRoot: boolean) {
   const firstBackground = firstDescendant + descendants;
-  // The two disjoint subtrees each use breadth-first numbering with a fan-out
-  // of ten. Source and destination each have their own stable live siblings.
+  const trashItems = crossRoot ? descendants : 0;
+  const firstTrash = total - trashItems;
+  const deletedAt = Date.now() - 7 * 24 * 60 * 60 * 1000;
+  const trashRoots = Array.from(
+    { length: Math.ceil(trashItems / fanOut) },
+    (_, i) => firstTrash + i * fanOut,
+  );
+  const rootOrder = (moved: boolean) =>
+    crossRoot && !moved
+      ? [from, to, background, movedTree]
+      : [from, to, background];
+  // The two live subtrees each use breadth-first numbering with a fan-out
+  // of ten. Trash has detached roots with up to nine inherited children each.
   const subtreeId = (offset: number, root: number, firstChild: number) =>
     offset === 0 ? root : firstChild + offset - 1;
   const parent = (n: number) => {
-    if (n < 3) return null;
+    if (n >= firstTrash) {
+      const trashRoot =
+        firstTrash + Math.floor((n - firstTrash) / fanOut) * fanOut;
+      return n === trashRoot ? null : trashRoot;
+    }
+    if (n < 3 || (crossRoot && n === movedTree)) return null;
     if (n < firstDescendant) return n < 6 ? from : to;
     const outside = n >= firstBackground;
     const firstChild = outside ? firstBackground : firstDescendant;
@@ -73,12 +90,19 @@ function treeFixture(total: number, descendants: number) {
     );
   };
   function children(n: number, moved: boolean): number[] {
-    if (n === from) return moved ? [3, 5] : [3, 4, 5];
+    if (n === from) return moved || crossRoot ? [3, 5] : [3, 4, 5];
     if (n === to) return moved ? [6, 7, 4] : [6, 7];
+    if (n >= firstTrash)
+      return parent(n) === null
+        ? Array.from(
+            { length: Math.min(fanOut - 1, total - n - 1) },
+            (_, i) => n + i + 1,
+          )
+        : [];
     if (n < firstDescendant && n !== background && n !== movedTree) return [];
     const outside = n === background || n >= firstBackground;
     const firstChild = outside ? firstBackground : firstDescendant;
-    const limit = outside ? total : firstBackground;
+    const limit = outside ? firstTrash : firstBackground;
     const start =
       firstChild +
       (n === background || n === movedTree ? 0 : n - firstChild + 1) * fanOut;
@@ -89,8 +113,13 @@ function treeFixture(total: number, descendants: number) {
   }
   function item(n: number): Item {
     const parentId = parent(n);
+    const isTrashRoot = n >= firstTrash && parentId === null;
     const position =
-      parentId === null ? n : children(parentId, false).indexOf(n);
+      parentId !== null
+        ? children(parentId, false).indexOf(n)
+        : isTrashRoot
+          ? (n - firstTrash) / fanOut
+          : rootOrder(false).indexOf(n);
     return {
       id: uuid(n),
       kind: children(n, false).length ? 'tree' : 'note',
@@ -98,10 +127,10 @@ function treeFixture(total: number, descendants: number) {
       position,
       markdown: `## Synthetic tree move ${n}\r\n\r\n> **雪** 🧭\r\n\r\n~~~txt\r\n  sample  \r\n~~~\r\n`,
       createdAt: createdAt + n,
-      updatedAt: createdAt + n + 1,
-      deletedAt: null,
-      restoreParentId: null,
-      restoreIndex: null,
+      updatedAt: isTrashRoot ? deletedAt : createdAt + n + 1,
+      deletedAt: isTrashRoot ? deletedAt : null,
+      restoreParentId: isTrashRoot ? uuid(background) : null,
+      restoreIndex: isTrashRoot ? (n - firstTrash) / fanOut : null,
       color: n % 7 === 0 ? 'green' : null,
       done: n % 11 === 0 && n >= firstDescendant,
     };
@@ -109,16 +138,34 @@ function treeFixture(total: number, descendants: number) {
   function* items() {
     for (let n = 0; n < total; n++) yield item(n);
   }
-  return { items, item, children, parent, firstBackground };
+  const source = crossRoot ? root : live(from);
+  const destination = live(to);
+  const sourceOrder = (moved: boolean) =>
+    crossRoot ? rootOrder(moved) : children(from, moved);
+  return {
+    items,
+    item,
+    children,
+    parent,
+    rootOrder,
+    sourceOrder,
+    source,
+    destination,
+    firstBackground,
+    firstTrash,
+    trashRoots,
+  };
 }
 
 export async function auditTreeMove(
   total: number,
   descendants: number,
   step: <T>(label: string, work: () => Promise<T>) => Promise<T>,
+  crossRoot = false,
 ) {
-  const fixture = treeFixture(total, descendants);
-  const seed = new CatalogDatabase(database);
+  const fixture = treeFixture(total, descendants, crossRoot);
+  const name = crossRoot ? database + '-root' : database;
+  const seed = new CatalogDatabase(name);
   const manifest = await step('stage synthetic tree move fixture', async () => {
     try {
       return await stageLibrary(
@@ -138,10 +185,12 @@ export async function auditTreeMove(
   });
   const { epoch } = manifest;
   const key = (n: number): [string, string] => [epoch, exactKey(uuid(n))];
+  const trashIds = fixture.trashRoots.map(uuid);
   const countOrders =
     3 +
+    (crossRoot ? 1 + fixture.trashRoots.length : 0) +
     Math.ceil(descendants / fanOut) +
-    Math.ceil((total - fixture.firstBackground) / fanOut);
+    Math.ceil((fixture.firstTrash - fixture.firstBackground) / fanOut);
   const receiptBytes: number[] = [];
   let rootUpdatedAt = fixture.item(movedTree).updatedAt;
 
@@ -170,19 +219,27 @@ export async function auditTreeMove(
         receipts === sequence,
       'Tree move changed the epoch, receipt count, or saved row totals',
     );
-    const root = await db.orders.get([epoch, 'root:live']);
+    const { revision } = active;
+    const [liveOrder, trashOrder] = await db.orders.bulkGet([
+      [epoch, 'root:live'],
+      [epoch, 'root:trash'],
+    ]);
     check(
-      sameOrder(root, epoch, 'root:live', [from, to, background].map(uuid)),
+      sameOrder(
+        liveOrder,
+        epoch,
+        'root:live',
+        fixture.rootOrder(moved).map(uuid),
+      ),
       'Root order changed',
     );
-    // Verify every descendant and each affected sibling group. Use bounded
-    // exact-key reads even when the rest of the library is much larger.
-    for (let start = 0; start < fixture.firstBackground; start += batchSize) {
-      const ids = Array.from(
-        { length: Math.min(batchSize, fixture.firstBackground - start) },
-        (_, i) => start + i,
-      );
-      if (start === 0) ids.push(total - 1);
+    check(
+      sameOrder(trashOrder, epoch, 'root:trash', trashIds),
+      'Trash order changed',
+    );
+    // Verify each affected sibling group, every descendant, and every retained
+    // Trash entry. Use bounded exact-key reads even when the library is larger.
+    async function verifyBatch(ids: number[]) {
       const keys = ids.map(key);
       const [headers, sources, orders] = await Promise.all([
         db.headers.bulkGet(keys),
@@ -202,8 +259,10 @@ export async function auditTreeMove(
             'Moved tree timestamp regressed',
           );
           expected.updatedAt = header.updatedAt;
-          expected.parentId = uuid(moved ? to : from);
-          expected.version = active.revision;
+          expected.parentId = (
+            moved ? fixture.destination : fixture.source
+          ).itemId;
+          expected.version = revision;
           expected.sourceVersion = source.version;
         }
         check(
@@ -226,12 +285,25 @@ export async function auditTreeMove(
         if (n === movedTree) rootUpdatedAt = expected.updatedAt;
       }
     }
+    for (const [first, end] of [
+      [0, fixture.firstBackground],
+      [fixture.firstTrash, total],
+    ]) {
+      for (let start = first; start < end; start += batchSize) {
+        const ids = Array.from(
+          { length: Math.min(batchSize, end - start) },
+          (_, i) => start + i,
+        );
+        if (start === 0) ids.push(fixture.firstTrash - 1);
+        await verifyBatch(ids);
+      }
+    }
   }
 
   async function withController(
     work: (c: WorkspaceController, db: CatalogDatabase) => Promise<void>,
   ) {
-    const db = new CatalogDatabase(database);
+    const db = new CatalogDatabase(name);
     try {
       const { workspace } = await openCatalogProfile(
         db,
@@ -280,21 +352,43 @@ export async function auditTreeMove(
   }
 
   let proofRows = 0;
-  await withController(async (c, db) => {
-    await step('open source parent through controller', async () => {
-      check(await c.start(), c.state.error);
-      check(await c.openLocation(live(from)), c.state.error);
+  let sequence = 0;
+  async function moveWithHistory(
+    c: WorkspaceController,
+    db: CatalogDatabase,
+    inward: boolean,
+  ) {
+    const [source, destination] = inward
+      ? [fixture.source, fixture.destination]
+      : [fixture.destination, fixture.source];
+    const label = crossRoot
+      ? inward
+        ? 'Root to live parent: '
+        : 'live parent to Root: '
+      : '';
+    await step(label + 'open source parent through controller', async () => {
+      if (sequence === 0) check(await c.start(), c.state.error);
+      check(await c.openLocation(source), c.state.error);
+      const order = inward
+        ? fixture.sourceOrder(false)
+        : fixture.children(to, true);
       check(
-        c.state.snapshot.window?.order.join() === [3, 4, 5].map(uuid).join(),
+        c.state.snapshot.window?.order.join() === order.map(uuid).join(),
         'Source parent window differs',
       );
     });
-    const request = await step('capture one tree move through controller', () =>
-      c.prepareMove([uuid(movedTree)], live(to), 'append'),
+    const gap = 'append';
+    const request = await step(
+      label + 'capture one tree move through controller',
+      () => c.prepareMove([uuid(movedTree)], destination, gap),
     );
     check(
-      request.ids.join() === uuid(movedTree),
-      'Move captured multiple selected notes',
+      request.ids.join() === uuid(movedTree) &&
+        request.from.scope === 'live' &&
+        request.from.itemId === source.itemId &&
+        request.to.scope === 'live' &&
+        request.to.itemId === destination.itemId,
+      'Move did not capture exactly the selected tree and the intended live locations',
     );
     check(
       request.proof?.before.length && request.proof.after.length,
@@ -302,48 +396,57 @@ export async function auditTreeMove(
     );
     proofRows = request.proof.before.length + request.proof.after.length;
     check(
-      request.liveEpoch && proofRows === 14,
+      request.liveEpoch === epoch && proofRows === (crossRoot ? 12 : 14),
       'Expected two exact orders and their live ancestors on each side of the move',
     );
-    await step('apply one tree move and record history', async () => {
+    await step(label + 'apply one tree move and record history', async () => {
       check(await c.moveItems(request), c.state.error);
       check(c.state.undoAction === 'Move', 'Tree move did not record Undo');
     });
-    await step('verify move rows and receipt', async () => {
-      await verify(db, true, 1);
-      await verifyReceipt(db, 1);
+    await step(label + 'verify move rows and receipt', async () => {
+      await verify(db, inward, ++sequence);
+      await verifyReceipt(db, sequence);
     });
-    await step('undo one tree move through controller', async () => {
+    await step(label + 'undo one tree move through controller', async () => {
       check(await c.undoRemove(), c.state.error);
       check(
         c.state.redoAction === 'Move',
         'Tree move Undo did not record Redo',
       );
     });
-    await step('verify Undo rows and receipt', async () => {
-      await verify(db, false, 2);
-      await verifyReceipt(db, 2, 'undo');
+    await step(label + 'verify Undo rows and receipt', async () => {
+      await verify(db, !inward, ++sequence);
+      await verifyReceipt(db, sequence, 'undo');
     });
-    await step('redo one tree move through controller', async () => {
+    await step(label + 'redo one tree move through controller', async () => {
       check(await c.redo(), c.state.error);
       check(
         c.state.undoAction === 'Move',
         'Tree move Redo did not record Undo',
       );
     });
-    await step('verify Redo rows and receipt', async () => {
-      await verify(db, true, 3);
-      await verifyReceipt(db, 3, 'redo');
+    await step(label + 'verify Redo rows and receipt', async () => {
+      await verify(db, inward, ++sequence);
+      await verifyReceipt(db, sequence, 'redo');
     });
+  }
+  await withController(async (c, db) => {
+    await moveWithHistory(c, db, true);
+    if (crossRoot) await moveWithHistory(c, db, false);
   });
+  const finalMoved = !crossRoot;
+  const finalLocation = finalMoved ? fixture.destination : fixture.source;
   await step('reopen destination and deepest branch through controller', () =>
     withController(async (c) => {
       const leaf = fixture.firstBackground - 1;
       const parent = fixture.parent(leaf)!;
       check(await c.start(), c.state.error);
-      check(await c.openLocation(live(to)), c.state.error);
+      check(await c.openLocation(finalLocation), c.state.error);
+      const order = finalMoved
+        ? fixture.children(to, true)
+        : fixture.sourceOrder(false);
       check(
-        c.state.snapshot.window?.order.join() === [6, 7, 4].map(uuid).join(),
+        c.state.snapshot.window?.order.join() === order.map(uuid).join(),
         'Reopen lost destination order',
       );
       check(await c.openLocation(live(parent)), c.state.error);
@@ -355,9 +458,9 @@ export async function auditTreeMove(
     }),
   );
   await step('verify reopened rows', async () => {
-    const db = new CatalogDatabase(database);
+    const db = new CatalogDatabase(name);
     try {
-      await verify(db, true, 3, true);
+      await verify(db, finalMoved, sequence, true);
     } finally {
       db.close();
     }
@@ -369,5 +472,9 @@ export async function auditTreeMove(
     bytes: manifest.bytes,
     proofRows,
     receiptBytes,
+    ...(crossRoot && {
+      trashItems: total - fixture.firstTrash,
+      trashRoots: trashIds.length,
+    }),
   };
 }

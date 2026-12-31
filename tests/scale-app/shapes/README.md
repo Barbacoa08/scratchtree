@@ -28,12 +28,19 @@ The requests check exercises the real IndexedDB paths for versioned writes and d
 node tests/scale-app/shapes/run.mjs tiny tree
 node tests/scale-app/shapes/run.mjs initial tree
 node tests/scale-app/shapes/run.mjs long-term tree
+node tests/scale-app/shapes/run.mjs tiny tree-root
+node tests/scale-app/shapes/run.mjs initial tree-root
+node tests/scale-app/shapes/run.mjs long-term tree-root
 ```
 
 The tree check moves one tree between two live parents with existing children. At 512, 100,000, and 250,000 entries, the moved tree has 40, 10,000, and 25,000 descendants, respectively. Up to ten children per parent spread those descendants across multiple levels. The remaining entries sit under a separate Root tree. The short-source fixture measures local structure and excludes drafts, prior purge facts, and sync.
 
-The timings cover controller capture, move and history recording, Undo, Redo, and reopening. Separate checks verify the saved row totals, exact descendant Markdown and parent edges, exact sibling order, and structural receipts. Reported proof rows count both captured states. Receipt sizes measure the UTF-8 length of each serialized local receipt for the move, Undo, and Redo.
+The `tree-root` check moves the same single tree from Root into a live parent, then moves it back to its original position at the end of Root. Both directions append as the Move dialog does. Each direction starts with a fresh move and includes Undo and Redo. The fixture keeps 40, 10,000, or 25,000 entries in Trash, including 4, 1,000, or 2,500 detached deleted roots. The live Root stays narrow so the test isolates the cost of moving one large tree and checking the retained Trash.
 
-The live move reads both complete sibling lists and their ancestor paths. This fixture expects 14 proof rows for its seven relevant entries before and after the move. A move to or from Root also counts indexed children and verifies the individual Trash roots. Those costs depend on the library shape and are outside this specific measurement.
+The timings cover controller capture, move and history recording, Undo, Redo, and reopening. Separate checks verify the saved row totals, exact descendant Markdown and parent edges, retained Trash entries, exact sibling order, and structural receipts. Reported proof rows count both captured states. Receipt sizes measure the UTF-8 length of each serialized local receipt for the move, Undo, and Redo.
+
+The catalog reads both complete sibling lists and their ancestor paths during capture and inside the move and history write transactions. The controller reads the same scoped structure after each fresh move to record history. A move to or from Root also counts indexed children and verifies each detached Trash root. The captured proof contains 14 rows for `tree` and 12 rows for `tree-root`, counting the live entries before and after each move. Both checks exercise the local catalog-backed controller and IndexedDB.
 
 Run one fixture at a time. Each run builds an in-memory bundle and passes the output through Playwright request interception. Its fresh profile lives under the ignored `.projects/scale/shapes/` directory and is removed on exit. The launcher samples the profile once per second and at completion. It fails above 950 MiB. Sampling cannot cap usage between checks.
+
+Each measurement follows the preceding checks in the same profile. Auditing saved rows can warm caches before later steps. These timings cover the controller and local storage. They exclude the Move dialog and rendering.

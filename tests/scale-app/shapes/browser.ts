@@ -131,7 +131,7 @@ function fixture(
 
 async function audit(
   size: 'tiny' | 'initial' | 'long-term',
-  mode: 'operators' | 'retention' | 'requests' | 'tree',
+  mode: 'operators' | 'retention' | 'requests' | 'tree' | 'tree-root',
 ) {
   if (mode === 'requests') return auditRequests();
   const {
@@ -141,7 +141,8 @@ async function audit(
   } = size === 'tiny'
     ? { N: 512, W: 40, F: 100 }
     : params(size === 'initial' ? 100 : 1024);
-  if (mode === 'tree') return auditTreeMove(total, width, step);
+  if (mode === 'tree' || mode === 'tree-root')
+    return auditTreeMove(total, width, step, mode === 'tree-root');
   const depth = size === 'tiny' ? 64 : size === 'initial' ? 1024 : 2048;
   const fixtureData = fixture(total, width, depth, draftCount);
   const db = new CatalogDatabase(name);
