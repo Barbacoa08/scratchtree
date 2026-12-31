@@ -1,5 +1,6 @@
 // Explicit test-profile handoff only. The caller closes the editor and signs
 // out through PersistentSession first. Neither operation opens a cloud cache.
+import { requireReservation } from './transfer-cleanup';
 import { disposableV8, storeTransferCompanion } from './profile-marker';
 import { uuid } from '../domain/validation';
 import {
@@ -73,9 +74,9 @@ async function origin(
 
 export function transferV8Profile(
   db: CatalogDatabase,
-  options: ProfileTransfer & { expectedSource?: string },
+  options: ProfileTransfer & { expectedSource?: string; reservation?: string },
 ): Promise<Manifest> {
-  const { account, signal, sourceName, expectedSource } = options;
+  const { account, signal, sourceName, expectedSource, reservation } = options;
   return withSource(db, options, async (source) => {
     check(
       expectedSource === undefined || expectedSource === source.stamp,
@@ -86,6 +87,8 @@ export function transferV8Profile(
       // A reply may have been lost after the atomic publication. Only
       // acknowledge that original copy, never replace a newer generation.
       return db.transaction('rw', db.tables, async () => {
+        if (reservation !== undefined)
+          await requireReservation(db, reservation);
         const m = await activeCatalog(db);
         const { row } = await origin(db, m, source, account);
         check(
@@ -126,6 +129,8 @@ export function transferV8Profile(
       null,
       async (m) => {
         source.check();
+        if (reservation !== undefined)
+          await requireReservation(db, reservation);
         await replaceLedger(
           db,
           undefined,
@@ -144,6 +149,8 @@ export function transferV8Profile(
         );
         source.check();
       },
+      undefined,
+      reservation,
     );
   });
 }

@@ -5,7 +5,8 @@ import {
   readinessFor,
   stationKey,
   activationId,
-  withdrawalId,
+  resolutionId,
+  resolutionFor,
 } from '../../src/lib/catalog/cloud-activation';
 import { catalogStorage } from '../../src/lib/catalog/cloud-rest';
 import { catalogSlotId } from '../../src/lib/catalog/cloud-head';
@@ -55,6 +56,7 @@ async function fixture() {
     receipt,
     seed,
     next,
+    resolutionFor(receipt, namespace, 'open'),
     readinessFor(receipt, namespace),
     preparationFor(receipt, namespace),
   ])
@@ -109,7 +111,7 @@ test('a prepared station rechecks authority on warm heads even after seed blocks
   const f = await fixture();
   expect(await f.port.head()).toEqual(f.next.head);
   expect(f.reads).toContain(f.seed.id);
-  f.rows.set(withdrawalId(f.namespace), { id: withdrawalId(f.namespace) });
+  f.rows.set(resolutionId(f.namespace), { id: resolutionId(f.namespace) });
   await expect(f.port.head()).rejects.toThrow();
   await expect(f.store.authority()).rejects.toThrow();
 });
@@ -157,6 +159,17 @@ test('a missing, changed, or redirected source, activation, or seed holds the pr
   f.rows.set(f.namespace, { id: f.namespace, epoch: crypto.randomUUID() });
   await expect(f.port.head()).rejects.toThrow();
 });
+test('an ordinary read requires the positive decision even after activation', async () => {
+  const f = await fixture();
+  f.rows.delete(resolutionId(f.namespace));
+  await expect(f.store.authority()).rejects.toThrow();
+  f.rows.set(
+    resolutionId(f.namespace),
+    resolutionFor(f.receipt, f.namespace, 'withdraw'),
+  );
+  await expect(f.store.authority()).rejects.toThrow('withdrawn');
+});
+
 test('a copied activation pin requires its own exact station', async () => {
   const f = await fixture();
   f.get
@@ -190,7 +203,7 @@ test('an unprepared profile cannot adopt an upgrade even with the legacy pointer
   for (const row of [
     preparationFor(f.receipt, f.namespace),
     f.receipt,
-    { id: withdrawalId(f.namespace) },
+    { id: resolutionId(f.namespace) },
   ]) {
     f.rows.clear();
     f.rows.set(row.id, row);
@@ -238,6 +251,6 @@ test('a second publication stages only against its exact prepared first slot', a
   await expect(
     f.port.prepare({ ...proposal, library: crypto.randomUUID() }),
   ).rejects.toThrow();
-  f.rows.set(withdrawalId(f.namespace), { id: withdrawalId(f.namespace) });
+  f.rows.set(resolutionId(f.namespace), { id: resolutionId(f.namespace) });
   await expect(f.port.prepare(proposal)).rejects.toThrow();
 });

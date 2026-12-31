@@ -1,3 +1,4 @@
+import { checkEditorAdmission } from '../../src/lib/catalog/editor-admission';
 export { exercise } from './catalog-after-activation';
 import {
   upgradeStation,
@@ -361,6 +362,9 @@ export async function prepare(mode: 'normal' | 'mixed' | 'empty' = 'normal') {
   return {
     upgrade,
     ordinary,
+    claim: (device: Device) => stationId(device.db),
+    admit: (device: Device) =>
+      checkEditorAdmission(device.db, remote.databaseUrl),
     interruptRelay: () => {
       abortRelay = true;
     },

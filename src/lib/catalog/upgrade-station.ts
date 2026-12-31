@@ -2,6 +2,12 @@
 // A new grant, ledger, V8 snapshot, and immutable slot read are required on
 // retry. No SDK reply is itself proof of a committed transition.
 import { awaitCatalogSignal } from './cloud-http';
+import {
+  chooseTransfer,
+  stationId,
+  checkWithdrawalAllowed,
+} from './editor-admission';
+export { stationId } from './editor-admission';
 import { uuid } from '../domain/validation';
 import { digest, libraryIdForUser } from '../sync/intents';
 import {
@@ -12,15 +18,14 @@ import {
   type Checkpoint,
 } from './coordinated-transfer';
 import type { CatalogDatabase } from './database';
-import { check, fields } from './transfer-validation';
+import { check } from './transfer-validation';
 import {
   activationId,
   readinessFor,
-  stationKey,
   stationActivation,
   CatalogWithdrawn,
-  withdrawalId,
-  withdrawalFor,
+  resolutionId,
+  resolutionFor,
   preparationFor,
   pinActivation,
   type Activation,
@@ -70,26 +75,6 @@ interface Access {
     Awaited<ReturnType<ReturnType<typeof catalogGrantService>>>,
     'signal' | 'matches' | 'current' | 'setup'
   >;
-}
-
-// Use a disposable exchange ID, never the local draft digest or profile name.
-// Repeating verification on one machine cannot supply a second proof.
-export async function stationId(db: CatalogDatabase, create = true) {
-  const key = stationKey;
-  const table = db.table<{ key: string; id: string }, string>('manifest');
-  return db.transaction(create ? 'rw' : 'r', table, async () => {
-    const prior = await table.get(key);
-    if (prior !== undefined) {
-      check(
-        fields(prior, ['key', 'id']) && prior.key === key && uuid(prior.id),
-      );
-      return prior.id;
-    }
-    check(create);
-    const id = crypto.randomUUID();
-    await table.add({ key, id });
-    return id;
-  });
 }
 
 export async function upgradeStation(
@@ -169,13 +154,14 @@ export async function upgradeStation(
     { issuer, epoch, shared: checkpoint.shared, lead, peer: second },
     namespace,
   );
-  function storage(attempt = signal) {
+  function storage(attempt = signal, reviewOnly = false) {
     return catalogStorage({
       account,
       url: issuer,
       signal: attempt,
       request: remote.fetch,
       station: db,
+      ...(reviewOnly && { allowPendingActivation: true as const }),
       token: async (force) => {
         current(attempt);
         const value = await identity.token(account, attempt, force);
@@ -209,7 +195,7 @@ export async function upgradeStation(
     check(equal(await read(expected.id), expected));
   }
   async function unrevoked(attempt = signal) {
-    check((await read(withdrawalId(namespace), attempt)) === null);
+    check((await read(resolutionId(namespace), attempt)) === null);
   }
   async function preparing(attempt = signal) {
     check(equal(await read(preparation.id, attempt), preparation));
@@ -387,6 +373,8 @@ export async function upgradeStation(
     return receipt;
   }
   async function checkPhase(phase: Phase, attempt: AbortSignal) {
+    if (phase === 'withdraw' || phase === 'withdrawn')
+      await checkWithdrawalAllowed(db);
     const receipt = await review(attempt);
     check(equal(await stationActivation(db, account, issuer), receipt));
     const peerReady = readinessFor(receipt, namespace);
@@ -398,7 +386,10 @@ export async function upgradeStation(
       // exact activation may be withdrawn. Never authorize V8 from absence.
       let withdrawn = false;
       try {
-        const head = await dexieCatalog(account, storage(attempt)).head();
+        const head = await dexieCatalog(
+          account,
+          storage(attempt, phase !== 'withdrawn'),
+        ).head();
         check(head?.revision === 1 && head.id === receipt.publication);
       } catch (e) {
         if (!(e instanceof CatalogWithdrawn)) throw e;
@@ -412,9 +403,19 @@ export async function upgradeStation(
     current(attempt);
     return receipt;
   }
+  function evidence(receipt: Activation) {
+    return {
+      station: own,
+      account,
+      sourceName,
+      source: checkpoint.source,
+      receipt,
+    };
+  }
   const confirm: ConfirmPeer = async (phase, challenge, caller) => {
     check(own === second && uuid(challenge));
-    const receipt = await checkPhase(phase, AbortSignal.any([signal, caller]));
+    const attempt = AbortSignal.any([signal, caller]);
+    const receipt = await checkPhase(phase, attempt);
     return { station: own, receipt, phase, challenge };
   };
   async function both(phase: Phase, relay: ConfirmPeer, attempt: AbortSignal) {
@@ -440,23 +441,71 @@ export async function upgradeStation(
       await preparing(attempt);
     });
     check(equal(local, await both('active', relay, signal)));
-    const head = await dexieCatalog(account, storage()).head();
+    const head = await dexieCatalog(account, storage(signal, true)).head();
     check(head?.revision === 1 && head.id === local.publication);
     current();
     return head;
+  }
+  // Once the lead has committed to a direction, never send its opposite,
+  // even when the SDK reply is lost. Both stations are still frozen here.
+  async function openEditors(relay: ConfirmPeer) {
+    check(own === lead);
+    if ((await read(resolutionId(namespace))) === null) {
+      const receipt = await both('active', relay, signal);
+      await chooseTransfer(db, evidence(receipt), 'opening', signal);
+      await write(
+        resolutionFor(receipt, namespace, 'open'),
+        async (attempt) => {
+          check(equal(receipt, await both('active', relay, attempt)));
+          await unrevoked(attempt);
+        },
+      );
+    }
+    await admitEditor();
+  }
+  // After the shared decision each device can resume independently.
+  // Its peer might have already edited, or retired the original blocks.
+  // Recheck this station's own frozen copy and immutable seed slot only.
+  async function admitEditor() {
+    const { ledger } = await inspect();
+    const receipt = await stationActivation(db, account, issuer);
+    check(
+      receipt &&
+        receipt.shared === checkpoint.shared &&
+        receipt.epoch === epoch &&
+        receipt.lead === lead &&
+        receipt.peer === second,
+    );
+    const seed = await storage().authority();
+    check(seed && equal(ledger?.baseline, seed.head) && !ledger?.pending);
+    current();
+    await chooseTransfer(db, evidence(receipt), 'open', signal);
   }
   async function withdraw(relay: ConfirmPeer) {
     check(own === lead);
     // This is only an immediate reversal. Once either editor has new
     // work, leave both copies intact for a separate verified export.
-    if ((await read(withdrawalId(namespace))) === null) {
+    if ((await read(resolutionId(namespace))) === null) {
       const prior = await both('withdraw', relay, signal);
-      await write(withdrawalFor(prior, namespace), async (attempt) => {
-        check(equal(prior, await both('withdraw', relay, attempt)));
-      });
+      await chooseTransfer(db, evidence(prior), 'withdraw', signal);
+      await write(
+        resolutionFor(prior, namespace, 'withdraw'),
+        async (attempt) => {
+          check(equal(prior, await both('withdraw', relay, attempt)));
+        },
+      );
     }
     // A lost reply must pass both ordinary readers before V8 can reopen.
     await both('withdrawn', relay, signal);
   }
-  return { begin, seed, ready, confirm, activate, withdraw };
+  return {
+    begin,
+    seed,
+    ready,
+    confirm,
+    activate,
+    openEditors,
+    admitEditor,
+    withdraw,
+  };
 }

@@ -13,13 +13,17 @@ import type { prepare } from './catalog-cutover';
 
 type Fixture = Awaited<ReturnType<typeof prepare>>;
 
-export async function exercise(f: Fixture, seed: Head) {
-  const { left, right } = f;
-  const devices = [left, right];
+export async function exercise(
+  f: Fixture,
+  seed: Head,
+  resumeLead: () => Promise<void>,
+) {
+  const { right: sender, left: receiver } = f;
+  const devices = [sender, receiver];
   for (const { db } of devices) db.close();
   await Promise.all(devices.map(({ db }) => db.open()));
 
-  async function confirm(device: Fixture['left']) {
+  async function confirm(device: typeof sender) {
     const { db, options } = device;
     const result = await syncCatalog(db, options.account, f.ordinary(device), {
       signal: options.signal,
@@ -34,17 +38,14 @@ export async function exercise(f: Fixture, seed: Head) {
     return result.head;
   }
 
-  const reopened = await Promise.all(devices.map(confirm));
-  check(
-    reopened.every((head) => equal(head, seed)),
-    'Restart did not preserve the active seed.',
-  );
+  const reopened = await confirm(sender);
+  check(equal(reopened, seed), 'Restart did not preserve the active seed.');
 
   const seedParts = f.parts();
-  const { items, groups } = left.original.library;
+  const { items, groups } = sender.original.library;
   const child = items.find(({ parentId }) => parentId !== null);
   check(child, 'Missing synthetic child note.');
-  const session = await CatalogSession.open(left.db, { kind: 'local' });
+  const session = await CatalogSession.open(sender.db, { kind: 'local' });
   const markdown = '## 雪 🪴\r\n\r\n- **Saved after activation**\n- `é`  \r\n';
   const command = session.command({
     kind: 'edit',
@@ -63,7 +64,7 @@ export async function exercise(f: Fixture, seed: Head) {
     ...(groups && { groups }),
     purges: f.purges.map(({ id, purgedAt }) => ({ id, purgedAt })),
   });
-  const head = await confirm(left);
+  const head = await confirm(sender);
   check(
     head.revision === seed.revision + 1 && head.library === seed.library,
     'The edit did not advance the activated library.',
@@ -75,8 +76,9 @@ export async function exercise(f: Fixture, seed: Head) {
     seedParts.length === 1 && !currentParts.has(seedParts[0]),
     'The obsolete seed part was not retired.',
   );
+  await resumeLead();
   check(
-    equal(await confirm(right), head),
+    equal(await confirm(receiver), head),
     'The peer did not confirm the edit.',
   );
 
@@ -100,7 +102,7 @@ export async function exercise(f: Fixture, seed: Head) {
   }
 
   // Use a fresh port and fetch all current parts without any saved block cache.
-  const fresh = f.ordinary(right);
+  const fresh = f.ordinary(receiver);
   check(
     equal(await fresh.head(), head),
     'The current head depends on a retired seed part.',

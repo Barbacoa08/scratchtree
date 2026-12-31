@@ -248,6 +248,7 @@ test('only the two reviewed stations can activate the seed and a terminal withdr
     await a.stage(x, y.shared);
     await b.stage(y, x.shared);
     await fails(f.upgrade(a, x, 'another-account'), 'unrelated grant');
+    await fails(f.admit(a), 'staged profile');
     let lead = await f.upgrade(a, x);
     const peer = await f.upgrade(b, y);
     await fails(lead.seed(), 'absent preparation');
@@ -268,6 +269,7 @@ test('only the two reviewed stations can activate the seed and a terminal withdr
     await peer.seed(seed.head, join.review);
     await peer.seed(seed.head);
     const local = await lead.ready();
+    await fails(f.admit(a), 'pin without approval');
     await fails(lead.activate(lead.confirm), 'same station');
     await fails(
       lead.activate(async (phase, challenge) => ({
@@ -336,8 +338,10 @@ test('only the two reviewed stations can activate the seed and a terminal withdr
     await fails(lead.activate(peer.confirm), 'activation', 'Lost reply');
     lead = await f.upgrade(a, x);
     const active = await lead.activate(peer.confirm);
-    const one = await f.ordinary(a).head();
-    const two = await f.ordinary(b).head();
+    await fails(f.admit(a), 'activation before the decision');
+    await fails(f.admit(b), 'peer before the decision');
+    await fails(f.ordinary(a).head(), 'no shared decision');
+    await fails(f.ordinary(b).head(), 'no shared decision');
     await b.db.drafts.put({ ...draft, markdown: 'Catalog-only peer work' });
     await fails(lead.withdraw(peer.confirm), 'new private draft');
     await b.db.drafts.put(draft);
@@ -350,13 +354,13 @@ test('only the two reviewed stations can activate the seed and a terminal withdr
     await fails(lead.withdraw(peer.confirm), 'withdrawal', 'Lost reply');
     await lead.withdraw(peer.confirm);
     f.deliver();
+    await fails(f.admit(a), 'withdrawn lead');
+    await fails(f.admit(b), 'withdrawn peer');
     await fails(f.ordinary(a).head(), 'withdrawn');
     await fails(f.ordinary(b).head(), 'withdrawn');
     await fails(lead.activate(peer.confirm), 'retired transfer');
     return {
       active,
-      one,
-      two,
       keys: f.keys(),
       before: [a.original, b.original],
       after: [await a.read(), await b.read()],
@@ -364,8 +368,7 @@ test('only the two reviewed stations can activate the seed and a terminal withdr
   });
   expect(result.after).toEqual(result.before);
   expect(result.active.revision).toBe(1);
-  expect(result.one).toEqual(result.active);
-  expect(result.two).toEqual(result.active);
+
   expect(result.keys).toEqual(['a1', 'b1', 'c1', 'r1', 's1']);
 });
 for (const phase of ['s1', 'a1']) {
@@ -429,7 +432,56 @@ test('restarted editors confirm an edit after the original transfer blocks retir
     await b.seed(seed.head);
     await a.ready();
     await b.ready();
-    const head = await probe.exercise(f, await a.activate(b.confirm));
+    const active = await a.activate(b.confirm);
+    f.delay('r1');
+    const late = await a.openEditors(b.confirm).then(
+      () => '',
+      (e) => String(e),
+    );
+    if (!late.includes('Pending delivery'))
+      throw Error('Missing delayed decision');
+    left.db.close();
+    await left.db.open();
+    const pending = await f.upgrade(left, x);
+    const attempts = await Promise.allSettled([
+      pending.withdraw(b.confirm),
+      f.admit(left),
+      f.admit(right),
+      f.ordinary(left).head(),
+      f.ordinary(right).head(),
+    ]);
+    if (attempts.some((result) => result.status !== 'rejected'))
+      throw Error('Pending decision admitted');
+    f.loseReply('r1');
+    const lost = await pending.openEditors(b.confirm).then(
+      () => '',
+      (e) => String(e),
+    );
+    if (!lost.includes('Lost reply')) throw Error('Missing lost handoff');
+    await f.admit(left).then(
+      () => {
+        throw Error('Opened too soon');
+      },
+      () => {},
+    );
+    f.deliver();
+    await b.admitEditor();
+    await f.admit(right);
+    await a.withdraw(b.confirm).then(
+      () => {
+        throw Error('Reversed after approval');
+      },
+      () => {},
+    );
+    // The peer may already publish while the lead is still restarting.
+    // Exercise a real successor and retire the initial content blocks.
+    const head = await probe.exercise(f, active, async () => {
+      left.db.close();
+      await left.db.open();
+      const resumed = await f.upgrade(left, x);
+      await resumed.admitEditor();
+      await f.admit(left);
+    });
     const refused = await a.withdraw(b.confirm).then(
       () => false,
       () => true,
@@ -444,6 +496,26 @@ test('restarted editors confirm an edit after the original transfer blocks retir
   });
   expect(result.revision).toBe(2);
   expect(result.refused).toBe(true);
-  expect(result.keys).toEqual(['a1', 'b1', 'c1', 's1', 's1']);
+  expect(result.keys).toEqual(['a1', 'b1', 'c1', 'r1', 's1', 's1']);
   expect(result.before).toEqual(result.after);
+});
+
+test('a new transfer cannot take over a catalog that already has local data', async ({
+  page,
+}) => {
+  const result = await page.evaluate(async () => {
+    const f = await probe.prepare();
+    const table = f.left.db.table('manifest');
+    await table.put({ key: 'existing', retained: true });
+    const rejected = await f.claim(f.left).then(
+      () => false,
+      () => true,
+    );
+    await f.admit(f.left);
+    return { rejected, rows: await table.toArray() };
+  });
+  expect(result).toEqual({
+    rejected: true,
+    rows: [{ key: 'existing', retained: true }],
+  });
 });

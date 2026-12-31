@@ -1,3 +1,5 @@
+import { stationKey } from './cloud-activation';
+import { uuid } from '../domain/validation';
 import { exactKey, type CatalogDatabase, type Profile } from './database';
 import {
   check,
@@ -120,11 +122,26 @@ async function discardBatch(
   });
 }
 
+export async function requireReservation(db: CatalogDatabase, id: string) {
+  const row = await db
+    .table<{ key: string; id: string }, string>('manifest')
+    .get(stationKey);
+  check(
+    row &&
+      fields(row, ['key', 'id']) &&
+      row.key === stationKey &&
+      uuid(id) &&
+      row.id === id,
+    'The transfer reservation changed.',
+  );
+}
+
 export async function withStage<T>(
   db: CatalogDatabase,
   profile: Profile,
   guard: () => Promise<{ epoch: string } | undefined>,
   write: (attempt: Attempt) => Promise<T>,
+  reservation?: string,
 ) {
   const epoch = crypto.randomUUID();
   const attempt = { epoch, token: crypto.randomUUID(), profile };
@@ -135,7 +152,14 @@ export async function withStage<T>(
       // With no active catalog the first initializer owns the profile.
       // Reclaim any interrupted bootstrap before admitting another one.
       if (!active) {
-        check(!(await markers(db).count()), 'Catalog is initializing.');
+        // Only the coordinated V8 transfer can use the preclaimed
+        // destination. Ordinary initializers still require an empty store.
+        if (reservation !== undefined)
+          await requireReservation(db, reservation);
+        check(
+          (await markers(db).count()) === (reservation === undefined ? 0 : 1),
+          'Catalog is initializing.',
+        );
         // Losing the activation record must never make an existing store
         // look like a safe destination for a new empty library.
         for (const table of [...stagedTables(db), db.recovery])

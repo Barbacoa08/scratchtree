@@ -1,3 +1,4 @@
+import { checkEditorAdmission } from './editor-admission';
 import { disposableV8, verifyTransferCompanion } from './profile-marker';
 import { CatalogDatabase } from './database';
 import type { Profile } from './database';
@@ -57,6 +58,7 @@ export async function openLocalCatalog(
   const backup = catalogFiles(db, profile, saveFile);
   try {
     await db.open();
+    await checkEditorAdmission(db, account?.databaseUrl);
     for (const name of companions) await verifyTransferCompanion(db, name);
     signal.throwIfAborted();
     await reclaimInterruptedTransfers(db, profile);

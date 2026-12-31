@@ -20,7 +20,8 @@ export interface Activation extends StationPair {
   publication: string;
   seed: string;
 }
-const key = 'catalog-upgrade-v1';
+export const activationPin = 'catalog-upgrade-v1';
+const key = activationPin;
 export const stationKey = 'catalog-upgrade-station-v1';
 export const readinessId = (namespace: string) => 'c1-' + namespace;
 export const readinessFor = (receipt: Activation, namespace: string) => ({
@@ -42,7 +43,7 @@ export function preparationFor(
   return { id: preparationId(namespace), issuer, epoch, shared, lead, peer };
 }
 export const activationId = (namespace: string) => 'a1-' + namespace;
-export const withdrawalId = (namespace: string) => 'r1-' + namespace;
+export const resolutionId = (namespace: string) => 'r1-' + namespace;
 const hash = (value: unknown) =>
   typeof value === 'string' && /^[a-f0-9]{64}$/.test(value);
 
@@ -92,15 +93,21 @@ export type UpgradeControl =
       shared: string;
       epoch: string;
       activation: string;
+      decision: 'open' | 'withdraw';
     };
-export function withdrawalFor(receipt: Activation, namespace: string) {
+export function resolutionFor(
+  receipt: Activation,
+  namespace: string,
+  decision: 'open' | 'withdraw',
+) {
   const { issuer, shared, epoch, publication } = receipt;
   return {
-    id: withdrawalId(namespace),
+    id: resolutionId(namespace),
     issuer,
     shared,
     epoch,
     activation: publication,
+    decision,
   };
 }
 export function validateUpgradeControl(
@@ -116,14 +123,14 @@ export function validateUpgradeControl(
       issuer,
       namespace,
     );
-  const withdrawing = row.id === withdrawalId(namespace);
+  const resolving = row.id === resolutionId(namespace);
   check(
     fields(row, [
       'id',
       'issuer',
       'shared',
       'epoch',
-      ...(withdrawing ? ['activation'] : ['lead', 'peer']),
+      ...(resolving ? ['activation', 'decision'] : ['lead', 'peer']),
     ]),
   );
   check(
@@ -136,8 +143,10 @@ export function validateUpgradeControl(
       new TextEncoder().encode(row.epoch).length <= 128,
   );
   check(
-    withdrawing
-      ? 'activation' in row && uuid(row.activation)
+    resolving
+      ? 'activation' in row &&
+          uuid(row.activation) &&
+          (row.decision === 'open' || row.decision === 'withdraw')
       : row.id === preparationId(namespace) &&
           'lead' in row &&
           'peer' in row &&
@@ -202,6 +211,7 @@ export async function verifyActivation(
   account: string,
   pointer: unknown,
   read: (id: string) => Promise<unknown>,
+  allowPending = false,
 ) {
   const namespace = await libraryIdForUser(account);
   validateActivation(expected, issuer, namespace);
@@ -223,14 +233,20 @@ export async function verifyActivation(
       seed.head.id === expected.publication &&
       (await digest(seed)) === expected.seed,
   );
-  // A withdrawal is terminal, even if an activation reply was delayed.
-  const withdrawal = withdrawalFor(expected, namespace);
-  const terminal = await read(withdrawal.id);
-  if (terminal !== null) {
-    check(canonicalJson(terminal) === canonicalJson(withdrawal));
+  // Preparation can be read back before a final choice. Ordinary sync
+  // needs a positive release, even if the activation itself is visible.
+  const terminal = await read(resolutionId(namespace));
+  if (terminal === null && allowPending) return seed;
+  if (
+    canonicalJson(terminal) ===
+    canonicalJson(resolutionFor(expected, namespace, 'withdraw'))
+  )
     throw new CatalogWithdrawn(
       'Catalog sync for this transfer has been withdrawn.',
     );
-  }
+  check(
+    canonicalJson(terminal) ===
+      canonicalJson(resolutionFor(expected, namespace, 'open')),
+  );
   return seed;
 }

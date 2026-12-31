@@ -6,6 +6,7 @@ import {
   sharedKey,
   type RemoteReadOptions,
 } from '../sync/confirmation';
+import { stationId } from './editor-admission';
 import { digest, libraryIdForUser } from '../sync/intents';
 import { workspaceGroups } from '../domain/groups';
 import { cloudConfiguration } from '../sync/configuration';
@@ -135,11 +136,13 @@ export async function stageStation(
     'Review this V8 transfer again.',
   );
   const { sourceName, account, signal } = station;
+  const reservation = await stationId(db);
   return transferV8Profile(db, {
     sourceName,
     account,
     signal,
     expectedSource: source,
+    reservation,
   });
 }
 

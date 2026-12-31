@@ -123,6 +123,7 @@ async function stage(
   options?: RestoreOptions,
   activate?: (next: Manifest) => Promise<void>,
   permit?: (commit: () => Promise<Manifest>) => Promise<void>,
+  reservation?: string,
 ) {
   const validation = new TransferValidation(metadata);
   // A standalone replacement must leave a usable, independently readable
@@ -131,7 +132,13 @@ async function stage(
     profile.kind === 'local' && expected
       ? await verifyBeforeReplacement(db, profile, expected)
       : undefined;
-  return withStage(db, profile, () => guard(db, profile, expected), write);
+  return withStage(
+    db,
+    profile,
+    () => guard(db, profile, expected),
+    write,
+    reservation,
+  );
 
   async function write(attempt: Attempt) {
     const { epoch } = attempt;
@@ -284,6 +291,7 @@ export async function stageLibrary(
   expected: Binding | null,
   activate?: (next: Manifest) => Promise<void>,
   permit?: (commit: () => Promise<Manifest>) => Promise<void>,
+  reservation?: string,
 ): Promise<Manifest> {
   check(
     fields(data, [
@@ -330,6 +338,7 @@ export async function stageLibrary(
     undefined,
     activate,
     permit,
+    reservation,
   );
 }
 

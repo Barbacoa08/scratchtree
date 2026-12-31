@@ -5,7 +5,7 @@ import {
   verifyActivation,
   preparationId,
   activationId,
-  withdrawalId,
+  resolutionId,
 } from './cloud-activation';
 import { libraryIdForUser } from '../sync/intents';
 import type { CatalogStorage, Slot } from './cloud-dexie';
@@ -42,6 +42,9 @@ interface Access {
   add: (slot: Slot) => Promise<void>;
   request?: typeof fetch;
   station?: CatalogDatabase;
+  // Operator-only readback under both leases, before deciding whether to
+  // release the staged profiles. Never used by the editor or its worker.
+  allowPendingActivation?: true;
 }
 function base64(bytes: Uint8Array) {
   check(bytes.length > 0 && bytes.length <= CHUNK_BYTES);
@@ -67,7 +70,7 @@ export function catalogStorage(access: Access): CatalogStorage & {
       preparationId(namespace),
       readinessId(namespace),
       activationId(namespace),
-      withdrawalId(namespace),
+      resolutionId(namespace),
     ];
   }
   async function call(
@@ -189,8 +192,13 @@ export function catalogStorage(access: Access): CatalogStorage & {
         return;
       }
       const pointer = await transferRow('libraries', await legacyKey);
-      return verifyActivation(pin, url, account, pointer, (id) =>
-        transferRow('catalogSlots', id),
+      return verifyActivation(
+        pin,
+        url,
+        account,
+        pointer,
+        (id) => transferRow('catalogSlots', id),
+        access.allowPendingActivation,
       );
     },
     async confirmUnprepared() {
