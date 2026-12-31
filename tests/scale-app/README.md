@@ -73,4 +73,4 @@ Check p95 separately for each workload. Opening a note for editing should take a
 
 ## Native boundary
 
-The shared [catalog opener](../../src/lib/catalog/local-editor.ts) supports the `native-catalog` frontend build. Its assets belong in `.projects/native-catalog-dist`. Only a debug host with a verified disposable Scale identity may load them. The reusable native launcher and seeding controls are still pending. Keep those tools in this directory, share the editor and [workload generator](../performance/catalog/workload.ts), and keep generated apps, profile data, and measurements out of Git. No release or Preview profile should be used for these tests.
+The shared [catalog opener](../../src/lib/catalog/local-editor.ts) supports the `native-catalog` frontend build. Its assets belong in `.projects/native-catalog-dist`. Only a debug host with a verified disposable Scale identity may load them. [Build and run Scale on Mac](native/README.md) with a synthetic backup. The two full [workloads](../performance/catalog/workload.ts) run in browsers. Keep generated apps, profile data, and measurements out of Git. No release or Preview profile should be used for these tests.
