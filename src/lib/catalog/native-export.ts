@@ -24,7 +24,7 @@ export async function* nativeText(stream: AsyncIterable<Uint8Array>) {
 
 export function saveNativeCatalog(
   content: AsyncIterable<Uint8Array>,
-  kind: BackupExport | 'oldest',
+  kind: BackupExport | 'oldest' | 'recovery',
 ) {
   return createNativeBackupFiles(undefined, kind).chooseRecoveryWrite!(
     nativeText(content),

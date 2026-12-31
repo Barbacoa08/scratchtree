@@ -1,3 +1,9 @@
+import { CatalogSession } from '../../src/lib/catalog/session';
+import {
+  archiveWindowRecovery,
+  exportWindowRecovery,
+} from '../../src/lib/catalog/window-recovery';
+import { readV8Profile } from '../../src/lib/catalog/export-v8';
 import { CatalogDatabase } from '../../src/lib/catalog/database';
 import { stageLibrary } from '../../src/lib/catalog/transfer';
 import { workload } from '../performance/catalog/workload';
@@ -63,6 +69,56 @@ export async function seedStorageLimit(flat = false, policy = '') {
       },
       null,
     );
+  } finally {
+    db.close();
+  }
+}
+
+export async function seedSeparateRecovery() {
+  if (location.hostname !== '127.0.0.1') throw Error('Loopback only');
+  const db = new CatalogDatabase('scratchtree-synthetic-catalog-editor');
+  const profile = { kind: 'local' } as const;
+  const size = 1024 * 1024;
+  try {
+    await stageLibrary(
+      db,
+      profile,
+      {
+        items: [],
+        drafts: [],
+        purgedIds: [],
+        undoDeleteIds: [],
+        recovery: Array.from({ length: 31 }, () => ({
+          id: crypto.randomUUID(),
+          kind: 'source' as const,
+          originEpoch: crypto.randomUUID(),
+          itemId: crypto.randomUUID(),
+          recordedAt: 1,
+          reason: 'unknown' as const,
+          markdown: 'a'.repeat(size),
+        })),
+      },
+      null,
+    );
+    const session = await CatalogSession.open(db, profile);
+    const command = session.command({
+      kind: 'capture',
+      request: {
+        id: crypto.randomUUID(),
+        location: { scope: 'live', itemId: null },
+        markdown: 'b'.repeat(size - 5) + '雪\r\n',
+        draft: { key: 'compose', revision: 1 },
+      },
+    });
+    await session.reserve(command);
+    const review = await exportWindowRecovery(db, profile);
+    await archiveWindowRecovery(db, profile, review);
+    const active = (await db.manifest.get('active'))!;
+    const result = await readV8Profile(db, active).then(
+      () => null,
+      (e: Error) => e.message,
+    );
+    return { id: command.id, result };
   } finally {
     db.close();
   }

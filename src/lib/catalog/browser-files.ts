@@ -18,6 +18,10 @@ import {
 } from './transfer';
 import { pruneRetiredLibrary } from './transfer-prune';
 import type { RetiredLibrary } from './transfer-retired';
+import {
+  hasInterruptedArchive,
+  exportInterruptedArchive,
+} from './interrupted-archive';
 import { exportV8 } from './export-v8';
 import { reviewV8 } from './import-v8';
 import { maxPinned } from './workspace-windows';
@@ -74,7 +78,7 @@ export function catalogFiles(
   profile: Profile,
   saveFile?: (
     stream: AsyncIterable<Uint8Array>,
-    kind: BackupExport | 'oldest',
+    kind: BackupExport | 'oldest' | 'recovery',
   ) => Promise<string | null>,
 ): CatalogFiles {
   const listeners = new Set<(next: BrowserBackupState) => void>();
@@ -94,17 +98,27 @@ export function catalogFiles(
   function publish(next: BrowserBackupState) {
     if (current.download && current.download !== next.download)
       URL.revokeObjectURL(current.download.url);
+    if (
+      current.overflowRecovery &&
+      current.overflowRecovery !== next.overflowRecovery
+    )
+      URL.revokeObjectURL(current.overflowRecovery.url);
     current = next;
     for (const listener of listeners) listener(next);
   }
 
   function download(
-    kind: BackupExport | 'oldest',
+    kind: BackupExport | 'oldest' | 'recovery',
     filename: string,
     file: Blob,
   ) {
     const url = URL.createObjectURL(file);
-    publish({ ...current, download: { kind, filename, url } });
+    const fileLink = { kind, filename, url };
+    publish(
+      kind === 'recovery'
+        ? { ...current, overflowRecovery: fileLink }
+        : { ...current, download: fileLink },
+    );
     return filename;
   }
 
@@ -167,10 +181,42 @@ export function catalogFiles(
     };
   }
 
+  let archiveRequest = 0;
+  async function discoverInterrupted() {
+    active();
+    const owner = generation;
+    const request = ++archiveRequest;
+    const interrupted = await hasInterruptedArchive(db, profile).catch(
+      () => null,
+    );
+    if (disposed || owner !== generation || request !== archiveRequest) return;
+    const session = bound;
+    // Older copy discovery can fail separately. Preserve access to the
+    // private archive, including after a restore or account sign-out.
+    publish({
+      ...current,
+      retryInterruptedCheck:
+        interrupted === null ? discoverInterrupted : undefined,
+      exportInterrupted:
+        interrupted === null
+          ? current.exportInterrupted
+          : interrupted && session
+            ? () => {
+                active();
+                if (owner !== generation)
+                  throw Error('The library changed. Try again.');
+                return prepare('recovery', session);
+              }
+            : undefined,
+    });
+  }
+
   async function discoverPreviousNotes() {
     active();
     const owner = generation;
     const request = ++discovery;
+    await discoverInterrupted();
+    if (disposed || owner !== generation || request !== discovery) return;
     const { copies, cleanupPending } = await retirementStatus(db, profile);
     const notice = await replacementNotice(
       db,
@@ -201,7 +247,7 @@ export function catalogFiles(
   }
 
   async function prepare(
-    kind: BackupExport,
+    kind: BackupExport | 'recovery',
     session: CatalogSession,
     older?: { copy: RetiredLibrary; check: () => void },
   ) {
@@ -217,7 +263,11 @@ export function catalogFiles(
     }
     try {
       let input: AsyncIterable<Uint8Array>;
-      if (kind === 'v8') {
+      if (kind === 'recovery') {
+        if (current.overflowRecovery)
+          publish({ ...current, overflowRecovery: undefined });
+        input = exportInterruptedArchive(db, profile);
+      } else if (kind === 'v8') {
         beginV8Export();
         const { text, recheck } = await exportV8(db, session.bound);
         check();
@@ -268,6 +318,12 @@ export function catalogFiles(
       for await (const bytes of owned())
         parts.push(new Blob([new Uint8Array(bytes)]));
       check();
+      if (kind === 'recovery')
+        return download(
+          kind,
+          'scratchtree-interrupted-archive.json',
+          new Blob(parts, { type: 'application/json' }),
+        );
       const filename = older
         ? 'scratchtree-oldest-copy.jsonl'
         : kind === 'previous'

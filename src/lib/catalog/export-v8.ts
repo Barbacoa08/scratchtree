@@ -6,6 +6,7 @@ import {
   type BackupV8,
 } from '../sync/backup';
 import type { Binding, CatalogDatabase } from './database';
+import { hasInterruptedArchive } from './interrupted-archive';
 import { activeReader } from './transfer';
 import { validatedRecords } from './transfer-stream';
 import { check } from './transfer-validation';
@@ -28,6 +29,11 @@ async function readV8(
 ) {
   const current = activeReader(db, { kind: 'local' }, expected);
   const manifest = await current();
+  if (destination === 'profile')
+    check(
+      !(await hasInterruptedArchive(db, manifest.profile)),
+      'This device has a separate interrupted work archive. Keep this profile and export the archive before planning a transfer.',
+    );
   check(
     manifest.items <= MAX_V8_ITEMS &&
       manifest.drafts <= MAX_V8_DRAFTS &&

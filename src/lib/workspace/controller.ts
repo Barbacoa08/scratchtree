@@ -3356,6 +3356,18 @@ export class WorkspaceController {
       return write();
     });
   }
+  // Archived commands are immutable and independent of current drafts.
+  // Serialize the file dialog without clearing or retrying an editor error.
+  exportInterruptedWork(save: () => Promise<string | null>) {
+    return this.run<false | string | null>(async () => {
+      this.patch({ operation: 'export' });
+      try {
+        return await save();
+      } finally {
+        this.patch({ operation: null });
+      }
+    });
+  }
   // Previous copies use the same save barrier and lifecycle queue as
   // current exports. File handles and generation checks stay in the adapter.
   backupAction(

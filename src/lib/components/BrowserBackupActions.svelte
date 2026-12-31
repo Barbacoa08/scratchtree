@@ -25,6 +25,11 @@
   );
   let picker: HTMLInputElement;
   let previousButton = $state<HTMLButtonElement>();
+  let interruptedStatus = $state('');
+  let interruptedButton = $state<HTMLButtonElement>();
+  let restoreButton = $state<HTMLButtonElement>();
+  let interruptedLink = $state<HTMLAnchorElement>();
+  const interruptedDescription = previousDescription + '-interrupted';
   let oldestLink = $state<HTMLAnchorElement>();
   let copyPicker = $state<HTMLInputElement>();
   let chooseCopy = $state<HTMLButtonElement>();
@@ -142,6 +147,47 @@
       working = false;
     }
   }
+  async function checkInterrupted(trigger: HTMLButtonElement) {
+    const retry = backupState.retryInterruptedCheck;
+    if (!retry || blocked || working) return;
+    const owned = document.activeElement === trigger;
+    working = true;
+    try {
+      await retry();
+    } finally {
+      working = false;
+      await tick();
+      if (owned && document.activeElement === document.body)
+        (trigger.isConnected
+          ? trigger
+          : (interruptedButton ?? restoreButton)
+        )?.focus();
+    }
+  }
+
+  async function saveInterrupted(trigger: HTMLButtonElement) {
+    const save = backupState.exportInterrupted;
+    if (!save || blocked || working) return;
+    const owned = document.activeElement === trigger;
+    working = true;
+    try {
+      interruptedStatus = '';
+      const result = await controller.exportInterruptedWork(save);
+      if (result === false)
+        interruptedStatus = 'Could not export interrupted work. Try again.';
+      else if (result === null) interruptedStatus = 'Export cancelled.';
+      else if (backup.writesDirectly)
+        interruptedStatus = 'Interrupted work exported.';
+      else interruptedStatus = 'Interrupted work ready to download.';
+    } catch {
+      interruptedStatus = 'Could not export interrupted work. Try again.';
+    } finally {
+      working = false;
+      await tick();
+      if (owned && document.activeElement === document.body)
+        (interruptedLink ?? trigger).focus();
+    }
+  }
   function openCopyPicker() {
     if (blocked || working || !oldest || !copyPicker) return;
     choosing = oldest.token;
@@ -228,14 +274,46 @@
     </a>
   {/if}
 {/each}
+{#if backupState.retryInterruptedCheck}
+  <p role="alert" class="previous-description">
+    Could not check for interrupted work.
+  </p>
+  <button
+    disabled={blocked}
+    aria-disabled={working || undefined}
+    onclick={(event) => checkInterrupted(event.currentTarget)}
+    >Check again</button
+  >
+{/if}
+{#if backupState.exportInterrupted}
+  <button
+    bind:this={interruptedButton}
+    onclick={(event) => saveInterrupted(event.currentTarget)}
+    disabled={blocked && !working}
+    aria-disabled={working || undefined}
+    aria-describedby={interruptedDescription}
+  >
+    <Icon name="upload" /> Export interrupted work
+  </button>
+  <p id={interruptedDescription} class="previous-description">
+    Some interrupted changes are stored separately on this device. Save this
+    private file alongside your backup. It cannot be restored as a backup.
+  </p>
+  <span
+    role="status"
+    class:sr-only={!interruptedStatus}
+    class="previous-description">{interruptedStatus}</span
+  >
+{/if}
 {#if recoveryDownload}
-  {#if backupState.overflowRecovery}
+  {#if backupState.overflowRecovery && !backupState.exportInterrupted}
     <p class="previous-description" role="status">
       Unfinished submissions are in a separate recovery file. Download both
       files.
     </p>
   {/if}
   <a
+    bind:this={interruptedLink}
     href={recoveryDownload.url}
     download={recoveryDownload.filename}
     class="backup-download"
@@ -245,6 +323,7 @@
   </a>
 {/if}
 <button
+  bind:this={restoreButton}
   onclick={openPicker}
   disabled={blocked && !working}
   aria-disabled={working || undefined}

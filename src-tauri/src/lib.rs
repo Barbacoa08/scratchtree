@@ -165,6 +165,7 @@ async fn recovery_begin(
     previous: Option<bool>,
     portable: Option<bool>,
     oldest: Option<bool>,
+    interrupted: Option<bool>,
     app: tauri::AppHandle,
     state: State<'_, Arc<recovery::RecoveryExports>>,
 ) -> Result<Option<String>> {
@@ -173,7 +174,11 @@ async fn recovery_begin(
         let picker = app.dialog().file();
         let picker = if catalog == Some(true) {
             require_catalog(&app)?;
-            if portable == Some(true) {
+            if interrupted == Some(true) {
+                picker
+                    .add_filter("Scratchtree interrupted work", &["json"])
+                    .set_file_name("scratchtree-interrupted-archive.json")
+            } else if portable == Some(true) {
                 picker
                     .add_filter("Scratchtree backup", &["json"])
                     .set_file_name("scratchtree-backup-v8.json")

@@ -14,6 +14,8 @@ interface PreparedDownload {
 export interface BrowserBackupState {
   download: PreparedDownload | null;
   overflowRecovery?: PreparedDownload;
+  retryInterruptedCheck?: () => Promise<void>;
+  exportInterrupted?: () => Promise<string | null>;
   hasPreviousNotes: boolean;
   cleanupPending?: boolean;
   replacement?: { conflict: boolean; dismiss(): Promise<void> };
