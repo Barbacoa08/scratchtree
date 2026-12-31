@@ -1,3 +1,4 @@
+import { randomUUID, verify } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
 import { expect, test, type Page } from '@playwright/test';
 import { installCatalogProbe } from '../fixtures/catalog-probe';
@@ -75,6 +76,7 @@ function trial(
     retirementRejections: 0,
     rejectRefresh: false,
     refreshAttempts: 0,
+    renewedControls: 0,
     slotAttempts: 0,
     parts: 0,
   };
@@ -83,12 +85,18 @@ function trial(
     let calls = 0;
     let subject = account;
     let bearer = token;
+    // A short-lived operator login may be renewed in this browser profile.
+    let devicePublicKey: string | undefined;
+    let refreshed: string | undefined;
     page.on('pageerror', (e) => unexpected.push(e.message));
     await page.context().route('**/*', async (r) => {
       const req = r.request();
       const url = new URL(req.url());
       if (url.origin === origin) return r.continue();
       calls++;
+      const authorization = req.headers().authorization;
+      const renewed = !!refreshed && authorization === 'Bearer ' + refreshed;
+      const authorized = renewed || authorization === 'Bearer ' + token;
       const headers = {
         'Access-Control-Allow-Origin': origin,
         'Access-Control-Allow-Credentials': 'true',
@@ -105,10 +113,7 @@ function trial(
         if (req.method() === 'OPTIONS')
           return r.fulfill({ status: 204, headers });
         control.grants++;
-        if (
-          req.method() !== 'POST' ||
-          req.headers().authorization !== 'Bearer ' + token
-        ) {
+        if (req.method() !== 'POST' || !authorized) {
           unexpected.push('Unexpected account request');
           return r.fulfill({ status: 401, headers });
         }
@@ -191,8 +196,7 @@ function trial(
           return r.fulfill({ status: 204, headers });
         if (url.pathname.startsWith('/my/')) {
           control.parts++;
-          if (req.headers().authorization !== 'Bearer ' + token)
-            return r.fulfill({ status: 401, headers });
+          if (!authorized) return r.fulfill({ status: 401, headers });
           const [, , table, key] = url.pathname.split('/');
           if (
             frozen &&
@@ -292,10 +296,7 @@ function trial(
             }
           }
           for (const change of body.changes ?? []) {
-            if (
-              change.table !== 'catalogSlots' ||
-              req.headers().authorization !== 'Bearer ' + token
-            )
+            if (change.table !== 'catalogSlots' || !authorized)
               throw Error('Unexpected SDK write');
             for (const mut of change.muts) {
               if (mut.type !== 'insert' || mut.userId !== account)
@@ -303,6 +304,7 @@ function trial(
               for (const value of mut.values as Slot[]) {
                 if (frozen && /^[abcr]1-/.test(value.id)) {
                   if (receipts.has(value.id)) throw Error('Duplicate control');
+                  if (renewed) control.renewedControls++;
                   receipts.set(value.id, value);
                 } else if (!slots.has(value.id)) slots.set(value.id, value);
                 else if (frozen) unexpected.push('Duplicate upgrade slot');
@@ -329,7 +331,48 @@ function trial(
           control.refreshAttempts++;
           return r.fulfill({ status: 401, headers });
         }
+        if (
+          frozen &&
+          url.pathname === '/token' &&
+          body.grant_type === 'refresh_token'
+        ) {
+          if (
+            req.method() !== 'POST' ||
+            subject !== account ||
+            body.refresh_token !== 'fixture-refresh' ||
+            body.scopes?.length !== 1 ||
+            body.scopes[0] !== 'ACCESS_DB' ||
+            !Number.isSafeInteger(body.time_stamp) ||
+            Math.abs(Date.now() - body.time_stamp) > 30_000 ||
+            body.signing_algorithm !== 'RSASSA-PKCS1-v1_5' ||
+            !devicePublicKey ||
+            typeof body.signature !== 'string' ||
+            !verify(
+              'sha256',
+              Buffer.from(body.refresh_token + body.time_stamp),
+              devicePublicKey,
+              Buffer.from(body.signature, 'base64'),
+            )
+          )
+            throw Error('Unexpected transfer renewal');
+          refreshed = 'renewed-fixture-' + randomUUID();
+          return r.fulfill({
+            headers,
+            json: {
+              type: 'tokens',
+              claims: { sub: subject },
+              userType: 'client',
+              accessToken: refreshed,
+              accessTokenExpiration: new Date(Date.now() + 600000),
+              refreshToken: 'fixture-refresh',
+            },
+          });
+        }
         if (url.pathname === '/token' && body.grant_type === 'otp') {
+          if (body.otp && frozen) {
+            devicePublicKey = body.public_key;
+            refreshed = undefined;
+          }
           if (!body.otp) {
             subject = body.email === otherEmail ? 'different-user' : account;
             bearer = subject === account ? token : 'different-bearer';
@@ -342,7 +385,11 @@ function trial(
                   claims: { sub: subject },
                   userType: 'client',
                   accessToken: bearer,
-                  accessTokenExpiration: new Date(Date.now() + 600000),
+                  // A seven-minute login permits reads but requires renewal
+                  // before an operator can publish each transfer decision.
+                  accessTokenExpiration: new Date(
+                    Date.now() + (frozen ? 420000 : 600000),
+                  ),
                   refreshToken: 'fixture-refresh',
                 }
               : { type: 'otp-sent', otp_id: 'fixture-challenge' },
@@ -1652,7 +1699,9 @@ test('two frozen stations activate through the SDK and reopen in separate compil
   browser,
   baseURL,
 }) => {
-  test.setTimeout(120000);
+  const large = process.env.SCRATCHTREE_SCALE_UPGRADE === '1';
+  test.setTimeout(large ? 1_200_000 : 120_000);
+  const phaseTimeout = (normal: number) => (large ? 90_000 : normal);
   const otherContext = await browser.newContext({ baseURL });
   try {
     const other = await otherContext.newPage();
@@ -1668,15 +1717,18 @@ test('two frozen stations activate through the SDK and reopen in separate compil
       await installCatalogProbe(station, './catalog-pilot.ts');
       await station.unrouteAll();
     }
-    const source = await lead.evaluate(() => probe.original());
+    const source = await lead.evaluate((large) => probe.original(large), large);
+    expect(source.library.items).toHaveLength(large ? 19_999 : 3);
     const cloud = trial(baseURL!, source.remote);
     const confirmed = (p: Page) =>
       expect(p.getByText('Up to date', { exact: true })).toBeVisible({
-        timeout: 20000,
+        timeout: phaseTimeout(20000),
       });
     async function snapshot(p: Page) {
       await button(p, 'Sign out').click();
-      await expect(button(p, 'Sign in')).toBeVisible({ timeout: 15000 });
+      await expect(button(p, 'Sign in')).toBeVisible({
+        timeout: phaseTimeout(15000),
+      });
       await p.evaluate(async () => {
         for (const worker of await navigator.serviceWorker.getRegistrations())
           await worker.unregister();
@@ -1880,27 +1932,45 @@ test('two frozen stations activate through the SDK and reopen in separate compil
       await lead.evaluate(() => probe.releaseLead());
       await lead.close();
       expect(cloud.controls()).toEqual(['b1', 'c1', 'a1', 'r1']);
+      expect(cloud.control.renewedControls).toBe(4);
       expect(cloud.control.slotAttempts).toBe(5);
 
       await page.goto('/');
-      await expect(saved(page, 'Shared before transfer')).toBeVisible();
+      await expect(saved(page, 'Shared before transfer')).toBeVisible({
+        timeout: phaseTimeout(5000),
+      });
       await login(page);
       await confirmed(page);
       expect(cloud.history()).toHaveLength(1);
       const oldParts = cloud.partKeys();
-      expect(oldParts.length).toBeGreaterThan(0);
+      expect(oldParts.length).toBeGreaterThan(large ? 1 : 0);
       await save(page, 'Lead after activation 雪');
       await expect
         .poll(async () => (await cloud.port.head())?.revision, {
-          timeout: 20000,
+          timeout: phaseTimeout(20000),
         })
         .toBe(2);
       await confirmed(page);
+      // Shared blocks still referenced by revision two must survive.
+      const [previous, current] = cloud.history();
+      // A new random UUID can change every later block. Require reuse only
+      // for a digest that actually survived the insertion.
+      const priorSources = new Map(
+        previous.head.chunks.map((hash, i) => [hash, previous.sources[i]]),
+      );
+      for (const [i, hash] of current.head.chunks.entries()) {
+        if (priorSources.has(hash))
+          expect(current.sources[i]).toBe(priorSources.get(hash));
+      }
+      const activeKeys = new Set(
+        current.sources.map(
+          (id, i) => 'p1-' + id + '-' + current.head.chunks[i],
+        ),
+      );
+      expect(oldParts.some((key) => !activeKeys.has(key))).toBe(true);
       await expect
-        .poll(() => cloud.partKeys().some((key) => oldParts.includes(key)), {
-          timeout: 20000,
-        })
-        .toBe(false);
+        .poll(() => cloud.partKeys().sort(), { timeout: phaseTimeout(20000) })
+        .toEqual([...activeKeys].sort());
       await restart('peer');
       const second = await peer.evaluate(() => probe.finishPeer());
       expect(cloud.control.slotAttempts).toBe(6);
@@ -1911,12 +1981,14 @@ test('two frozen stations activate through the SDK and reopen in separate compil
       );
       await peer.close();
       await other.goto('/');
-      await expect(saved(other, 'Shared before transfer')).toBeVisible();
+      await expect(saved(other, 'Shared before transfer')).toBeVisible({
+        timeout: phaseTimeout(5000),
+      });
       await login(other);
       await confirmed(other);
       await other.reload();
       await expect(saved(other, 'Lead after activation 雪')).toBeVisible({
-        timeout: 20000,
+        timeout: phaseTimeout(20000),
       });
       await confirmed(other);
       const shared = await cloud.readShared();
@@ -1936,23 +2008,30 @@ test('two frozen stations activate through the SDK and reopen in separate compil
       expect(local.copy.device).toEqual(initialLead.device);
       expect(remote.copy.device).toEqual(second.before.device);
       expect(remote.copy.library).toEqual(local.copy.library);
-      expect(shared.items).toEqual(
-        expect.arrayContaining(local.copy.library.items),
+      // Compare every row by ID without a quadratic arrayContaining scan.
+      const rows = new Map(shared.items.map((row) => [row.id, row]));
+      expect(rows.size).toBe(shared.items.length);
+      expect(rows.size).toBe(source.library.items.length + 1);
+      expect(local.copy.library.items).toHaveLength(rows.size);
+      expect(new Set(local.copy.library.items.map((row) => row.id)).size).toBe(
+        rows.size,
       );
-      expect(shared.items).toHaveLength(local.copy.library.items.length);
-      expect(shared.items).toHaveLength(source.library.items.length + 1);
-      expect(shared.items).toEqual(
-        expect.arrayContaining([
-          ...source.library.items,
-          expect.objectContaining({ markdown: 'Lead after activation 雪' }),
-        ]),
-      );
+      const byId = (items: typeof source.library.items) =>
+        items.map(({ id }) => rows.get(id));
+      expect(byId(local.copy.library.items)).toEqual(local.copy.library.items);
+      expect(byId(source.library.items)).toEqual(source.library.items);
+      expect(
+        shared.items.some(
+          (item) => item.markdown === 'Lead after activation 雪',
+        ),
+      ).toBe(true);
       expect(shared.purges).toEqual(
         source.remote.purges.map(({ id, purgedAt }) => ({ id, purgedAt })),
       );
       expect(local.copy.library.purgedIds).toEqual(source.library.purgedIds);
       expect(remote.copy.purges).toEqual(local.copy.purges);
       expect(shared.groups).toEqual(source.library.groups);
+      expect(local.copy.library.groups).toEqual(shared.groups);
       expect(shared.purges).toEqual(local.copy.purges);
       expect(cloud.control.ready).toBe(0);
       expect(cloud.control.restartRequests).toBe(0);

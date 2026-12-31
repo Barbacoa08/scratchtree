@@ -33,6 +33,14 @@ SCRATCHTREE_SCALE_UPGRADE=1 pnpm test:browser tests/browser/catalog-cutover.pw.t
 
 Two separate synthetic IndexedDB stores in one browser context start with the same 20,000 entries, a 10,450,000-byte compact shared library, and different private drafts and recovery. The check repeats staging, reads back a full-size unchanged V8 copy, activates a multi-part revision, and reopens both catalogs. It then shortens one million-byte note, compares both devices to a fresh read of the simulated remote copy, reads back separate V8 copies with the new edit, and verifies the originals stayed unchanged. These copies test local recovery within V8 capacity. They cannot roll back an active cloud account. The check uses an in-memory provider and measures neither network performance nor provider request limits.
 
+For a separate compiled-editor rehearsal, run this after the first example completes. It reuses that simulated account build.
+
+```sh
+SCRATCHTREE_CATALOG_SYNC=1 SCRATCHTREE_SCALE_UPGRADE=1 pnpm test:catalog account.pw.ts --browser=chromium --workers=1 -g 'two frozen stations'
+```
+
+This variant starts with 19,999 entries and the same byte budget, leaving one slot for the final capture and V8-format inspection. Two browser profiles run the operator restart checks and open the compiled editors. Both sizes of this test issue a short-lived synthetic credential so publication requires renewal. The simulated service verifies the signature against each profile’s test public key and issues a distinct test bearer. The test contacts no live provider. The test checks the active blocks, exact saved rows, both original profiles, and private recovery after the new note reaches the second editor.
+
 A changed reverse copy has to fit V8's separate 10 MiB pending journal, including the replacement backup, sibling IDs, and any earlier commands. A valid backup can still exceed that journal. Preserve the originals and the full Catalog export if reverse transfer is refused. Keep any separate interrupted work export too.
 
 ## Test the desktop frontend
@@ -61,7 +69,7 @@ Each account fixture simulates Tauri calls, a disposable Mac identity, and an ex
 2. Stage each copy in its own Catalog. Preserve the original V8 stores. Reopen the prepared copy only when the reviewed profile and account agree. The first station records preparation under `b1` and publishes the verified first revision. The peer checks the exact revision, accepts the join, and records readiness under `c1`.
 3. Before activation, verify both frozen copies again. The lead requests a new peer confirmation for each attempt. Publish `a1` only under the existing account grant. Read back the preparation, peer readiness, activation, original pointer, and first revision on both stations. Keep the editors frozen. A lost reply requires fresh verification.
 4. Decide whether to proceed while the two editors are still frozen. The lead saves its intent before publishing a single terminal record under `r1`. A positive decision lets each device independently verify its unchanged copy and the first slot, then save its own permission to reopen offline. A later revision can retire the original content blocks without preventing the other device from finishing this step.
-5. Close the first operator and open its compiled editor. Save a new note. Wait for the second revision and retirement of the first revision's content blocks. Finish admission on the second station, reopen its editor, and verify the change after restart. Compare both libraries with the remote copy. Verify each device kept its own drafts and recovery, and neither original was changed.
+5. Close the first operator and open its compiled editor. Save a new note. Wait for the second revision and retirement of first-revision blocks no longer in use. Finish admission on the second station, reopen its editor, and verify the change after restart. Compare both libraries with the remote copy. Verify each device kept its own drafts and recovery, and neither original was changed.
 
 ## When to stop
 

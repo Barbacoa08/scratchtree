@@ -21,6 +21,7 @@ import type { Transfer } from '../../src/lib/sync/detached';
 import { libraryIdForUser } from '../../src/lib/sync/intents';
 import { initialGroupRow } from '../../src/lib/sync/group-metadata';
 import { orderRows, toSharedItem } from '../../src/lib/sync/representation';
+import { fillV8Library } from './catalog-volume';
 import { item } from './items';
 import { ScratchtreeDatabase, readV8, sourceName } from './profile-transfer';
 
@@ -32,7 +33,7 @@ type Phase = Parameters<Operator['confirm']>[0];
 type Answer = Awaited<ReturnType<Operator['confirm']>>;
 declare function askPeer(phase: Phase, challenge: string): Promise<Answer>;
 
-export async function original() {
+export async function original(nearCapacity = false) {
   const epoch = crypto.randomUUID();
   const tree = crypto.randomUUID(),
     child = crypto.randomUUID(),
@@ -52,6 +53,8 @@ export async function original() {
     groups: [{ id: 'favorites', name: 'Favorites', itemIds: [child, deleted] }],
     purgedIds: [purged],
   };
+  // Leave one V8 slot for the capture made through the compiled editor.
+  if (nearCapacity) fillV8Library(library, tree, 19_999);
   const purges = [{ epoch, id: purged, purgedAt: 191 }];
   const remote = {
     pointer: { id: await libraryIdForUser(account), epoch },

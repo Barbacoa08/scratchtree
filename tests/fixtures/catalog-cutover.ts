@@ -30,34 +30,8 @@ import {
 import { syncCatalog, type JoinReview } from '../../src/lib/catalog/cloud-sync';
 import { rollbackV8Profile } from '../../src/lib/catalog/profile-transfer';
 import { readV8 } from './profile-transfer';
+import { fillV8Library } from './catalog-volume';
 import { item } from './items';
-
-function fillLibrary(
-  library: { items: ReturnType<typeof item>[] },
-  parentId: string,
-) {
-  const first = library.items.length;
-  const count = 20_000 - first;
-  for (let index = 0; index < count; index++) {
-    library.items.push(
-      item({
-        id: crypto.randomUUID(),
-        parentId,
-        position: index + 1,
-        markdown: 'Synthetic ' + index + ' **雪**\r\n',
-      }),
-    );
-  }
-  const budget = 10_450_000;
-  const bytes = () => new TextEncoder().encode(JSON.stringify(library)).length;
-  const gap = budget - bytes();
-  if (gap < 0) throw Error('Unexpected V8 fixture size.');
-  for (let index = 0; index < count; index++)
-    library.items[first + index].markdown += 'A'.repeat(
-      Math.floor(gap / count) + Number(index < gap % count),
-    );
-  if (bytes() !== budget) throw Error('Unexpected V8 library size.');
-}
 
 export async function prepare(
   mode: 'normal' | 'mixed' | 'empty' | 'near-capacity' = 'normal',
@@ -85,7 +59,7 @@ export async function prepare(
     groups: [{ id: 'favorites', name: 'Favorites', itemIds: [child, deleted] }],
     purgedIds: [purged],
   };
-  if (mode === 'near-capacity') fillLibrary(library, tree);
+  if (mode === 'near-capacity') fillV8Library(library, tree, 20_000);
   const purges = [{ epoch, id: purged, purgedAt: 191 }];
   const notes = library.items.map((row) => toSharedItem(row, epoch));
   const orders = orderRows(
