@@ -26,6 +26,7 @@ async function run({
       account,
       catalogStorage({
         url,
+        station: db,
         account,
         signal,
         add: (slot) =>

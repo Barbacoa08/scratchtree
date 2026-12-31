@@ -1,5 +1,5 @@
 import type { JoinReview, SyncResult } from './cloud-sync';
-import type { Manifest } from './database';
+import type { Manifest, CatalogDatabase } from './database';
 
 import { dexieCatalog, type Slot } from './cloud-dexie';
 import { catalogStorage, LegacyLibraryPresent } from './cloud-rest';
@@ -7,12 +7,14 @@ import type { CatalogIdentity } from './cloud-identity';
 import { catalogCleanupBudget } from './cloud-abandoned';
 
 function probeStorage(
+  station: CatalogDatabase,
   identity: CatalogIdentity,
   account: string,
   url: string,
   signal: AbortSignal,
 ) {
   return catalogStorage({
+    station,
     url,
     signal,
     account,
@@ -22,24 +24,35 @@ function probeStorage(
     },
   });
 }
-export function assertNoLegacyLibrary(
+export async function verifyCatalogPublication(
+  slot: Slot,
+  station: CatalogDatabase,
   identity: CatalogIdentity,
   account: string,
   url: string,
   signal: AbortSignal,
 ) {
-  return probeStorage(identity, account, url, signal).assertNoLegacy();
+  const seed = await probeStorage(
+    station,
+    identity,
+    account,
+    url,
+    signal,
+  ).authority();
+  if (seed && (slot.head.library !== seed.head.library || slot.head.base === 0))
+    throw new LegacyLibraryPresent();
 }
 export function readCatalogHead(
   identity: CatalogIdentity,
   account: string,
   url: string,
   signal: AbortSignal,
-  floor?: import('./cloud-protocol').Head,
+  floor: import('./cloud-protocol').Head,
+  station: CatalogDatabase,
 ) {
   return dexieCatalog(
     account,
-    probeStorage(identity, account, url, signal),
+    probeStorage(station, identity, account, url, signal),
     floor,
   ).head();
 }

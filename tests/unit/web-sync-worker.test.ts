@@ -91,6 +91,10 @@ it('limits catalog sync to the exact SDK, status, and object routes', async () =
     [part, 'GET'],
     [part, 'DELETE'],
     [slot, 'GET'],
+    ...['a', 'b', 'r'].map((tag) => [
+      databaseOrigin + '/my/catalogSlots/' + tag + '1-' + 'a'.repeat(64),
+      'GET',
+    ]),
     [legacy, 'GET'],
   ];
   for (const [url, method] of allowed) {
@@ -114,6 +118,8 @@ it('limits catalog sync to the exact SDK, status, and object routes', async () =
     [legacy + 'x', 'GET'],
     [legacy.slice(0, -1), 'GET'],
     [slot, 'DELETE'],
+    [databaseOrigin + '/my/catalogSlots/a1-' + 'a'.repeat(64), 'POST'],
+    [databaseOrigin + '/my/catalogSlots/r1-' + 'a'.repeat(63), 'GET'],
     [slot + 'x', 'GET'],
     [slot.slice(0, -1) + '0', 'GET'],
     [part, 'POST'],

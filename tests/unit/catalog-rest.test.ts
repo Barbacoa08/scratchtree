@@ -109,10 +109,11 @@ it.each(['HEAD', 'DELETE'])(
 
 it('only a direct, unambiguous absence of the exact account pointer admits catalog sync', async () => {
   const namespace = await libraryIdForUser('me');
-  const check = () => port().assertNoLegacy();
-  request.mockResolvedValueOnce(new Response(null, { status: 404 }));
+  const check = () => port().authority();
+  for (let i = 0; i < 4; i++)
+    request.mockResolvedValueOnce(new Response(null, { status: 404 }));
   await expect(check()).resolves.toBeUndefined();
-  expect(request.mock.calls.at(-1)).toMatchObject([
+  expect(request.mock.calls.at(-4)).toMatchObject([
     url + '/my/libraries/' + namespace,
     { method: 'GET', cache: 'no-store', redirect: 'error' },
   ]);

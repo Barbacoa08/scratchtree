@@ -1,8 +1,17 @@
+import type { CatalogDatabase } from './database';
+import {
+  stationActivation,
+  verifyActivation,
+  preparationId,
+  activationId,
+  withdrawalId,
+} from './cloud-activation';
 import { libraryIdForUser } from '../sync/intents';
 import type { CatalogStorage, Slot } from './cloud-dexie';
 import {
   CATALOG_SLOT_BYTES,
   catalogSlotKey,
+  catalogSlotId,
   privateCatalogRow,
 } from './cloud-head';
 import { cloudConfiguration } from '../sync/configuration';
@@ -31,6 +40,7 @@ interface Access {
   signal: AbortSignal;
   add: (slot: Slot) => Promise<void>;
   request?: typeof fetch;
+  station?: CatalogDatabase;
 }
 function base64(bytes: Uint8Array) {
   check(bytes.length > 0 && bytes.length <= CHUNK_BYTES);
@@ -42,7 +52,7 @@ function base64(bytes: Uint8Array) {
 const part = /^p1-[a-f0-9-]{36}-[a-f0-9]{64}$/;
 export function catalogStorage(
   access: Access,
-): CatalogStorage & { assertNoLegacy(): Promise<void> } {
+): CatalogStorage & { authority(): Promise<Slot | undefined> } {
   const { account, url, token, request = fetch } = access;
   check(
     validCatalogAccount(account) &&
@@ -50,16 +60,32 @@ export function catalogStorage(
       url !== cloudConfiguration.databaseUrl,
   );
   const legacyKey = libraryIdForUser(account);
+  function controlIds(namespace: string) {
+    return [
+      preparationId(namespace),
+      activationId(namespace),
+      withdrawalId(namespace),
+    ];
+  }
   async function call(
     table: 'catalogSlots' | 'catalogParts' | 'libraries',
     key: string,
     method: 'GET' | 'POST' | 'DELETE' | 'HEAD',
     bytes?: Uint8Array,
     cleanup?: AbortSignal,
+    purpose?: 'transfer',
   ) {
+    const coordinated = purpose === 'transfer';
     if (table === 'libraries')
       check(method === 'GET' && key === (await legacyKey));
-    else check((table === 'catalogParts' ? part : catalogSlotKey).test(key));
+    else if (coordinated) {
+      const namespace = await legacyKey;
+      check(
+        table === 'catalogSlots' &&
+          method === 'GET' &&
+          [...controlIds(namespace), catalogSlotId(namespace, 1)].includes(key),
+      );
+    } else check((table === 'catalogParts' ? part : catalogSlotKey).test(key));
     const signal = AbortSignal.any([
       access.signal,
       ...(cleanup ? [cleanup] : []),
@@ -104,9 +130,8 @@ export function catalogStorage(
     }
     try {
       check(!res.redirected && (!res.url || res.url === endpoint));
-      if (table === 'libraries') {
-        // Do not parse, migrate, update, or delete a V8 pointer. Only its
-        // unambiguous absence permits this separate test protocol.
+      if (table === 'libraries' && !coordinated) {
+        // Unprepared stations must never adopt a V8 library.
         if (res.status === 200) throw new LegacyLibraryPresent();
         check(
           res.status === 404 &&
@@ -115,6 +140,8 @@ export function catalogStorage(
         );
         return null;
       }
+      if (coordinated)
+        check(!res.headers.has('content-range') && !res.headers.has('link'));
       if (res.status === 404 && method !== 'POST') return null;
       if (method === 'HEAD') {
         if ([405, 501].includes(res.status)) return null;
@@ -138,9 +165,38 @@ export function catalogStorage(
       if (res.body && !res.bodyUsed) void res.body.cancel().catch(() => {});
     }
   }
+  function transferRow(table: 'catalogSlots' | 'libraries', id: string) {
+    return call(table, id, 'GET', undefined, undefined, 'transfer');
+  }
   return {
-    async assertNoLegacy() {
-      await call('libraries', await legacyKey, 'GET');
+    async authority() {
+      const pin =
+        access.station &&
+        (await stationActivation(access.station, account, url));
+      if (!pin) {
+        const namespace = await legacyKey;
+        await call('libraries', namespace, 'GET');
+        // A hidden pointer must not admit a third station, including while
+        // the first upload is still awaiting review or after withdrawal.
+        for (const id of controlIds(namespace)) {
+          if ((await transferRow('catalogSlots', id)) !== null)
+            throw new LegacyLibraryPresent();
+        }
+        return;
+      }
+      const pointer = await transferRow('libraries', await legacyKey);
+      return verifyActivation(pin, url, account, pointer, (id) =>
+        transferRow('catalogSlots', id),
+      );
+    },
+    async confirmUnprepared() {
+      // Preparation is inserted before revision one. Close the interval
+      // between an absent pointer check and the discovery of a new seed.
+      if (
+        (await transferRow('catalogSlots', preparationId(await legacyKey))) !==
+        null
+      )
+        throw new LegacyLibraryPresent();
     },
     slot: (id, signal) => call('catalogSlots', id, 'GET', undefined, signal),
     add: access.add,

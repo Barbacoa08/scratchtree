@@ -5,7 +5,7 @@ import { activeCatalog, equal, readLedger } from './cloud-journal';
 import {
   readCatalogHead,
   runCatalogPass,
-  assertNoLegacyLibrary,
+  verifyCatalogPublication,
 } from './cloud-pass';
 import { ALLOWANCE, type Head } from './cloud-protocol';
 import type { JoinReview } from './cloud-sync';
@@ -130,7 +130,14 @@ export async function confirmCatalogAccount({
         const [subject, slot, caller] = args;
         await identity.addSlot(subject, slot, caller, async () => {
           grant.current();
-          await assertNoLegacyLibrary(identity, subject, url, caller);
+          await verifyCatalogPublication(
+            slot,
+            db,
+            identity,
+            subject,
+            url,
+            caller,
+          );
           grant.current();
           await db.transaction('r', db.manifest, db.holds, async () => {
             const active = await db.manifest.get('active');
@@ -166,6 +173,7 @@ export async function confirmCatalogAccount({
         url,
         signal,
         verified.head,
+        db,
       );
       grant.current();
       if (equal(head, verified.head)) {

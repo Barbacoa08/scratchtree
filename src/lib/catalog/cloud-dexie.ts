@@ -23,7 +23,8 @@ import {
 export type { Slot } from './cloud-head';
 
 export interface CatalogStorage {
-  assertNoLegacy?(): Promise<void>;
+  authority?(): Promise<Slot | undefined>;
+  confirmUnprepared?(): Promise<void>;
   slot(key: string, signal?: AbortSignal): Promise<unknown>;
   add(slot: Slot): Promise<void>;
   read(key: string): Promise<Uint8Array | null>;
@@ -65,16 +66,22 @@ export function dexieCatalog(
     catalogSlotId(await namespace, revision);
   let latest = floor;
   let verified: Slot | undefined;
+  let anchor: Slot | undefined;
   async function read(revision: number, signal?: AbortSignal) {
+    if (revision === 1 && anchor) return anchor;
     const key = await name(revision);
     const slot = await storage.slot(key, signal);
     if (slot !== null) validateCatalogSlot(slot, key, revision, account);
     return slot;
   }
   async function head() {
-    await storage.assertNoLegacy?.();
+    const seed = await storage.authority?.();
+    if (anchor) check(same(seed, anchor));
+    anchor = seed;
     const current = await discoverCatalogHead(read, latest);
+    if (seed) check(current?.head.library === seed.head.library);
     if (!current) return null;
+    if (!seed) await storage.confirmUnprepared?.();
     verified = current;
     latest = current.head;
     return current.head;
@@ -128,7 +135,7 @@ export function dexieCatalog(
     head,
     reuseParts: true,
     async prepare(p) {
-      const { sources } = await plan(p);
+      const { sources, previous } = await plan(p);
       if (await read(p.base + 1)) return [];
       const missing: number[] = [];
       const seen = new Set<string>();
@@ -146,7 +153,16 @@ export function dexieCatalog(
       }
       // Computing a large proposal and checking its blocks may take long
       // enough for another installation to create a V8 library.
-      if (missing.length) await storage.assertNoLegacy?.();
+      if (missing.length) {
+        const seed = await storage.authority?.();
+        if (anchor) check(same(seed, anchor));
+        if (seed)
+          check(
+            p.base > 0 &&
+              p.library === seed.head.library &&
+              (p.base !== 1 || same(seed, previous)),
+          );
+      }
       return missing;
     },
     async put(p, i, bytes) {

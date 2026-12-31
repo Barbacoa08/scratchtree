@@ -817,6 +817,7 @@ test('draft-only changes are local, unchanged heads poll cheaply, and reconnect 
     profile.databaseUrl,
     expect.any(AbortSignal),
     validHead,
+    expect.objectContaining({ manifest: f.table }),
   );
   vi.stubGlobal('navigator', { onLine: false });
   window.dispatchEvent(new Event('offline'));
