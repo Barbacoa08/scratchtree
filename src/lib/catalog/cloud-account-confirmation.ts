@@ -48,6 +48,7 @@ interface Options {
   signal: AbortSignal;
   verified?: Confirmation;
   consent?: JoinReview;
+  restartSetup: boolean;
   granted(remaining: () => number): void;
   merged(): void;
   transferring(): void;
@@ -71,6 +72,7 @@ export async function confirmCatalogAccount({
   signal,
   verified,
   consent,
+  restartSetup,
   granted,
   merged,
   transferring,
@@ -87,13 +89,20 @@ export async function confirmCatalogAccount({
     signal.throwIfAborted();
     if (
       identity.subject() !== account ||
+      access.marker?.account !== account ||
       binding.session !== selected ||
       selected.bound.epoch !== expected.epoch
     )
       mismatch();
   }
   check();
-  const grant = await authorize(identity, account, signal, check);
+  const grant = await authorize(
+    identity,
+    account,
+    signal,
+    check,
+    restartSetup ? () => selected.info.bytes <= ALLOWANCE : undefined,
+  );
   try {
     granted(grant.remaining);
     return await confirm();

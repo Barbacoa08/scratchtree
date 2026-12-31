@@ -249,6 +249,80 @@ const setupGrant = () => {
     automaticUpdates: false,
   });
 };
+const expiredSetup = (canResumeSetup = true) => {
+  const end = iso(Date.now() - 1_000);
+  return grant({
+    state: 'expired',
+    canSync: false,
+    setupEndsAt: end,
+    accessUntil: end,
+    canResumeSetup,
+    automaticUpdates: false,
+  });
+};
+
+test('only an explicit restart can exchange a freshly verified expired setup grant', async () => {
+  const f = fixture();
+  const setup = catalogGrantService(origin, f.request, true);
+  const authorize = (restart?: () => boolean) =>
+    setup({ token: f.token }, account, f.lifetime.signal, check, restart);
+  f.request.mockResolvedValueOnce(expiredSetup());
+  await expect(authorize()).rejects.toMatchObject({ canRestart: true });
+  f.request.mockResolvedValueOnce(expiredSetup());
+  await expect(authorize(() => false)).rejects.toMatchObject({
+    canRestart: true,
+  });
+  f.request.mockResolvedValueOnce(expiredSetup(false));
+  await expect(authorize(() => true)).rejects.toMatchObject({
+    canRestart: false,
+  });
+  f.request.mockResolvedValueOnce(expiredSetup());
+  f.request.mockResolvedValueOnce(setupGrant());
+  const receipt = await authorize(() => true);
+  expect(receipt.setup).toBe(true);
+  receipt.dispose();
+  expect(f.request.mock.calls.map(([url]) => url)).toEqual([
+    ...Array(4).fill(origin + '/api/account/status'),
+    origin + '/api/account/setup',
+  ]);
+});
+
+test('an explicit restart neither renews a rejected setup POST nor sends after an abort', async () => {
+  const f = fixture();
+  const setup = catalogGrantService(origin, f.request, true);
+  const authorize = () =>
+    setup({ token: f.token }, account, f.lifetime.signal, check, () => true);
+  f.request.mockResolvedValueOnce(expiredSetup());
+  f.request.mockResolvedValueOnce(new Response(null, { status: 401 }));
+  await expect(authorize()).rejects.toMatchObject({ issue: 'syncSignIn' });
+  expect(f.request).toHaveBeenCalledTimes(2);
+
+  f.request.mockResolvedValueOnce(expiredSetup());
+  f.token.mockResolvedValueOnce('fixture-token');
+  f.token.mockImplementationOnce(async () => {
+    f.lifetime.abort();
+    return 'late-token';
+  });
+  await expect(authorize()).rejects.toMatchObject({ name: 'AbortError' });
+  expect(f.request).toHaveBeenCalledTimes(3);
+});
+
+test('a note saved during token acquisition can prevent a setup restart from being sent', async () => {
+  const f = fixture();
+  const setup = catalogGrantService(origin, f.request, true);
+  let fits = true;
+  f.request.mockResolvedValueOnce(expiredSetup());
+  f.token.mockResolvedValueOnce('fixture-token');
+  f.token.mockImplementationOnce(async () => {
+    fits = false;
+    return 'late-token';
+  });
+  await expect(
+    setup({ token: f.token }, account, f.lifetime.signal, check, () => fits),
+  ).rejects.toMatchObject({ canRestart: true });
+  expect(f.request).toHaveBeenCalledTimes(1);
+});
+
 test('setup grants are opt-in and bound to the same expiring window', async () => {
   const f = fixture();
   f.request.mockImplementation(async () => setupGrant());

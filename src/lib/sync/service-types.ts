@@ -17,6 +17,8 @@ export type AuthState = {
   canCancel: boolean;
   /** The captured request is still pending, but the dialog may be closed. */
   pendingRecovery?: boolean;
+  /** The initial setup restart supports cancellation through the account host. */
+  restartingSetup?: boolean;
   authenticated: boolean;
   configured: boolean;
   registrationAvailable?: boolean;
@@ -59,6 +61,8 @@ export type SyncState = {
   conflict?: boolean;
   state: 'local-only' | 'offline' | 'needs-sync' | 'syncing' | 'up-to-date';
   lastConfirmed: number | null;
+  /** A verified expired setup can use one deliberate restart if the notes fit. */
+  setupRestart?: 'available' | 'over-limit' | 'exhausted';
   /** Verified shared text on the same library, independent of device drafts. */
   confirmedStorage?: { epoch: string; bytes: number };
   detail: string | null;
@@ -102,6 +106,7 @@ export type SyncPort = {
   exportCopyArchives?(browser: boolean): Promise<CopyExport | null>;
   subscribe(listener: (s: SyncState) => void): () => void;
   retry(): Promise<void>;
+  restartSetup?(): Promise<void>;
   exportRecovery(): Promise<string | null>;
   exportOverflow(expectedEpoch?: string): Promise<void>;
   inspectOverflow?(expectedEpoch?: string): Promise<OverflowInspection>;

@@ -364,7 +364,10 @@ function isSyncRequest(request, url) {
         !url.search &&
         request.method === 'POST' &&
         (url.pathname === '/api/account/status' ||
-          (syncNetwork.setup === true && url.pathname === '/api/account/ready'))
+          (syncNetwork.setup === true &&
+            ['/api/account/ready', '/api/account/setup'].includes(
+              url.pathname,
+            )))
       );
     if (url.origin !== syncNetwork.databaseOrigin || url.search) return false;
     if (request.method === 'POST')

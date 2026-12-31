@@ -39,6 +39,7 @@
   let summary = $state<HTMLParagraphElement>();
   let rawReview = $state<HTMLButtonElement>();
   let retry = $state<HTMLButtonElement>();
+  let restart = $state<HTMLButtonElement>();
   let recoveryOpen = $state(false);
   let recoveryOptions = $state<HTMLButtonElement>();
   let recoveryMessage = $state('');
@@ -52,6 +53,9 @@
   const canRetry = $derived(
     value.state === 'needs-sync' && !value.readOnlyRecovery,
   );
+  const canRestart = $derived(
+    canRetry && value.setupRestart === 'available' && !!sync.restartSetup,
+  );
   let reviewBlocked = $state(false);
   let inspection = $state.raw<OverflowInspection | null>(null);
   $effect(() => onactionchange(busy || !!error || !!inspection));
@@ -59,6 +63,8 @@
   $effect.pre(() => {
     if (!canRetry && retry && document.activeElement === retry)
       summary?.focus();
+    if (!canRestart && restart && document.activeElement === restart)
+      (canRetry ? retry : summary)?.focus();
     if (!hasRecovery) {
       if (
         recoveryOptions === document.activeElement ||
@@ -190,6 +196,17 @@
 
   {#if value.state === 'needs-sync'}
     {#if value.detail}<p>{value.detail}</p>{/if}
+    {#if value.setupRestart === 'over-limit'}
+      <p>Reduce saved text to 36 MB or less before restarting sync setup.</p>
+    {/if}
+    {#if canRestart && sync.restartSetup}
+      <button
+        bind:this={restart}
+        aria-disabled={busy}
+        onclick={() => void perform(() => sync.restartSetup!())}
+        >Restart sync setup</button
+      >
+    {/if}
     {#if canRetry}
       <button
         bind:this={retry}

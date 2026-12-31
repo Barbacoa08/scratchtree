@@ -44,6 +44,9 @@ function trial(origin: string) {
   const unexpected: string[] = [];
   const control = {
     setup: false,
+    setupExpired: false,
+    restartRequests: 0,
+    lostRestart: false,
     ready: 0,
     lostReady: false,
     deny: false,
@@ -70,7 +73,12 @@ function trial(origin: string) {
         'Access-Control-Allow-Methods': 'GET,POST,HEAD,DELETE,OPTIONS',
       };
       const ready = url.href === 'https://catalog.invalid/api/account/ready';
-      if (url.href === 'https://catalog.invalid/api/account/status' || ready) {
+      const restart = url.href === 'https://catalog.invalid/api/account/setup';
+      if (
+        url.href === 'https://catalog.invalid/api/account/status' ||
+        ready ||
+        restart
+      ) {
         if (req.method() === 'OPTIONS')
           return r.fulfill({ status: 204, headers });
         control.grants++;
@@ -85,12 +93,27 @@ function trial(origin: string) {
           control.denied++;
           return r.fulfill({ status: 403, headers, json: {} });
         }
+        if (restart) {
+          if (
+            !control.setup ||
+            !control.setupExpired ||
+            control.restartRequests ||
+            req.postData() !== '{}'
+          ) {
+            unexpected.push('Unexpected setup restart');
+            return r.fulfill({ status: 409, headers, json: {} });
+          }
+          control.restartRequests++;
+          control.setupExpired = false;
+          if (control.lostRestart) return r.abort();
+        }
         if (ready) {
           const head = await port.head();
           const proof = req.postDataJSON();
           const slot = [...slots.values()].at(-1);
           if (
             !control.setup ||
+            control.setupExpired ||
             !head ||
             !slot ||
             proof.epoch !== head.id ||
@@ -106,20 +129,29 @@ function trial(origin: string) {
           control.setup = false;
           if (control.lostReady) return r.abort();
         }
-        const accessUntil = new Date(Date.now() + 3600000).toISOString();
+        const now = Date.now();
+        const expired = control.setup && control.setupExpired;
+        const accessUntil = new Date(
+          now + (expired ? -1000 : 3600000),
+        ).toISOString();
         return r.fulfill({
           headers,
           json: {
             subject: account,
             email,
             state: control.setup
-              ? 'setup'
+              ? expired
+                ? 'expired'
+                : 'setup'
               : control.ready
                 ? 'trial'
                 : 'lifetime',
-            canSync: true,
+            canSync: !expired,
             accessUntil: control.setup || control.ready ? accessUntil : null,
-            ...(control.setup && { setupEndsAt: accessUntil }),
+            ...(control.setup && {
+              setupEndsAt: accessUntil,
+              canResumeSetup: expired && !control.restartRequests,
+            }),
             ...(control.ready && {
               trialEndsAt: accessUntil,
               trialTerm: '14-days',
@@ -127,7 +159,7 @@ function trial(origin: string) {
             retainUntil: null,
             automaticUpdates: !control.setup && !control.ready,
             version: 1,
-            serverTime: new Date().toISOString(),
+            serverTime: new Date(now).toISOString(),
           },
         });
       }
@@ -996,6 +1028,106 @@ test.describe('test-only Catalog trial setup', () => {
     process.env.SCRATCHTREE_CATALOG_SETUP !== '1',
     'Requires the opt-in setup build',
   );
+  test('expired setup clears merge consent and Retry requires a fresh review', async ({
+    page,
+    browser,
+    baseURL,
+  }) => {
+    test.setTimeout(70000);
+    const cloud = trial(baseURL!);
+    const other = await browser.newPage({ baseURL });
+    try {
+      await cloud.install(page);
+      await save(page, 'From original editor');
+      await login(page);
+      await expect(page.getByText('Up to date', { exact: true })).toBeVisible({
+        timeout: 20000,
+      });
+      await page.close();
+      cloud.control.setup = true;
+      await cloud.install(other);
+      await save(other, 'New local content');
+      await login(other);
+      const dialog = other.getByRole('dialog');
+      const merge = button(other, 'Merge notes');
+      await expect(merge).toBeFocused({ timeout: 15000 });
+      cloud.control.setupExpired = true;
+      // This fixture already used its one restart on another device.
+      cloud.control.restartRequests = 1;
+      await other.keyboard.press('Enter');
+      const retry = dialog.getByRole('button', { name: 'Retry sync' });
+      await expect(retry).toBeFocused({ timeout: 15000 });
+      await expect(merge).toHaveCount(0);
+      await expect(dialog).not.toHaveAttribute(
+        'aria-describedby',
+        /join-counts/,
+      );
+      await expect(
+        dialog.getByRole('button', { name: 'Restart sync setup' }),
+      ).toHaveCount(0);
+      expect(cloud.control.slotAttempts).toBe(1);
+      cloud.control.setupExpired = false;
+      await other.keyboard.press('Enter');
+      await expect(merge).toBeFocused({ timeout: 15000 });
+      await expect(dialog).toHaveAttribute(
+        'aria-describedby',
+        'join-counts join-policy',
+      );
+      expect(cloud.control.slotAttempts).toBe(1);
+      expect(cloud.control.restartRequests).toBe(1);
+      expect(cloud.control.ready).toBe(0);
+      expect(cloud.unexpected).toEqual([]);
+    } finally {
+      await other.close();
+      cloud.close();
+    }
+  });
+
+  test('an expired first setup needs a deliberate restart, and a lost restart reply only needs sync retry', async ({
+    page,
+    baseURL,
+  }) => {
+    test.setTimeout(70_000);
+    const cloud = trial(baseURL!);
+    try {
+      cloud.control.setup = true;
+      cloud.control.setupExpired = true;
+      cloud.control.lostRestart = true;
+      await cloud.install(page);
+      await save(page, 'Local before setup');
+      await login(page);
+      const dialog = page.getByRole('dialog');
+      const restart = dialog.getByRole('button', {
+        name: 'Restart sync setup',
+      });
+      const retry = dialog.getByRole('button', { name: 'Retry sync' });
+      await expect(restart).toBeFocused({ timeout: 15_000 });
+      const grants = cloud.control.grants;
+      await retry.click();
+      await expect.poll(() => cloud.control.grants).toBeGreaterThan(grants);
+      await expect(restart).toBeVisible();
+      expect(cloud.control.restartRequests).toBe(0);
+      expect(cloud.control.slotAttempts).toBe(0);
+      expect(cloud.control.ready).toBe(0);
+      await restart.click();
+      await expect.poll(() => cloud.control.restartRequests).toBe(1);
+      await expect(retry).toBeVisible();
+      await expect(restart).toHaveCount(0);
+      expect(cloud.control.ready).toBe(0);
+      await retry.click();
+      await expect(page.getByText('Up to date', { exact: true })).toBeVisible({
+        timeout: 20_000,
+      });
+      await expect(saved(page, 'Local before setup')).toBeVisible();
+      expect(cloud.control.restartRequests).toBe(1);
+      expect(cloud.control.ready).toBe(1);
+      expect(cloud.control.slotAttempts).toBe(1);
+      expect(cloud.unexpected).toEqual([]);
+    } finally {
+      cloud.close();
+    }
+  });
+
   for (const lost of [false, true])
     test(
       'confirm a verified publication before the trial starts' +

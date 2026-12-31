@@ -11,15 +11,20 @@ import {
   savedRevision,
   type Confirmation,
 } from './cloud-account-confirmation';
-import { CatalogAccessError, catalogGrantService } from './cloud-account-grant';
+import {
+  CatalogAccessError,
+  catalogGrantService,
+  CatalogSetupExpired,
+} from './cloud-account-grant';
 import { CatalogConflict } from './cloud-pass';
+import { ALLOWANCE } from './cloud-protocol';
 import type { JoinReview } from './cloud-sync';
 import type { CatalogDatabase } from './database';
 import type { openCatalogProfile } from './workspace';
 
 type Binding = Awaited<ReturnType<typeof openCatalogProfile>>;
 type Review = Pick<JoinReview, 'localNotes' | 'cloudNotes'>;
-type Trigger = 'setup' | 'retry' | 'automatic';
+type Trigger = 'setup' | 'restart' | 'retry' | 'automatic';
 interface PassOwner {
   session: Binding['session'];
   epoch: string;
@@ -59,7 +64,7 @@ export async function attachCatalogAccount(
   const listeners = new Set<(state: SyncState) => void>();
   function publish(patch: Partial<SyncState>) {
     if (alive.aborted) return;
-    state = { ...state, ...patch };
+    state = { ...state, ...patch, setupRestart: setupRestart() };
     for (const listener of listeners) listener(state);
   }
 
@@ -107,17 +112,20 @@ export async function attachCatalogAccount(
     | undefined;
   let review: JoinReview | undefined;
   let verified: Confirmation | undefined;
+  let expiredSetup: { owner: PassOwner; canRestart: boolean } | undefined;
   let timer: ReturnType<typeof setTimeout> | undefined;
   let cleanup: Promise<void> | undefined;
 
   function localOnly() {
     verified = undefined;
     review = undefined;
+    expiredSetup = undefined;
     cleanupRequired = false;
     state = local(binding.session.info.recovery ?? 0);
     publish({});
   }
   function needsCleanup() {
+    expiredSetup = undefined;
     publish({
       state: 'needs-sync',
       issue: 'syncSignIn',
@@ -267,6 +275,20 @@ export async function attachCatalogAccount(
     return done;
   }
 
+  function sameOwner(owner: PassOwner) {
+    return (
+      binding.session === owner.session &&
+      binding.session.bound.epoch === owner.epoch &&
+      access.marker?.account === owner.account
+    );
+  }
+
+  function setupRestart(): SyncState['setupRestart'] {
+    if (!expiredSetup || !sameOwner(expiredSetup.owner)) return;
+    if (!expiredSetup.canRestart) return 'exhausted';
+    return binding.session.info.bytes <= ALLOWANCE ? 'available' : 'over-limit';
+  }
+
   async function pass(
     caller: AbortSignal,
     trigger: Trigger,
@@ -278,6 +300,7 @@ export async function attachCatalogAccount(
     let issue: SyncState['issue'] = 'syncFailed';
     const attempt = { manual: trigger !== 'automatic' };
     const setup = trigger === 'setup';
+    const restart = trigger === 'restart';
     try {
       if (!owner.account) throw new CatalogAccountMismatch();
       if (setup && access.marker?.account === null)
@@ -286,17 +309,12 @@ export async function attachCatalogAccount(
       if (
         !controller ||
         controller.state?.catalogRecovery ||
-        (setup && !(await controller.flush()))
+        ((setup || restart) && !(await controller.flush()))
       ) {
         detail = saveFirst;
         throw Error(detail);
       }
-      if (
-        binding.session !== owner.session ||
-        binding.session.bound.epoch !== owner.epoch ||
-        access.marker?.account !== owner.account
-      )
-        throw new CatalogAccountMismatch();
+      if (!sameOwner(owner)) throw new CatalogAccountMismatch();
       const result = await confirmCatalogAccount({
         db,
         binding,
@@ -307,23 +325,27 @@ export async function attachCatalogAccount(
         signal: caller,
         verified,
         consent,
+        restartSetup: restart,
         granted: (remaining) => {
           owner.grantRemaining = remaining;
         },
         merged: () => {
           review = undefined;
-          auth.acknowledgeMerge();
+          auth.clearJoinReview();
         },
-        transferring: () =>
+        transferring: () => {
+          expiredSetup = undefined;
           publish({
             state: 'syncing',
             pending: true,
             detail: null,
             issue: undefined,
             attempt,
-          }),
+          });
+        },
       });
       caller.throwIfAborted();
+      expiredSetup = undefined;
       if (result.status === 'merge') {
         review = result.review;
         const counts = {
@@ -336,7 +358,7 @@ export async function attachCatalogAccount(
           detail: 'Review both sets of notes before merging.',
           issue: 'syncSignIn',
         });
-        if (!setup) auth.requestJoin(counts);
+        auth.requestJoin(counts);
         return counts;
       }
       review = undefined;
@@ -378,7 +400,21 @@ export async function attachCatalogAccount(
         issue = 'syncIncoming';
         detail = error.message;
       }
-      publish({ state: 'needs-sync', detail, issue, pending: true, attempt });
+      if (error instanceof CatalogSetupExpired) {
+        review = undefined;
+        auth.clearJoinReview();
+      }
+      expiredSetup =
+        error instanceof CatalogSetupExpired
+          ? { owner, canRestart: error.canRestart }
+          : undefined;
+      publish({
+        state: 'needs-sync',
+        detail,
+        issue,
+        pending: true,
+        attempt,
+      });
       throw Error(detail);
     }
   }
@@ -393,7 +429,9 @@ export async function attachCatalogAccount(
     const recoveries = next.recovery ?? 0;
     observed = savedRevision(next);
     if (recoveries !== state.recoveries) publish({ recoveries });
-    if (!saved || !automatic() || state.issue === 'syncDenied') return;
+    if (!saved) return;
+    if (setupRestart() !== state.setupRestart) publish({});
+    if (!automatic() || state.issue === 'syncDenied') return;
     publish({
       state: navigator.onLine === false ? 'offline' : 'syncing',
       pending: true,
@@ -424,6 +462,29 @@ export async function attachCatalogAccount(
       }
       await background(true);
     },
+    ...(profile.policy.setup === true && {
+      async restartSetup() {
+        const owner = expiredSetup?.owner;
+        const marker = access.marker;
+        const stillEligible = () =>
+          owner &&
+          sameOwner(owner) &&
+          marker === access.marker &&
+          !alive.aborted &&
+          !quiescing &&
+          !cleanupRequired &&
+          setupRestart() === 'available' &&
+          state.state === 'needs-sync' &&
+          auth.state.authenticated;
+        if (!stillEligible()) return;
+        if (active) await active.done.catch(() => {});
+        if (!stillEligible()) return;
+        if (auth.state.phase === 'syncing')
+          await auth.restartSetup(() => start('restart'));
+        else if (auth.state.phase === 'signed-in')
+          await start('restart').catch(() => {});
+      },
+    }),
     exportRecovery: () => workspace.repository.exportBackup(),
     async exportOverflow() {
       throw Error('Use Export backup for these notes.');

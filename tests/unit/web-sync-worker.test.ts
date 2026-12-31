@@ -5,13 +5,13 @@ import { expect, it, vi } from 'vitest';
 const databaseOrigin = 'https://database.dexie.cloud';
 const accountOrigin = 'https://account.example.test';
 
-function worker(catalog = false) {
+function worker(catalog = false, setup = false) {
   let route!: (event: {
     request: Request;
     respondWith(response: Promise<Response>): void;
   }) => void;
   const network = vi.fn(async () => new Response('from network'));
-  const policy = { databaseOrigin, accountOrigin, catalog };
+  const policy = { databaseOrigin, accountOrigin, catalog, setup };
   const script = readFileSync('deploy/web/offline-worker.js', 'utf8').replace(
     '/* STAGING_NETWORK_POLICY */ null',
     JSON.stringify(policy),
@@ -113,8 +113,27 @@ it('limits catalog sync to the exact SDK, status, and object routes', async () =
     [part.slice(0, -2), 'GET'],
     [databaseOrigin + '/my/notes', 'GET'],
     [accountOrigin + '/api/account/ready', 'POST'],
+    [accountOrigin + '/api/account/setup', 'POST'],
   ]) {
     expect((await installed.fetch(url, method)).status).toBe(503);
   }
   expect(installed.network).toHaveBeenCalledTimes(allowed.length);
+});
+
+it('permits exact setup and readiness posts only for the opt-in Catalog trial', async () => {
+  const installed = worker(true, true);
+  for (const action of ['setup', 'ready']) {
+    const url = accountOrigin + '/api/account/' + action;
+    expect(await (await installed.fetch(url, 'POST')).text()).toBe(
+      'from network',
+    );
+    expect((await installed.fetch(url, 'GET')).status).toBe(503);
+    expect((await installed.fetch(url + '?other=1', 'POST')).status).toBe(503);
+  }
+  for (const action of ['checkout', 'manage', 'cancel-early'])
+    expect(
+      (await installed.fetch(accountOrigin + '/api/account/' + action, 'POST'))
+        .status,
+    ).toBe(503);
+  expect(installed.network).toHaveBeenCalledTimes(2);
 });

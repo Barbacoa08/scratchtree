@@ -35,6 +35,30 @@ export class CatalogAccessError extends Error {
   }
 }
 
+export class CatalogSetupExpired extends CatalogAccessError {
+  constructor(readonly canRestart: boolean) {
+    super(
+      'syncDenied',
+      canRestart
+        ? 'Sync setup expired. Your notes are saved locally.'
+        : 'Sync setup expired. Contact Scratchtree support to continue.',
+    );
+  }
+}
+
+type AccountRequest =
+  | { action: 'status' }
+  | { action: 'setup'; canRestart: () => boolean }
+  | {
+      action: 'ready';
+      proof: {
+        libraryId: string;
+        epoch: string;
+        catalog: { version: 1; library: string; revision: number };
+      };
+      current: () => boolean;
+    };
+
 function accountOrigin(value: string) {
   const url = URL.parse(value);
   if (
@@ -85,6 +109,18 @@ function grantDuration(grant: StagingGrant, allowSetup = false) {
   );
 }
 
+function expiredSetup(grant: StagingGrant) {
+  return (
+    grant.state === 'expired' &&
+    !grant.canSync &&
+    !grant.trialEndsAt &&
+    !grant.firstPaymentSyncUntil &&
+    !!grant.setupEndsAt &&
+    grant.setupEndsAt === grant.accessUntil &&
+    Date.parse(grant.setupEndsAt) <= Date.parse(grant.serverTime)
+  );
+}
+
 export function catalogGrantService(
   origin: string,
   send: typeof fetch = fetch,
@@ -96,14 +132,9 @@ export function catalogGrantService(
     account: string,
     caller: AbortSignal,
     check: () => void,
-    proof?: {
-      libraryId: string;
-      epoch: string;
-      catalog: { version: 1; library: string; revision: number };
-    },
-    proofCurrent?: () => boolean,
+    request: AccountRequest,
+    budget = AbortSignal.any([caller, AbortSignal.timeout(checkTimeout)]),
   ) {
-    const budget = AbortSignal.any([caller, AbortSignal.timeout(checkTimeout)]);
     const requested = Date.now();
     const monotonic = performance.now();
     let status: number | undefined;
@@ -112,7 +143,10 @@ export function catalogGrantService(
       const response = await awaitCatalogSignal(signal, () => {
         // Each send, including a 401 retry, may follow a delayed token.
         check();
-        if (proofCurrent && !proofCurrent()) throw new SupersededProof();
+        if (request.action === 'ready' && !request.current())
+          throw new SupersededProof();
+        if (request.action === 'setup' && !request.canRestart())
+          throw new CatalogSetupExpired(true);
         return send(target, { ...init, signal, referrerPolicy: 'no-referrer' });
       });
       try {
@@ -146,15 +180,22 @@ export function catalogGrantService(
         subject: account,
         token: bearer,
         checkBinding: check,
-        renew: (signal: AbortSignal) => {
-          signal.throwIfAborted();
-          status = undefined;
-          return token(true);
-        },
+        // A setup POST belongs to one explicit click. Recheck status after
+        // any failure instead of resending the action.
+        ...(request.action !== 'setup' && {
+          renew: (signal: AbortSignal) => {
+            signal.throwIfAborted();
+            status = undefined;
+            return token(true);
+          },
+        }),
       };
-      grant = await awaitCatalogSignal(budget, () =>
-        proof ? service.ready(scoped, proof, budget) : service.status(scoped),
-      );
+      grant = await awaitCatalogSignal(budget, () => {
+        if (request.action === 'ready')
+          return service.ready(scoped, request.proof, budget);
+        if (request.action === 'setup') return service.resumeSetup(scoped);
+        return service.status(scoped);
+      });
     } catch (error) {
       caller.throwIfAborted();
       check();
@@ -172,21 +213,41 @@ export function catalogGrantService(
       );
     }
     check();
-    const duration = grantDuration(grant, allowSetup && !proof);
-    return { grant, duration, requested, monotonic };
+    if (request.action === 'setup' && grant.state !== 'setup')
+      throw new CatalogAccessError('syncUnavailable');
+    return { grant, requested, monotonic };
   }
   return async function authorize(
     identity: Pick<CatalogIdentity, 'token'>,
     account: string,
     caller: AbortSignal,
     check: () => void,
+    restartSetup?: () => boolean,
   ) {
-    const { grant, duration, requested, monotonic } = await requestGrant(
+    const budget = AbortSignal.any([caller, AbortSignal.timeout(checkTimeout)]);
+    let receipt = await requestGrant(
       identity,
       account,
       caller,
       check,
+      { action: 'status' },
+      budget,
     );
+    if (allowSetup && expiredSetup(receipt.grant)) {
+      const eligible = receipt.grant.canResumeSetup === true;
+      if (!eligible || !restartSetup?.())
+        throw new CatalogSetupExpired(eligible);
+      receipt = await requestGrant(
+        identity,
+        account,
+        caller,
+        check,
+        { action: 'setup', canRestart: restartSetup },
+        budget,
+      );
+    }
+    const { grant, requested, monotonic } = receipt;
+    const duration = grantDuration(grant, allowSetup);
     const remaining = () =>
       duration -
       Math.max(0, Date.now() - requested, performance.now() - monotonic);
@@ -214,12 +275,9 @@ export function catalogGrantService(
           throw new CatalogAccessError('syncDenied');
         const libraryId = await libraryIdForUser(account);
         current();
-        const receipt = await requestGrant(
-          identity,
-          account,
-          signal,
-          current,
-          {
+        const receipt = await requestGrant(identity, account, signal, current, {
+          action: 'ready',
+          proof: {
             libraryId,
             epoch: head.id,
             catalog: {
@@ -228,15 +286,15 @@ export function catalogGrantService(
               revision: head.revision,
             },
           },
-          proofCurrent,
-        ).catch((error) => {
+          current: proofCurrent,
+        }).catch((error) => {
           if (error instanceof SupersededProof) return null;
           throw error;
         });
         if (!receipt) return false;
         current();
         if (
-          receipt.duration <=
+          grantDuration(receipt.grant) <=
           Math.max(
             0,
             Date.now() - receipt.requested,

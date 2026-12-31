@@ -200,14 +200,27 @@ function fixture() {
     });
     return { status: 'confirmed', head };
   };
+  const paused = async (): Promise<SyncResult> => {
+    rows.set(ledgerKey, {
+      key: ledgerKey,
+      account,
+      epoch: info.epoch,
+      stamp: id(),
+      baseline: null,
+      pending: null,
+    });
+    return { status: 'paused', head: null };
+  };
   mocks.head.mockResolvedValue(validHead);
   mocks.pass.mockImplementation(confirmed);
-  async function open() {
+  async function open(
+    accountProfile: Parameters<typeof attachCatalogAccount>[2] = profile,
+  ) {
     const lifetime = new AbortController();
     const workspace = await attachCatalogAccount(
       db,
       binding,
-      profile,
+      accountProfile,
       lifetime.signal,
     );
     const auth = workspace.auth!;
@@ -255,6 +268,7 @@ function fixture() {
     adopt,
     adoptCatalog,
     confirmed,
+    paused,
     exportBackup,
     switchSubject: (value: string | null) => {
       subject = value;
@@ -298,6 +312,130 @@ beforeEach(() => {
 afterEach(() => {
   vi.useRealTimers();
   vi.unstubAllGlobals();
+});
+
+const setupProfile = {
+  ...profile,
+  policy: { id: 'fixture-setup', setup: true },
+};
+
+function expiredSetup() {
+  const end = new Date(Date.now() - 1_000).toISOString();
+  return grant({
+    state: 'expired',
+    canSync: false,
+    canResumeSetup: true,
+    accessUntil: end,
+    setupEndsAt: end,
+    automaticUpdates: false,
+  });
+}
+
+test('expired first sign-in preserves its binding until a deliberate restart and exact readiness', async () => {
+  const f = fixture();
+  const editor = await f.open(setupProfile);
+  const requests: string[] = [];
+  const end = new Date(Date.now() + 3_600_000).toISOString();
+  mocks.status.mockImplementation(async (url) => {
+    const action = new URL(String(url)).pathname.split('/').pop()!;
+    requests.push(action);
+    if (action === 'status') return expiredSetup();
+    if (action === 'setup')
+      return grant({ state: 'setup', accessUntil: end, setupEndsAt: end });
+    if (action === 'ready') return grant({ state: 'trial', accessUntil: end });
+    throw Error('Unexpected account request');
+  });
+  await editor.signIn();
+  expect(editor.authState.phase).toBe('syncing');
+  expect(editor.state.setupRestart).toBe('available');
+  expect(f.marker()).toMatchObject({ mode: 'cleanup', account });
+  await editor.auth.retrySync();
+  await advance(60_000);
+  expect(requests).toEqual(['status', 'status']);
+  expect(mocks.pass).not.toHaveBeenCalled();
+  await editor.sync.restartSetup!();
+  expect(requests).toEqual(['status', 'status', 'status', 'setup', 'ready']);
+  expect(mocks.pass).toHaveBeenCalledTimes(1);
+  expect(f.marker()).toMatchObject({ mode: 'attached', account });
+  expect(editor.authState.phase).toBe('signed-in');
+  expect(editor.state.state).toBe('up-to-date');
+  expect(editor.state.setupRestart).toBeUndefined();
+  editor.close();
+});
+
+test('canceling an initial setup restart aborts the request and suppresses late transport', async () => {
+  const f = fixture();
+  const editor = await f.open(setupProfile);
+  const restart = deferred<Response>();
+  const requests = mocks.status.mockImplementation(async (url) =>
+    String(url).endsWith('/setup') ? restart.promise : expiredSetup(),
+  );
+  await editor.signIn();
+  const pending = editor.sync.restartSetup!();
+  await advance();
+  expect(requests.mock.lastCall?.[0]).toBe(
+    profile.accountUrl + '/api/account/setup',
+  );
+  expect(editor.authState.restartingSetup).toBe(true);
+  const signal = requests.mock.lastCall?.[1]?.signal;
+  await editor.auth.signOut();
+  expect(signal?.aborted).toBe(true);
+  restart.resolve(grant());
+  await pending;
+  await advance(60_000);
+  expect(f.logout).toHaveBeenCalledTimes(1);
+  expect(mocks.pass).not.toHaveBeenCalled();
+  expect(editor.authState.phase).toBe('signed-out');
+  editor.close();
+});
+
+test('an attached expired setup stays writable over capacity and sign-out cancels the restart before transport', async () => {
+  const f = fixture();
+  f.change({ bytes: 36_000_001 });
+  const first = await f.open(setupProfile);
+  const end = new Date(Date.now() + 3_600_000).toISOString();
+  mocks.status.mockResolvedValueOnce(
+    grant({ state: 'setup', accessUntil: end, setupEndsAt: end }),
+  );
+  mocks.pass.mockImplementationOnce(f.paused);
+  await first.signIn();
+  expect(first.state.issue).toBe('syncCapacity');
+  first.close();
+  const restart = deferred<Response>();
+  const requests = vi.fn<typeof fetch>(async (url) => {
+    if (String(url).endsWith('/setup')) return restart.promise;
+    if (String(url).endsWith('/status')) return expiredSetup();
+    throw Error('Unexpected account request');
+  });
+  mocks.status.mockImplementation(requests);
+  const editor = await f.open(setupProfile);
+  await advance();
+  expect(editor.state.setupRestart).toBe('over-limit');
+  expect(f.marker()).toMatchObject({ mode: 'attached', account });
+  f.change({ sequence: 1, revision: 1, bytes: 36_000_002 });
+  await editor.sync.restartSetup!();
+  await editor.sync.retry();
+  expect(
+    requests.mock.calls.map(([url]) => String(url).split('/').pop()),
+  ).toEqual(['status', 'status']);
+  f.change({ sequence: 2, revision: 2, bytes: 36_000_000 });
+  expect(editor.state.setupRestart).toBe('available');
+  const pending = editor.sync.restartSetup!();
+  await advance();
+  expect(requests.mock.lastCall?.[0]).toBe(
+    profile.accountUrl + '/api/account/setup',
+  );
+  const signal = requests.mock.lastCall?.[1]?.signal;
+  await editor.auth.signOut();
+  expect(signal?.aborted).toBe(true);
+  restart.resolve(grant());
+  await pending;
+  await advance(60_000);
+  expect(f.logout).toHaveBeenCalledTimes(1);
+  expect(mocks.pass).toHaveBeenCalledTimes(1);
+  expect(editor.state.state).toBe('local-only');
+  expect(editor.state.setupRestart).toBeUndefined();
+  editor.close();
 });
 
 test('writes the cleanup barrier before login, resumes only the same subject, and cold starts locally after logout', async () => {
@@ -612,17 +750,7 @@ test('overage stays pending while local saves continue, and a later first join r
   const f = fixture();
   f.change({ bytes: 36_000_001 });
   const editor = await f.open();
-  mocks.pass.mockImplementationOnce(async () => {
-    f.rows.set(ledgerKey, {
-      key: ledgerKey,
-      account,
-      epoch: f.info.epoch,
-      stamp: id(),
-      baseline: null,
-      pending: null,
-    });
-    return { status: 'paused', head: null };
-  });
+  mocks.pass.mockImplementationOnce(f.paused);
   await editor.signIn();
   expect(editor.authState.phase).toBe('signed-in');
   expect(editor.state).toMatchObject({

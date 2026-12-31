@@ -4977,6 +4977,10 @@
     {auth}
     value={authState}
     native={nativeChrome}
+    setupRestart={syncState.setupRestart}
+    onrestartsetup={sync?.restartSetup
+      ? () => void sync?.restartSetup?.()
+      : undefined}
   />{/if}
 
 <style>

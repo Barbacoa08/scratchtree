@@ -118,7 +118,7 @@ export function catalogSyncConfig(env) {
   const policy = {
     databaseOrigin: staging.databaseUrl,
     accountOrigin: staging.accountUrl,
-    protocol: 3,
+    protocol: 4,
     catalog: true,
     setup: true,
   };
