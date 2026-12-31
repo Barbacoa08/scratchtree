@@ -89,12 +89,14 @@ export function resources(root: string, full: boolean) {
 
   function sample() {
     return (pending ??= (async () => {
-      const amount = await command(
-        'du',
-        ['-sk', root],
-        {},
-        AbortSignal.timeout(5000),
-      );
+      // Browser compaction can remove a file between directory enumeration
+      // and stat. Retry a failed scan once inside the original time budget.
+      const scan = AbortSignal.timeout(5000);
+      const measure = () => command('du', ['-sk', root], {}, scan);
+      const amount = await measure().catch(() => {
+        scan.throwIfAborted();
+        return measure();
+      });
       const used = /^(\d+)\s/.exec(amount)?.[1];
       if (used === undefined)
         throw Error('Could not measure the disposable directory.');

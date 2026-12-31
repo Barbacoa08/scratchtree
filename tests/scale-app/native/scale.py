@@ -229,7 +229,9 @@ def build(output):
             ],
             env={
                 **env, 'TAURI_CONFIG': json.dumps(config),
-                'CARGO_PROFILE_DEV_DEBUG': '0', 'CARGO_INCREMENTAL': '0',
+                # The disposable dev build needs no separate strip tool.
+                'CARGO_PROFILE_DEV_DEBUG': '0', 'CARGO_PROFILE_DEV_STRIP': 'none',
+                'CARGO_INCREMENTAL': '0',
             },
             log=log,
         )
