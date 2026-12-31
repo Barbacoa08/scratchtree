@@ -53,7 +53,7 @@ export interface CatalogFiles extends BrowserBackupControls {
 function checkView(summary: TransferSummary) {
   if (summary.pinned > maxPinned)
     throw Error(
-      'This backup has more sidebar entries than this build supports.',
+      `This backup exceeds the sidebar limit of ${maxPinned.toLocaleString()} distinct trees and grouped notes.`,
     );
 }
 

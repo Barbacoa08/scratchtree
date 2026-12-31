@@ -1,10 +1,10 @@
 import { DisplayCache } from './display-cache';
+import { CatalogNavigation } from './navigation';
 import {
   MAX_SOURCE,
   type Draft,
   type Item,
   type Location,
-  type NavigationHeader,
   type SavedUsage,
 } from '../domain/notes';
 import { composeKey, composeOwner, itemLabel } from '../domain/hierarchy';
@@ -951,85 +951,13 @@ export class CatalogSession {
       return drafts;
     });
   }
-  // Project the sidebar without hydrating any Markdown. This shares the
-  // caller's window transaction and the verified owner order used by cards.
-  async navigation(maxPinned: number): Promise<NavigationHeader[]> {
+  private sidebar = new CatalogNavigation();
+  // Project the sidebar without hydrating any Markdown. Verify the binding
+  // even when the exact saved sequence is already in memory.
+  navigation(maxPinned: number) {
     const { db, bound } = this;
-    return db.transaction(
-      'r',
-      [db.manifest, db.headers, db.orders],
-      async () => {
-        const { epoch, groups } = await this.verify(bound);
-        const trees = await db.headers
-          .where('[epoch+kind]')
-          .equals([epoch, 'tree'])
-          .limit(maxPinned + 1)
-          .toArray();
-        const rows = new Map(trees.map((h) => [h.id, h]));
-        const extra = new Set<string>();
-        for (const group of groups ?? [])
-          for (const id of group.itemIds) if (!rows.has(id)) extra.add(id);
-        valid(
-          rows.size === trees.length && rows.size + extra.size <= maxPinned,
-          'Invalid or oversized sidebar.',
-        );
-        const ids = [...extra];
-        const batchSize = 512;
-        for (let start = 0; start < ids.length; start += batchSize) {
-          const batch = ids.slice(start, start + batchSize);
-          const other = await db.headers.bulkGet(
-            batch.map((id) => [epoch, exactKey(id)]),
-          );
-          for (const [i, h] of other.entries()) {
-            const id = batch[i];
-            rows.set(id, requireHeader(h, epoch, exactKey(id), id));
-          }
-        }
-        // A deep library can have a separate order for each tree. Keep
-        // the number of in-flight order reads bounded in the same snapshot.
-        const orders = new Map<string, Promise<Order>>();
-        const navigationHeader = async ([id, h]: [string, Header]) => {
-          requireHeader(h, epoch, exactKey(id), id);
-          const {
-            key: _,
-            epoch: _epoch,
-            bytes: _bytes,
-            version: _version,
-            sourceVersion: _sourceVersion,
-            title,
-            ...meta
-          } = h;
-          valid(
-            typeof title === 'string' &&
-              title.length <= 64 &&
-              Array.from(title).length <= 32 &&
-              !/[\r\n]/.test(title),
-          );
-          const at: Location = {
-            itemId: h.parentId,
-            scope: h.deletedAt === null ? 'live' : 'trash',
-          };
-          const key = ownerKey(at);
-          let read = orders.get(key);
-          if (!read) orders.set(key, (read = this.lookupOrder(epoch, at)));
-          const order = await read;
-          const i = this.ordinal(order, id);
-          valid(i >= 0);
-          return {
-            ...meta,
-            label: title,
-            position: order.positions?.[i] ?? i,
-          };
-        };
-        const result: NavigationHeader[] = [];
-        const entries = [...rows];
-        for (let start = 0; start < entries.length; start += batchSize) {
-          const batch = entries.slice(start, start + batchSize);
-          const projected = await Promise.all(batch.map(navigationHeader));
-          result.push(...projected);
-        }
-        return result;
-      },
+    return db.transaction('r', [db.manifest, db.headers, db.orders], async () =>
+      this.sidebar.read(db, await this.verify(bound), maxPinned),
     );
   }
   // Hydrate only exact result identities in the same confirmed revision.
@@ -1263,7 +1191,7 @@ export class CatalogSession {
       await db.receipts.add(receipt);
       if (held) await db.holds.delete(key);
       await db.manifest.put(m);
-      return { receipt, m, retired, orders };
+      return { receipt, m, retired, orders, written: true };
     });
     if (result.retired) this.forgetReturned(result.retired);
     if (result.m && result.m.revision > this.current.revision) {
@@ -1274,6 +1202,12 @@ export class CatalogSession {
       // Only publish the exact order written by the successful transaction.
       // A rollback or lost response must leave the previous map unchanged.
       for (const order of result.orders) this.cacheOrder(order);
+      this.sidebar.acknowledge(
+        a,
+        result.receipt,
+        result.m,
+        result.written ? result.orders : undefined,
+      );
       this.current = result.m;
     }
     if (this.reservedHere.delete(exactKey(c.id)))

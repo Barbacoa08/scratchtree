@@ -1,21 +1,13 @@
-import {
-  MAX_V8_ITEMS,
-  type Item,
-  type Location,
-  type NavigationHeader,
-  type WorkspaceSnapshot,
-} from '../domain/notes';
-import { composeKey, scopeIndex } from '../domain/hierarchy';
+import type { Item, Location, WorkspaceSnapshot } from '../domain/notes';
+import { composeKey } from '../domain/hierarchy';
 import { attachSavedUsage } from '../domain/saved-usage';
 import type { WindowEdit, WindowHydration } from '../platform/workspace';
 import type { CatalogSession } from './session';
 
 const pageSize = 40;
 const maxVisible = 128;
-// Keep the full navigation graph resident, including hidden Trash members.
-// Every V8 item may be a tree or a group member. Larger Scale libraries
-// still need a bound on the headers rebuilt at each saved revision.
-export const maxPinned = MAX_V8_ITEMS;
+// Keep a bounded navigation graph resident, including hidden Trash members.
+export const maxPinned = 40_000;
 const root: Location = { scope: 'live', itemId: null };
 
 function check(value: unknown, message: string): asserts value {
@@ -35,7 +27,6 @@ export class WorkspaceWindows {
     shown: string[];
     edit?: WindowEdit;
   } = { location: root, shown: [] };
-  private pinned?: { revision: number; items: NavigationHeader[] };
   constructor(private session: CatalogSession) {}
 
   // A new binding has no window yet. Preserve its predecessor's viewport
@@ -115,12 +106,6 @@ export class WorkspaceWindows {
     return snapshot;
   }
 
-  private async navigationItems() {
-    if (this.pinned?.revision === this.session.bound.sequence)
-      return this.pinned.items;
-    return this.session.navigation(maxPinned);
-  }
-
   private async read(
     location: Location,
     options: WindowRead,
@@ -138,7 +123,7 @@ export class WorkspaceWindows {
         // chain. The transaction pins the order, sources, and drafts together.
         const [first, pins, trash, editPage] = await Promise.all([
           this.session.displayOrder(location),
-          this.navigationItems(),
+          this.session.navigation(maxPinned),
           db.orders.get([epoch, 'root:trash']),
           edit &&
             this.session.read(
@@ -183,16 +168,18 @@ export class WorkspaceWindows {
           for (const item of await this.session.lookup(missing, 'display'))
             byId.set(item.id, item);
         const items = [...byId.values()];
-        const scopes = scopeIndex([
-          ...pins.filter((pin) => !byId.has(pin.id)),
-          ...items,
-        ]);
         for (const id of shown) {
           const item = byId.get(id);
+          // displayOrder already checked the exact owner's complete branch.
+          // A direct entry inherits that scope unless it is itself deleted.
           check(
             item &&
               item.parentId === location.itemId &&
-              scopes.get(id) === location.scope &&
+              (item.deletedAt !== null
+                ? 'trash'
+                : item.parentId === null
+                  ? 'live'
+                  : location.scope) === location.scope &&
               first.ordinal(id) >= 0,
             'An entry left the current window.',
           );
@@ -201,7 +188,6 @@ export class WorkspaceWindows {
         if (edit && !keys.includes(edit.id)) keys.push(edit.id);
         const drafts = await this.session.displayDrafts(keys);
         return {
-          pins,
           shown,
           snapshot: {
             window: {
@@ -240,7 +226,6 @@ export class WorkspaceWindows {
       accept: () => {
         checkCurrent();
         this.presentation = { location, shown: result.shown, edit };
-        this.pinned = { revision: info.sequence, items: result.pins };
       },
     };
   }
