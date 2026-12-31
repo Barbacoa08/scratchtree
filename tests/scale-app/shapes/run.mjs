@@ -36,7 +36,10 @@ const files = new Map(
 const evidence = resolve('.projects/scale/shapes');
 mkdirSync(evidence, { recursive: true });
 const dir = mkdtempSync(resolve(evidence, 'browser-'));
-const origin = 'http://127.0.0.1:4674';
+const port = process.env.SCRATCHTREE_SHAPES_PORT ?? '4674';
+if (!/^\d{1,5}$/.test(port) || Number(port) > 65535 || Number(port) === 0)
+  throw Error('SCRATCHTREE_SHAPES_PORT must be a valid port.');
+const origin = 'http://127.0.0.1:' + port;
 const hash = createHash('sha256');
 for (const [path, bytes] of files) hash.update(path).update('\0').update(bytes);
 console.info(

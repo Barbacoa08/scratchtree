@@ -265,22 +265,48 @@ async function audit(
         reopened.close();
       }
     } else {
-      const open = () =>
-        step('local startup incl. Trash cleanup and first window', async () => {
-          const workspace = await openLocalCatalog(
-            new AbortController().signal,
-          );
-          try {
-            const view = await workspace.repository.loadWorkspace();
-            check(
-              view.window?.epoch === epoch &&
-                view.window.order.length === width,
-              'Startup altered live Root',
+      async function open() {
+        const workspace = await step('open local catalog profile', () =>
+          openLocalCatalog(new AbortController().signal),
+        );
+        const c = new WorkspaceController(workspace.repository);
+        let activating: number | undefined;
+        const label = 'activate Trash cleanup and rebind';
+        const unsubscribe = c.subscribe(({ operation }) => {
+          if (operation === 'save' && activating === undefined) {
+            activating = performance.now();
+            console.info(JSON.stringify({ phase: 'start', label }));
+          }
+          if (operation === null && activating !== undefined) {
+            console.info(
+              JSON.stringify({
+                phase: 'end',
+                label,
+                ms: performance.now() - activating,
+              }),
             );
-          } finally {
-            workspace.close();
+            activating = undefined;
           }
         });
+        try {
+          await step('open first editable Root window', async () => {
+            check(await c.start(), c.state.error);
+            check(
+              c.state.snapshot.window?.epoch === epoch &&
+                c.state.snapshot.window.order.length === width,
+              'Startup altered live Root',
+            );
+          });
+          await step('complete background Trash cleanup', async () => {
+            workspace.attachController(c);
+            await workspace.retention;
+          });
+        } finally {
+          unsubscribe();
+          c.dispose();
+          workspace.close();
+        }
+      }
       await open();
       const {
         overdue,
@@ -296,8 +322,18 @@ async function audit(
         after?.items === total - removed &&
           after.purges === total + removed &&
           after.drafts === draftCount &&
-          after.sequence === 1,
+          after.sequence > 0 &&
+          after.sequence ===
+            (await db.receipts.where('epoch').equals(epoch).count()),
         `Sweep counts or journal differ: ${JSON.stringify(after)}`,
+      );
+      const receipts = await db.receipts.where('epoch').equals(epoch).toArray();
+      const ids = receipts.flatMap(({ command }) =>
+        command.change.kind === 'retention' ? command.change.removed : [],
+      );
+      check(
+        ids.length === removed && new Set(ids).size === removed,
+        'Repeated or missing retirement',
       );
       const kept = [overdue, protectedLeaf, youngerLeaf, detached];
       const records = await db.headers.bulkGet(

@@ -7,7 +7,7 @@ import {
   catalogIdentityName,
   isPublicationName,
 } from './cloud-publication-names';
-import { sweepLocalCatalog } from './retention';
+import { withRetention } from './retention-scheduler';
 import { openCatalogProfile } from './workspace';
 
 import type { syncProfile } from '../sync/sync-profile';
@@ -72,20 +72,6 @@ export async function openLocalCatalog(
         null,
       );
     }
-    try {
-      if (
-        !account ||
-        !(
-          await db
-            .table('manifest')
-            .bulkGet(['catalog-session-v1', 'catalog-account-v1'])
-        ).some(Boolean)
-      )
-        await sweepLocalCatalog(db, signal);
-    } catch {
-      signal.throwIfAborted();
-      console.warn('Local Trash cleanup failed. It will retry on reopen.');
-    }
     signal.throwIfAborted();
     const binding = await openCatalogProfile(db, profile, backup, signal);
     // A failed build is retried on demand. Opening the composer does not wait
@@ -107,13 +93,18 @@ export async function openLocalCatalog(
     if (account) {
       try {
         const { attachCatalogAccount } = await import('./cloud-account');
-        return await attachCatalogAccount(db, binding, account, signal);
+        return withRetention(
+          await attachCatalogAccount(db, binding, account, signal),
+          db,
+          binding,
+          signal,
+        );
       } catch (e) {
         binding.workspace.close();
         throw e;
       }
     }
-    return binding.workspace;
+    return withRetention(binding.workspace, db, binding, signal);
   } catch (error) {
     backup.dispose();
     db.close();

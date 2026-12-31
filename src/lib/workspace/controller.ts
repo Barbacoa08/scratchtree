@@ -262,6 +262,9 @@ export class WorkspaceController {
   private queue: Promise<unknown> = Promise.resolve();
   private creating: Promise<boolean> | null = null;
   private dirty = new Set<string>();
+  // Live capture may arrive during a Trash-only commit. Never reserve it
+  // against a retiring binding. The queued save protects the same UUID.
+  private liveCleanup = false;
   private retryCatalog?: () => Promise<boolean>;
   private pendingRemoteOrigin: string | undefined;
   private queryRevision = 0;
@@ -468,13 +471,18 @@ export class WorkspaceController {
         });
     }
   }
+  private pendingMoveReads = 0;
   openIndexedMove(ids: readonly string[]) {
     const index = this.repo.workspaceIndex;
     const revision = this.state.snapshot.window?.revision;
     if (!index) return undefined;
     if (revision === undefined)
       return Promise.reject(Error('Move destinations are unavailable.'));
-    return index.openMove(ids, revision);
+    const choices = index.openMove(ids, revision);
+    this.pendingMoveReads++;
+    return choices.finally(() => {
+      this.pendingMoveReads--;
+    });
   }
   private error(
     e: unknown,
@@ -1126,7 +1134,15 @@ export class WorkspaceController {
         if (this.retryCatalog) {
           this.patch({ operation: 'restore' });
           try {
-            return await this.retryCatalog();
+            const resumed = await this.retryCatalog();
+            if (!resumed) return false;
+            // Queued tasks refused while the binding was uncertain. Finish
+            // exactly the remaining live captures before reporting a flush.
+            for (const capture of [...this.state.pendingCaptures]) {
+              if (!(await this.writeCapture(capture))) return false;
+            }
+            // Replay can yield to another edit. Apply the normal checkpoint
+            // and pending-capture barrier below before allowing close.
           } finally {
             this.patch({ operation: null });
           }
@@ -1826,11 +1842,15 @@ export class WorkspaceController {
     this.dirty.delete(key);
     // Start protection before waiting on an earlier controller operation.
     // The saved state still belongs exclusively to the note transaction.
-    const protection = this.state.pendingCaptures.length
-      ? this.protectCapture(capture)
-      : this.reserveCapture(capture);
+    const defer = this.liveCleanup;
+    const protection = defer
+      ? undefined
+      : this.state.pendingCaptures.length
+        ? this.protectCapture(capture)
+        : this.reserveCapture(capture);
     const scheduled = this.run(async () => {
-      if (protection) await protection;
+      if (defer) await this.reserveCapture(capture);
+      else if (protection) await protection;
       return this.writeCapture(capture);
     });
     this.patch({
@@ -3346,9 +3366,10 @@ export class WorkspaceController {
 
   private holdCatalogInput() {
     clearTimeout(this.timer);
-    const sources = [...this.dirty].map(
-      (key) => this.state.buffers[key].source,
-    );
+    const sources = [
+      ...this.state.pendingCaptures.map((c) => c.markdown),
+      ...[...this.dirty].map((key) => this.state.buffers[key].source),
+    ];
     this.patch({
       catalogRecovery: sources,
       status: 'Needs retry',
@@ -3364,6 +3385,8 @@ export class WorkspaceController {
     activate: () => Promise<WorkspaceSnapshot | null>,
     options?: {
       removed?: () => string[];
+      // A retention receipt changes no surviving source or draft.
+      preserveSurvivors?: boolean;
       pendingBinding?: () =>
         (() => Promise<WorkspaceSnapshot | null>) | undefined;
       archive?: (
@@ -3392,9 +3415,18 @@ export class WorkspaceController {
         this.snapshotEpoch !== this.repo.viewEpoch
       )
         return false;
-      this.patch({ operation: 'restore' });
+      if (
+        options?.preserveSurvivors &&
+        (this.state.location.scope !== 'live' ||
+          this.state.query ||
+          this.pendingMoveReads)
+      )
+        return false;
+      const live = !!options?.preserveSurvivors;
+      this.liveCleanup = live;
+      this.patch({ operation: live ? 'save' : 'restore' });
       try {
-        // Allow bound editors to apply the same read-only guard as restore.
+        // Live editors remain writable during a Trash-only commit.
         await Promise.resolve();
         if (
           this.disposed ||
@@ -3406,7 +3438,7 @@ export class WorkspaceController {
         // Once a generation has committed, a retry can only finish that
         // handoff. Never call the publishing worker a second time.
         let load = activate;
-        let status = options?.status ?? 'Synced notes updated';
+        const archived = new Set<string>();
         let protectedInput: { key: string; revision: number }[] = [];
         const finish = async (): Promise<boolean> => {
           let next: WorkspaceSnapshot;
@@ -3444,11 +3476,18 @@ export class WorkspaceController {
               return false;
             }
             if (this.disposed) return false;
-            if (protectedInput.length) status = 'Late input saved in Recovery.';
+            for (const { key } of protectedInput) archived.add(key);
             for (const { key, revision } of protectedInput)
               if (this.state.buffers[key]?.revision === revision)
                 this.dirty.delete(key);
-            if (!this.dirty.size) break;
+            if (
+              !this.dirty.size ||
+              (live &&
+                !this.retryCatalog &&
+                next.window &&
+                next.window.epoch === this.state.snapshot.window?.epoch)
+            )
+              break;
             const late = [...this.dirty].map((key) => {
               const buffer = this.state.buffers[key];
               return {
@@ -3465,6 +3504,9 @@ export class WorkspaceController {
             };
           }
           this.retryCatalog = undefined;
+          const status = archived.size
+            ? 'Late input saved in Recovery.'
+            : (options?.status ?? 'Synced notes updated');
           this.patch({ catalogRecovery: undefined, error: '' });
           if (
             next.window &&
@@ -3481,21 +3523,35 @@ export class WorkspaceController {
             const source = draft?.markdown ?? note?.markdown ?? '';
             const revision =
               draft?.revision ?? this.state.buffers[active]?.revision ?? 0;
+            const removed = options?.removed?.() ?? [];
+            const buffers: ViewState['buffers'] = {};
+            if (options?.preserveSurvivors) {
+              const gone = new Set(removed);
+              for (const [name, buffer] of Object.entries(this.state.buffers)) {
+                if (
+                  !gone.has(composeOwner(name)?.ownerId ?? name) &&
+                  !archived.has(name)
+                )
+                  buffers[name] = buffer;
+              }
+            }
             this.snapshotEpoch = this.repo.viewEpoch;
             this.snapshot(next, {
               operation: 'navigation-reconcile',
-              status,
+              status: live && this.dirty.size ? 'Unsaved' : status,
               activeKey: active,
-              source,
-              revision,
+              source: buffers[active]?.source ?? source,
+              revision: buffers[active]?.revision ?? revision,
               buffers: {
-                [composer]: {
+                ...buffers,
+                [composer]: buffers[composer] ?? {
                   source: saved?.markdown ?? '',
                   revision: saved?.revision ?? 0,
                 },
-                [active]: { source, revision },
+                [active]: buffers[active] ?? { source, revision },
               },
-              purgedItemIds: options?.removed?.() ?? [],
+              // The view consumes purge notifications synchronously.
+              purgedItemIds: removed,
             });
           } else {
             this.installReplacement(next, status);
@@ -3505,6 +3561,7 @@ export class WorkspaceController {
         };
         return await finish();
       } finally {
+        this.liveCleanup = false;
         this.patch({ operation: null });
       }
     });

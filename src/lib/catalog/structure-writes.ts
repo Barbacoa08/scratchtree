@@ -285,7 +285,6 @@ export async function applyStructure(
   const { snapshot, rows } = await readStructureRows(db, m, cache, index);
   const removed = mutate(snapshot, a);
   ensure(m.purges + removed.length <= LIMITS.purges);
-  // Retention verifies the entire catalog before calling persistStructure.
   // Manual purge checks every captured source in the same write transaction.
   for (let start = 0; start < removed.length; start += 32) {
     const batch = removed.slice(start, start + 32).map((id) => {

@@ -42,6 +42,7 @@ export async function openCatalogProfile(
   async function adopt(
     next: Manifest,
     reopenOnError = true,
+    warmIndex = true,
   ): Promise<WorkspaceSnapshot> {
     // Publication already committed. Never allow the old binding to accept
     // queued work, even if the first read of the new library fails.
@@ -64,7 +65,7 @@ export async function openCatalogProfile(
       retired = false;
       if (replaced && 'discoverPreviousNotes' in backup)
         void backup.discoverPreviousNotes().catch(() => {});
-      void binding.index.build().catch(() => {});
+      if (warmIndex) void binding.index.build().catch(() => {});
       return view;
     } catch (error) {
       replacement?.index.dispose();
@@ -72,7 +73,7 @@ export async function openCatalogProfile(
       throw error;
     }
   }
-  function adoptionOptions(status?: string) {
+  function adoptionOptions(status?: string, deferIndex = false) {
     const prior = binding.session.info;
     let removed: string[] = [];
     let pending: (() => Promise<WorkspaceSnapshot | null>) | undefined;
@@ -84,7 +85,7 @@ export async function openCatalogProfile(
       binding.index.dispose();
       const reload = async () => {
         await before?.();
-        const view = await adopt(next, false);
+        const view = await adopt(next, false, !deferIndex);
         pending = undefined;
         return view;
       };

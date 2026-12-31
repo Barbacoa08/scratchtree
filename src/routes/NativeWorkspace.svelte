@@ -186,6 +186,7 @@
             return;
           }
           catalog = current;
+          ready = (workspace) => current.attachController?.(workspace);
           repository = current.repository;
           current.onRestoreReadFailure?.(() => {
             if (catalog !== current || controller.signal.aborted) return;

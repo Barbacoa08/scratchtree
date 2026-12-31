@@ -163,7 +163,12 @@ export async function verifyJournal(db: CatalogDatabase, m: Manifest) {
 // Standalone receipts describe committed changes in one local generation.
 // They stay there for exact replay and never become portable sync commands.
 // Read small pages because an individual receipt can carry a full source.
-export async function verifyLocalJournal(db: CatalogDatabase, m: Manifest) {
+export async function verifyLocalJournal(
+  db: CatalogDatabase,
+  m: Manifest,
+  signal?: AbortSignal,
+) {
+  signal?.throwIfAborted();
   const { epoch, sequence } = m;
   check(
     m.profile.kind === 'local' &&
@@ -176,6 +181,7 @@ export async function verifyLocalJournal(db: CatalogDatabase, m: Manifest) {
   );
   let lastRevision = 0;
   for (let start = 1; start <= sequence; start += 8) {
+    signal?.throwIfAborted();
     const end = Math.min(sequence, start + 7);
     const rows = await db.receipts
       .where('[epoch+sequence]')

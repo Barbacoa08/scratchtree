@@ -1,14 +1,176 @@
 import { expect, test } from '@playwright/test';
-import { installCatalogProbe } from '../fixtures/catalog-probe';
+import { fileURLToPath } from 'node:url';
+import { build } from 'vite';
 
 declare const probe: typeof import('../fixtures/catalog-retention');
 
-test.beforeEach(async ({ page }) => {
-  await installCatalogProbe(page, './catalog-retention.ts');
+let entry: string;
+const files = new Map<string, string | Uint8Array>();
+test.beforeAll(async () => {
+  const bundle = await build({
+    configFile: false,
+    logLevel: 'error',
+    worker: { format: 'es' },
+    build: {
+      write: false,
+      lib: {
+        entry: fileURLToPath(
+          new URL('../fixtures/catalog-retention.ts', import.meta.url),
+        ),
+        formats: ['es'],
+      },
+    },
+  });
+  if (!Array.isArray(bundle)) throw Error('Expected one retention bundle.');
+  for (const file of bundle[0].output) {
+    const path = '/' + file.fileName;
+    files.set(path, file.type === 'chunk' ? file.code : file.source);
+    if (file.type === 'chunk' && file.isEntry) entry = path;
+  }
+  if (!entry) throw Error('Expected a retention probe entry.');
+});
+
+test.beforeEach(async ({ page, baseURL }) => {
+  await page.route('**/*', (route) => {
+    const url = new URL(route.request().url());
+    if (url.origin !== baseURL) return route.abort();
+    if (url.pathname === '/')
+      return route.fulfill({
+        contentType: 'text/html',
+        body: '<!doctype html>',
+      });
+    const body = files.get(url.pathname);
+    if (!body) return route.abort();
+    return route.fulfill({
+      contentType: 'text/javascript',
+      body: typeof body === 'string' ? body : Buffer.from(body),
+    });
+  });
+  await page.goto('/');
+  await page.evaluate(async (entry) => {
+    Object.assign(globalThis, { probe: await import(entry) });
+  }, entry);
   await page.clock.setFixedTime(new Date('2026-12-30T12:00:00Z'));
 });
 
-test('local startup removes only expired Trash, repairs references, and preserves previous notes and recovery', async ({
+test('the first editable Root opens before expired Trash is removed', async ({
+  page,
+}) => {
+  const result = await page.evaluate(async () => {
+    const {
+      CatalogDatabase,
+      WorkspaceController,
+      item,
+      openLocalCatalog,
+      stageLibrary,
+    } = probe;
+    const db = new CatalogDatabase('scratchtree-synthetic-catalog-editor');
+    const live = item({ id: crypto.randomUUID(), markdown: 'First Root note' });
+    try {
+      await stageLibrary(
+        db,
+        { kind: 'local' },
+        {
+          items: [
+            live,
+            item({
+              id: crypto.randomUUID(),
+              markdown: 'Expired',
+              deletedAt: 42,
+            }),
+          ],
+          drafts: [],
+          purgedIds: [],
+          undoDeleteIds: [],
+        },
+        null,
+      );
+      const workspace = await openLocalCatalog(new AbortController().signal);
+      const c = new WorkspaceController(workspace.repository);
+      try {
+        if (!(await c.start())) throw Error(c.state.error);
+        const before = await db.receipts.count();
+        workspace.attachController(c);
+        await workspace.retention;
+        return {
+          source: c.state.snapshot.items[0]?.markdown,
+          before,
+          after: await db.receipts.count(),
+          status: c.state.status,
+        };
+      } finally {
+        c.dispose();
+        workspace.close();
+      }
+    } finally {
+      await db.delete();
+    }
+  });
+  expect(result).toEqual({
+    source: 'First Root note',
+    before: 0,
+    after: 1,
+    status: 'Expired Trash removed',
+  });
+});
+
+test('dirty input defers a prepared sweep so an overdue note can still be edited', async ({
+  page,
+}) => {
+  await expect(
+    page.evaluate(() => probe.exerciseScheduledRetention('edit')),
+  ).resolves.toEqual({
+    permits: 0,
+    workers: 1,
+    retained: 'Input during preparation',
+    recovery: [],
+    sweeps: 0,
+  });
+});
+
+test('closing the workspace disposes a waiting worker without permitting any write', async ({
+  page,
+}) => {
+  await expect(
+    page.evaluate(() => probe.exerciseScheduledRetention('close')),
+  ).resolves.toEqual({
+    permits: 0,
+    workers: 1,
+    retained: 'Inherited Trash',
+    recovery: [],
+    sweeps: 0,
+  });
+});
+
+test('an account-owned catalog never creates a local maintenance worker', async ({
+  page,
+}) => {
+  await expect(
+    page.evaluate(() => probe.exerciseScheduledRetention('account')),
+  ).resolves.toEqual({
+    permits: 0,
+    workers: 0,
+    retained: 'Inherited Trash',
+    recovery: [],
+    sweeps: 0,
+  });
+});
+
+test('an unreadable outcome after a lost commit reply retries the exact handoff and recovers new text', async ({
+  page,
+}) => {
+  await expect(
+    page.evaluate(() => probe.exerciseScheduledRetention('lost')),
+  ).resolves.toEqual({
+    permits: 1,
+    workers: 1,
+    retained: undefined,
+    recovery: ['Input during recovery'],
+    sweeps: 1,
+  });
+});
+
+test('prepared cleanup removes only expired Trash, repairs references, and preserves previous notes and recovery', async ({
   page,
 }) => {
   const result = await page.evaluate(async () => {
@@ -16,25 +178,18 @@ test('local startup removes only expired Trash, repairs references, and preserve
       item,
       CatalogDatabase,
       stageLibrary,
-      openLocalCatalog,
+      prepareLocalSweep,
       collect,
       exportLibrary,
       exportRetiredLibrary,
     } = probe;
-    const db = new CatalogDatabase('scratchtree-synthetic-catalog-editor');
+    const db = new CatalogDatabase('scratchtree-synthetic-catalog-retention');
     const profile = { kind: 'local' } as const;
     const id = (i: number) =>
       'AABB0000-0000-4000-8000-' + String(i).padStart(12, '0');
     const cutoff = Date.now() - 180 * 86400000;
     const old = cutoff - 1;
-    const open = async () => {
-      const workspace = await openLocalCatalog(new AbortController().signal);
-      try {
-        await workspace.repository.loadWorkspace();
-      } finally {
-        workspace.close();
-      }
-    };
+    const prepare = () => prepareLocalSweep(db, new AbortController().signal);
     try {
       const data = {
         items: [
@@ -123,10 +278,12 @@ test('local startup removes only expired Trash, repairs references, and preserve
       const before = await collect(exportLibrary(db, profile, prior));
       const active = await stageLibrary(db, profile, data, prior);
       const epoch = active.epoch;
-      await open();
-      const after = (await db.manifest.get('active'))!;
+      const commit = await prepare();
+      if (!commit || (await db.manifest.get('active'))?.revision !== 0)
+        throw Error('Preparation must leave the catalog untouched');
+      const after = await commit();
       const bytes = await collect(exportLibrary(db, profile, after));
-      await open();
+      if (await prepare()) throw Error('Found additional expired Trash');
       const replay = await collect(exportLibrary(db, profile, after));
       const previous = await collect(exportRetiredLibrary(db, profile, prior));
       const restore = await db.headers.get([epoch, id(7).toLowerCase()]);
@@ -532,4 +689,309 @@ test('a competing reservation cannot attach to a note purged during the same ope
     purges: 2,
     missing: true,
   });
+});
+
+test('cancelled preparation and cancelled approval leave every table intact', async ({
+  page,
+}) => {
+  await page.evaluate(async () => {
+    const { seed, prepareLocalSweep, fails } = probe;
+    const { db } = await seed();
+    const snapshot = async () =>
+      JSON.stringify(
+        await Promise.all(db.tables.map((table) => table.toArray())),
+      );
+    try {
+      const before = await snapshot();
+      const planning = new AbortController();
+      const cancelOnSource = <T>(row: T) => {
+        planning.abort();
+        return row;
+      };
+      db.sources.hook('reading', cancelOnSource);
+      await fails(() => prepareLocalSweep(db, planning.signal), /abort/i);
+      db.sources.hook('reading').unsubscribe(cancelOnSource);
+      if ((await snapshot()) !== before)
+        throw Error('Cancelled preparation changed the catalog');
+
+      const approval = new AbortController();
+      const commit = await prepareLocalSweep(db, approval.signal);
+      if (!commit) throw Error('Expected expired Trash');
+      approval.abort();
+      await fails(commit, /abort/i);
+      if ((await snapshot()) !== before)
+        throw Error('Cancelled approval changed the catalog');
+    } finally {
+      await db.delete();
+    }
+  });
+});
+
+test('prepared deletion refuses a later save, checkpoint, reservation, or sign-in', async ({
+  page,
+}) => {
+  await page.evaluate(async () => {
+    const { seed, prepareLocalSweep, CatalogDatabase, CatalogSession, fails } =
+      probe;
+    for (const change of [
+      'save',
+      'draft',
+      'hold',
+      'catalog-session-v1',
+      'catalog-account-v1',
+    ]) {
+      const { db, profile, request } = await seed();
+      const peer = new CatalogDatabase(db.name);
+      try {
+        const prepare = () =>
+          prepareLocalSweep(db, new AbortController().signal);
+        const session = await CatalogSession.open(peer, profile);
+        const child = (await peer.headers.toArray()).find(
+          (row) => row.parentId !== null,
+        )!;
+        const commit = await prepare();
+        if (!commit) throw Error('Expected expired Trash');
+        if (change === 'save') {
+          await session.commit(
+            session.command({
+              kind: 'edit',
+              id: child.id,
+              version: child.version,
+              markdown: 'Newly saved',
+              draft: { key: child.id, revision: 1 },
+            }),
+          );
+        } else if (change === 'draft') {
+          await session.checkpoint({
+            key: 'compose:' + child.id,
+            markdown: 'New draft',
+            revision: 1,
+            updatedAt: Date.now(),
+          });
+        } else if (change === 'hold') {
+          const command = session.command({
+            kind: 'capture',
+            request: { ...request, id: crypto.randomUUID() },
+          });
+          await session.reserve(command);
+        } else {
+          // Account lifecycle markers do not advance the local catalog revision.
+          await peer.table('manifest').put({ key: change });
+          if (await prepare())
+            throw Error('Started cleanup with an account marker');
+        }
+        const snapshot = async () =>
+          JSON.stringify(
+            await Promise.all(peer.tables.map((table) => table.toArray())),
+          );
+        const before = await snapshot();
+        await fails(commit, /changed/i);
+        if ((await snapshot()) !== before)
+          throw Error('Cleanup modified state after ' + change);
+      } finally {
+        peer.close();
+        await db.delete();
+      }
+    }
+  });
+});
+
+test('activation rereads candidate sources, draft keys, and affected orders', async ({
+  page,
+}) => {
+  await page.evaluate(async () => {
+    const { seed, prepareLocalSweep, fails } = probe;
+    for (const change of ['source', 'draft', 'order']) {
+      const { db } = await seed();
+      try {
+        const child = (await db.headers.toArray()).find(
+          (row) => row.parentId !== null,
+        )!;
+        const commit = await prepareLocalSweep(
+          db,
+          new AbortController().signal,
+        );
+        if (!commit) throw Error('Expected expired Trash');
+        const { epoch, key } = child;
+        if (change === 'source') {
+          await db.sources.update([epoch, key], { markdown: 'Corrupt source' });
+        } else if (change === 'draft') {
+          await db.drafts.add({
+            epoch,
+            key: child.id,
+            markdown: 'New draft',
+            revision: 1,
+            updatedAt: Date.now(),
+          });
+        } else {
+          await db.orders.update([epoch, child.parentId!], { positions: [37] });
+        }
+        // Injected out-of-band mutations exercise the final row checks
+        // independently of the application manifest revision fence.
+        const snapshot = async () =>
+          JSON.stringify(
+            await Promise.all(db.tables.map((table) => table.toArray())),
+          );
+        const before = await snapshot();
+        await fails(commit, /changed/i);
+        if ((await snapshot()) !== before)
+          throw Error('Cleanup accepted changed ' + change);
+      } finally {
+        await db.delete();
+      }
+    }
+  });
+});
+
+test('a foreground draft gets the first write, then one quiet retry rechecks eligibility', async ({
+  page,
+}) => {
+  expect(
+    await page.evaluate(() => probe.exerciseScheduledRetention('busy')),
+  ).toMatchObject({ workers: 2, permits: 1, sweeps: 1 });
+});
+test('a failed worker between phases never locks the editor waiting for a permit', async ({
+  page,
+}) => {
+  expect(
+    await page.evaluate(() => probe.exerciseScheduledRetention('between')),
+  ).toMatchObject({ workers: 1, permits: 0, sweeps: 0 });
+});
+test('a successful sweep keeps a previously opened survivor composer in memory', async ({
+  page,
+}) => {
+  expect(
+    await page.evaluate(() => probe.exerciseScheduledRetention('survivor')),
+  ).toMatchObject({ workers: 1, permits: 1, sweeps: 1 });
+});
+
+for (const mode of ['capture', 'search'] as const) {
+  test(
+    'a live ' +
+      mode +
+      ' interrupts multi-batch maintenance without losing input',
+    async ({ page }) => {
+      const result = await page.evaluate(async (mode) => {
+        const {
+          CatalogDatabase,
+          WorkspaceController,
+          item,
+          openLocalCatalog,
+          stageLibrary,
+        } = probe;
+        const db = new CatalogDatabase('scratchtree-synthetic-catalog-editor');
+        try {
+          await stageLibrary(
+            db,
+            { kind: 'local' },
+            {
+              items: [
+                item({ id: crypto.randomUUID(), markdown: 'Live note' }),
+                ...Array.from({ length: 194 }, (_, position) =>
+                  item({
+                    id: crypto.randomUUID(),
+                    deletedAt: 42,
+                    position,
+                    markdown: 'Expired',
+                  }),
+                ),
+              ],
+              drafts: [],
+              purgedIds: [],
+              undoDeleteIds: [],
+            },
+            null,
+          );
+          const workspace = await openLocalCatalog(
+            new AbortController().signal,
+          );
+          const controller = new WorkspaceController(workspace.repository);
+          const original = globalThis.Worker.prototype.postMessage;
+          let permits = 0;
+          let submitted: Promise<boolean> | undefined;
+          let writable = false;
+          try {
+            if (!(await controller.start()))
+              throw Error(controller.state.error);
+            globalThis.Worker.prototype.postMessage = function (
+              message: unknown,
+              ...args: unknown[]
+            ) {
+              Reflect.apply(original, this, [message, ...args]);
+              if (
+                (message as { kind?: string })?.kind !== 'allow' ||
+                ++permits !== 1
+              )
+                return;
+              writable = controller.state.operation === 'save';
+              if (mode === 'capture') {
+                controller.editSource('Submitted during cleanup');
+                submitted = controller.save();
+                controller.editSource('A newer draft');
+              } else controller.setQuery('Live note');
+            };
+            workspace.attachController(controller);
+            await workspace.retention;
+            const saved = await submitted;
+            const query = controller.state.query;
+            const input = controller.state.source;
+            if (!(await controller.flush()))
+              throw Error(controller.state.error);
+            const rows = await db.sources.toArray();
+            return {
+              writable,
+              saved,
+              input,
+              query,
+              permits,
+              notes: rows.filter(
+                (r) => r.markdown === 'Submitted during cleanup',
+              ).length,
+              draft: (await db.drafts.toArray()).some(
+                (d) => d.markdown === 'A newer draft',
+              ),
+              remaining: rows.filter((r) => r.markdown === 'Expired').length,
+            };
+          } finally {
+            globalThis.Worker.prototype.postMessage = original;
+            controller.dispose();
+            workspace.close();
+          }
+        } finally {
+          await db.delete();
+        }
+      }, mode);
+      expect(result.writable).toBe(true);
+      if (mode === 'search')
+        expect(result).toMatchObject({
+          query: 'Live note',
+          permits: 1,
+          remaining: 2,
+        });
+      else
+        expect(result).toMatchObject({
+          saved: true,
+          input: 'A newer draft',
+          notes: 1,
+          draft: true,
+          remaining: 0,
+        });
+    },
+  );
+}
+
+test('a lost permit reply flushes an interrupted submission and draft typed during Retry', async ({
+  page,
+}) => {
+  expect(
+    await page.evaluate(() => probe.exerciseScheduledRetention('lost-submit')),
+  ).toMatchObject({ permits: 1, sweeps: 1 });
+});
+
+test('opening indexed Move retains the binding before the dialog is ready', async ({
+  page,
+}) => {
+  expect(
+    await page.evaluate(() => probe.exerciseScheduledRetention('move')),
+  ).toMatchObject({ permits: 0, sweeps: 0 });
 });
