@@ -165,3 +165,157 @@ test('two catalog editors preserve a large first publication and replay a lost e
     db.close();
   }
 });
+
+const publicationIssuer = 'https://publication-fixture.dexie.cloud';
+const publicationAccount = 'fixture-user';
+const publicationBearer = 'fixture-bearer';
+declare const slotProbe: typeof import('../fixtures/catalog-publication');
+
+test.describe('isolated SDK publication', () => {
+  test.use({ serviceWorkers: 'block' });
+  for (const failure of ['network', 'cancellation', 'navigation'] as const) {
+    test(`a ${failure} interruption never leaks a queued slot into renewed sign-in`, async ({
+      page,
+      baseURL,
+    }) => {
+      const writes: string[] = [];
+      const unexpected: string[] = [];
+      const origin = new URL(baseURL!).origin;
+      let mode: typeof failure | 'allow' = failure;
+      let release!: () => void;
+      const interrupted = new Promise<void>((resolve) => (release = resolve));
+      await page.context().route('**/*', async (route) => {
+        const request = route.request();
+        const url = new URL(request.url());
+        const headers = {
+          'Access-Control-Allow-Origin': origin,
+          'Access-Control-Allow-Credentials': 'true',
+          'Access-Control-Allow-Headers': 'authorization,content-type',
+          'Access-Control-Allow-Methods': 'POST,OPTIONS',
+        };
+        if (url.origin === origin) return route.continue();
+        if (url.origin !== publicationIssuer) {
+          unexpected.push(url.origin);
+          return route.abort();
+        }
+        if (request.method() === 'OPTIONS')
+          return route.fulfill({ status: 204, headers });
+        const body = request.postDataJSON();
+        if (url.pathname === '/token' && body.grant_type === 'otp')
+          return route.fulfill({
+            headers,
+            json: body.otp
+              ? {
+                  type: 'tokens',
+                  claims: { sub: publicationAccount },
+                  userType: 'client',
+                  accessToken: publicationBearer,
+                  accessTokenExpiration: Date.now() + 600_000,
+                  refreshToken: 'fixture-refresh',
+                }
+              : { type: 'otp-sent', otp_id: 'fixture-challenge' },
+          });
+        if (url.pathname === '/sync') {
+          for (const change of body.changes ?? []) {
+            expect(change.table).toBe('catalogSlots');
+            expect(request.headers().authorization).toBe(
+              'Bearer ' + publicationBearer,
+            );
+            for (const mutation of change.muts) {
+              expect(mutation.type).toBe('insert');
+              expect(mutation.userId).toBe(publicationAccount);
+              writes.push(...mutation.keys);
+            }
+          }
+          if (body.changes?.length && mode === 'network')
+            return route.abort('internetdisconnected');
+          if (
+            body.changes?.length &&
+            (mode === 'cancellation' || mode === 'navigation')
+          ) {
+            await interrupted;
+            return route.abort('aborted').catch(() => {});
+          }
+          return route.fulfill({
+            headers,
+            json: {
+              dbId: 'fixture-db',
+              schema: body.schema,
+              serverRevision: '1',
+              changes: [],
+              realms: request.headers().authorization
+                ? [publicationAccount]
+                : [],
+              inviteRealms: [],
+            },
+          });
+        }
+        unexpected.push(url.pathname);
+        await route.abort();
+      });
+      const open = async () => {
+        await installCatalogProbe(page, './catalog-publication.ts');
+        await page.unrouteAll();
+        await page.evaluate(async (url) => {
+          const fixture = window as unknown as {
+            probe: typeof slotProbe;
+            slotProbe: typeof slotProbe;
+          };
+          fixture.slotProbe = fixture.probe;
+          await fixture.slotProbe.open(url);
+        }, publicationIssuer);
+      };
+      try {
+        await open();
+        await page.evaluate(() => slotProbe.login());
+        const attempt = page
+          .evaluate(() => slotProbe.publish(1))
+          .catch(() => 'interrupted');
+        await expect.poll(() => writes.length).toBe(1);
+        if (failure === 'cancellation') {
+          await page.evaluate(() => slotProbe.cancel());
+          release();
+        }
+        if (failure !== 'navigation') {
+          expect(await attempt).toBe('failed');
+          await expect
+            .poll(() => page.evaluate(() => slotProbe.databases()))
+            .toEqual([]);
+          // The pinned SDK immediately retries a failed fetch after 500 ms
+          // unless the one-shot publisher closes at the observed failure.
+          await page.waitForTimeout(850);
+          expect(writes).toHaveLength(1);
+        }
+        mode = 'allow';
+        await page.evaluate(() => slotProbe.orphan());
+        await open();
+        release();
+        expect(await page.evaluate(() => slotProbe.subject())).toBe(
+          publicationAccount,
+        );
+        // The newly opened identity stands in for account-status checking. The
+        // issuer would accept the old bearer; no new publication was authorized.
+        await page.waitForTimeout(850);
+        expect(writes).toHaveLength(1);
+        expect(await page.evaluate(() => slotProbe.databases())).toEqual([]);
+        expect(await page.evaluate(() => slotProbe.publish(2))).toBe(
+          'published',
+        );
+        await expect
+          .poll(() => page.evaluate(() => slotProbe.databases()))
+          .toEqual([]);
+        await page.evaluate(() => slotProbe.orphan());
+        expect(await page.evaluate(() => slotProbe.databases())).toHaveLength(
+          1,
+        );
+        await page.evaluate(() => slotProbe.logout());
+        expect(await page.evaluate(() => slotProbe.databases())).toEqual([]);
+        expect(writes).toHaveLength(2);
+        expect(writes[1]).not.toBe(writes[0]);
+        expect(unexpected).toEqual([]);
+      } finally {
+        release();
+      }
+    });
+  }
+});

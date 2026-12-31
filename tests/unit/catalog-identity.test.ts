@@ -114,6 +114,13 @@ function renewed(token: string, expiresAt = Date.now() + 120_000) {
 
 beforeEach(() => {
   vi.resetAllMocks();
+  vi.stubGlobal('indexedDB', { databases: async () => [] });
+  vi.stubGlobal('navigator', {
+    locks: {
+      request: (_name: string, _options: unknown, run: () => Promise<void>) =>
+        run(),
+    },
+  });
   sdk.user.value = sdk.guest;
   sdk.userListeners.clear();
   sdk.prompt.value = undefined;
@@ -134,7 +141,7 @@ describe('catalog identity isolation', () => {
     expect(sdk.instantiate).not.toHaveBeenCalled();
   });
 
-  it('configures issuer-specific identity storage with only the publication metadata table', async () => {
+  it('configures issuer-specific login caches without shared publication tables', async () => {
     const first = await openCatalogIdentity(issuer + '/', signal());
     const second = await openCatalogIdentity(
       'https://other-fixture.dexie.cloud',
@@ -142,12 +149,11 @@ describe('catalog identity isolation', () => {
     );
     try {
       const names = sdk.instantiate.mock.calls.map(([name]) => name);
-      expect(names[0]).toMatch(/^scratchtree-.*catalog.*identity/);
+      expect(names[0]).toBe(
+        'scratchtree-catalog-identity-v2-fixture.dexie.cloud',
+      );
       expect(names[0]).not.toBe(names[1]);
-      expect(sdk.stores.mock.calls).toEqual([
-        [{ catalogSlots: 'id' }],
-        [{ catalogSlots: 'id' }],
-      ]);
+      expect(sdk.stores.mock.calls).toEqual([[{}], [{}]]);
       expect(sdk.config.mock.calls[0][0]).toMatchObject({
         databaseUrl: issuer,
         requireAuth: false,
@@ -493,4 +499,26 @@ describe('catalog identity lifecycle', () => {
     await expect(logout).rejects.toThrow();
     expect(sdk.logout).not.toHaveBeenCalled();
   });
+});
+
+it('releases the issuer lock on cancellation even while cache enumeration hangs', async () => {
+  const { removePublicationCaches } =
+    await import('../../src/lib/catalog/cloud-publication');
+  const wait = deferred();
+  const stale = vi
+    .spyOn(indexedDB, 'databases')
+    .mockImplementationOnce(async () => {
+      await wait.promise;
+      return [];
+    });
+  const caller = new AbortController();
+  try {
+    const cleanup = removePublicationCaches(new URL(issuer), caller.signal);
+    await vi.waitFor(() => expect(stale).toHaveBeenCalledOnce());
+    caller.abort(Error('cancelled sweep'));
+    await expect(cleanup).rejects.toThrow('cancelled sweep');
+  } finally {
+    wait.finish();
+    stale.mockRestore();
+  }
 });

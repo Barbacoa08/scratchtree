@@ -4,6 +4,12 @@ import { renewAccountTokenWithExpiry } from '../sync/account-token';
 import type { CloudLogin } from '../sync/auth';
 import { cloudConfiguration } from '../sync/configuration';
 import { awaitCatalogSignal, catalogToken } from './cloud-http';
+import { catalogIdentityName } from './cloud-publication-names';
+import {
+  publishCatalogSlot,
+  removePublicationCaches,
+  sdkRefreshWindow,
+} from './cloud-publication';
 import { validCatalogAccount } from './cloud-protocol';
 
 import type { Slot } from './cloud-dexie';
@@ -67,7 +73,7 @@ export async function openCatalogIdentity(
   )
     throw Error('Open Catalog without an authentication callback.');
 
-  const db = new Dexie(`scratchtree-catalog-identity-v1-${issuer.hostname}`, {
+  const db = new Dexie(catalogIdentityName(issuer.hostname), {
     addons: [dexieCloud],
     autoOpen: false,
   });
@@ -76,6 +82,7 @@ export async function openCatalogIdentity(
   let loggingIn = false;
   let signingOut: Promise<void> | undefined;
   let bearer: CachedBearer | undefined;
+  const publications = new Set<AbortController>();
 
   function stop(reason: unknown) {
     if (lifetime.signal.aborted) return;
@@ -94,9 +101,9 @@ export async function openCatalogIdentity(
 
   signal.addEventListener('abort', abort, { once: true });
   try {
-    // Only publication metadata shares the SDK login. Staged note data
-    // is accessed independently through account-scoped object requests.
-    db.version(1).stores({ catalogSlots: 'id' });
+    // A cold login may sync before account access has been checked. This
+    // namespace has never contained a shared table or a queued publication.
+    db.version(1).stores({});
     cloud.configure({
       databaseUrl: issuer.origin,
       nameSuffix: false,
@@ -110,6 +117,9 @@ export async function openCatalogIdentity(
       blobMode: 'lazy',
     });
     const opening = budget(requestDeadline);
+    await awaitCatalogSignal(opening, () =>
+      removePublicationCaches(issuer, opening),
+    );
     await awaitCatalogSignal(opening, () => db.open());
     opening.throwIfAborted();
   } catch (error) {
@@ -129,6 +139,7 @@ export async function openCatalogIdentity(
 
   async function clearSignIn() {
     bearer = undefined;
+    for (const publication of publications) publication.abort(inactive());
     const logoutSignal = budget(requestDeadline);
     let unsubscribe: (() => void) | undefined;
     const anonymous = () => {
@@ -150,6 +161,9 @@ export async function openCatalogIdentity(
       });
       logoutSignal.throwIfAborted();
       if (!anonymous()) throw Error('Catalog sign-out has not finished.');
+      await awaitCatalogSignal(logoutSignal, () =>
+        removePublicationCaches(issuer, logoutSignal),
+      );
     } catch (error) {
       if (logoutSignal.aborted) stop(error);
       throw error;
@@ -157,6 +171,71 @@ export async function openCatalogIdentity(
       unsubscribe?.();
       signingOut = undefined;
     }
+  }
+
+  async function getCredential(
+    account: string,
+    caller: AbortSignal,
+    force: boolean,
+    extraLifetime = 0,
+  ) {
+    const request = budget(requestDeadline, caller);
+    request.throwIfAborted();
+    const user = cloud.currentUser.getValue();
+    const binding: LoginBinding = {
+      account,
+      refreshToken: user.refreshToken,
+      key: user.nonExportablePrivateKey,
+      lastLogin: +user.lastLogin,
+    };
+    const checkBinding = () => {
+      request.throwIfAborted();
+      const current = cloud.currentUser.getValue();
+      if (
+        subject() !== account ||
+        current.refreshToken !== binding.refreshToken ||
+        current.nonExportablePrivateKey !== binding.key ||
+        +current.lastLogin !== binding.lastLogin
+      )
+        throw inactive();
+    };
+    checkBinding();
+    const freshAfter = Date.now() + requestDeadline + extraLifetime;
+    if (
+      !force &&
+      bearer &&
+      sameLogin(bearer, binding) &&
+      bearer.expiresAt > freshAfter
+    )
+      return { token: bearer.token, expiresAt: bearer.expiresAt };
+    bearer = undefined;
+    if (
+      !force &&
+      catalogToken(user.accessToken) &&
+      user.accessTokenExpiration &&
+      +user.accessTokenExpiration > freshAfter
+    )
+      return {
+        token: user.accessToken,
+        expiresAt: +user.accessTokenExpiration,
+      };
+    const renewed = await awaitCatalogSignal(request, () =>
+      renewAccountTokenWithExpiry(
+        issuer.origin,
+        user,
+        checkBinding,
+        request,
+        fetch,
+      ),
+    );
+    checkBinding();
+    if (
+      !catalogToken(renewed.token) ||
+      !(renewed.expiresAt > Date.now() + extraLifetime)
+    )
+      throw inactive();
+    bearer = { ...binding, ...renewed };
+    return renewed;
   }
 
   return {
@@ -229,88 +308,56 @@ export async function openCatalogIdentity(
     },
     subject,
     async addSlot(account, slot, caller) {
-      const request = budget(requestDeadline, caller);
+      const ownership = new AbortController();
+      const request = budget(
+        requestDeadline,
+        AbortSignal.any([caller, ownership.signal]),
+      );
+      const lastLogin = +cloud.currentUser.getValue().lastLogin;
+      const ownsPublication = () =>
+        subject() === account &&
+        +cloud.currentUser.getValue().lastLogin === lastLogin;
       const current = () => {
         request.throwIfAborted();
-        if (subject() !== account) throw inactive();
+        if (!ownsPublication()) throw inactive();
       };
       current();
-      validateHead(slot.head, account);
+      const captured = structuredClone(slot);
+      validateHead(captured.head, account);
       if (
-        slot.id !==
-        's1-' + (await libraryIdForUser(account)) + '-' + slot.head.revision
+        captured.id !==
+        's1-' + (await libraryIdForUser(account)) + '-' + captured.head.revision
       )
         throw inactive();
-      const table = db.table<Slot, string>('catalogSlots');
-      await awaitCatalogSignal(request, async () => {
+      current();
+      publications.add(ownership);
+      const user = cloud.currentUser.subscribe(() => {
+        if (!ownsPublication()) ownership.abort(inactive());
+      });
+      try {
+        const credential = await getCredential(
+          account,
+          request,
+          false,
+          sdkRefreshWindow,
+        );
         current();
-        await db.transaction('rw', table, async () => {
-          current();
-          const prior = await table.get(slot.id);
-          current();
-          if (!prior) await table.add(slot);
-          current();
+        await publishCatalogSlot({
+          issuer,
+          account,
+          slot: captured,
+          credential,
+          signal: request,
+          check: current,
         });
         current();
-        // Never treat this push as proof. The user-scoped slot read resolves
-        // a competing insert, or a retry after a lost reply.
-        await cloud.sync({ purpose: 'push', wait: true });
-        current();
-      });
+      } finally {
+        user.unsubscribe();
+        publications.delete(ownership);
+      }
     },
     async token(account, caller, force = false) {
-      const request = budget(requestDeadline, caller);
-      request.throwIfAborted();
-      const user = cloud.currentUser.getValue();
-      const binding: LoginBinding = {
-        account,
-        refreshToken: user.refreshToken,
-        key: user.nonExportablePrivateKey,
-        lastLogin: +user.lastLogin,
-      };
-      const checkBinding = () => {
-        request.throwIfAborted();
-        const current = cloud.currentUser.getValue();
-        if (
-          subject() !== account ||
-          current.refreshToken !== binding.refreshToken ||
-          current.nonExportablePrivateKey !== binding.key ||
-          +current.lastLogin !== binding.lastLogin
-        )
-          throw inactive();
-      };
-      checkBinding();
-      const freshAfter = Date.now() + requestDeadline;
-      if (
-        !force &&
-        bearer &&
-        sameLogin(bearer, binding) &&
-        bearer.expiresAt > freshAfter
-      )
-        return bearer.token;
-      bearer = undefined;
-      const cachedToken = user.accessToken;
-      if (
-        !force &&
-        catalogToken(cachedToken) &&
-        user.accessTokenExpiration &&
-        +user.accessTokenExpiration > freshAfter
-      )
-        return cachedToken;
-      const renewed = await awaitCatalogSignal(request, () =>
-        renewAccountTokenWithExpiry(
-          issuer.origin,
-          user,
-          checkBinding,
-          request,
-          fetch,
-        ),
-      );
-      checkBinding();
-      if (!catalogToken(renewed.token) || !(renewed.expiresAt > Date.now()))
-        throw inactive();
-      bearer = { ...binding, ...renewed };
-      return renewed.token;
+      return (await getCredential(account, caller, force)).token;
     },
     async logout() {
       lifetime.signal.throwIfAborted();
