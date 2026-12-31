@@ -1,3 +1,4 @@
+import { TransferHold } from '../platform/transfer-hold';
 // An operator claims the destination before staging any notes. A pin proves
 // only the local comparison. It can exist before cloud activation and survives
 // withdrawal, so opening the editor requires a separate durable decision.
@@ -27,8 +28,9 @@ interface Decision {
   choice: Choice;
 }
 const table = (db: CatalogDatabase) => db.table<Decision, string>('manifest');
-const held =
-  'This transfer has not been released for editing. Keep the original notes until the transfer is verified.';
+function requireRelease(ok: unknown): asserts ok {
+  if (!ok) throw new TransferHold();
+}
 
 export async function checkEditorAdmission(
   db: CatalogDatabase,
@@ -39,7 +41,7 @@ export async function checkEditorAdmission(
     .bulkGet([stationKey, activationPin, key]);
   if (station === undefined && pin === undefined && decision === undefined)
     return;
-  check(
+  requireRelease(
     issuer &&
       station &&
       pin &&
@@ -53,19 +55,17 @@ export async function checkEditorAdmission(
         'receipt',
         'choice',
       ]),
-    held,
   );
-  check(
+  requireRelease(
     decision.key === key &&
       decision.choice === 'open' &&
       decision.destination === db.name &&
       decision.station === station.id &&
       validCatalogAccount(decision.account) &&
       typeof decision.sourceName === 'string',
-    held,
   );
   const receipt = await stationActivation(db, decision.account, issuer);
-  check(receipt && equal(receipt, decision.receipt), held);
+  requireRelease(receipt && equal(receipt, decision.receipt));
   await verifyTransferCompanion(db, decision.sourceName, {
     source: decision.source,
     account: decision.account,

@@ -4,8 +4,10 @@ import { installCatalogProbe } from '../fixtures/catalog-probe';
 import { catalogSyncConfig } from '../../scripts/staging-sync.mjs';
 import { assemble } from '../../src/lib/catalog/cloud-journal';
 import type { Slot } from '../../src/lib/catalog/cloud-dexie';
+import { installNativeAccount } from '../fixtures/catalog-native';
+const nativeAccount = process.env.SCRATCHTREE_NATIVE_CATALOG_SYNC === '1';
 test.skip(
-  process.env.SCRATCHTREE_CATALOG_SYNC !== '1',
+  !nativeAccount && process.env.SCRATCHTREE_CATALOG_SYNC !== '1',
   'Requires the isolated account build.',
 );
 const account = 'fixture-user';
@@ -76,6 +78,7 @@ function trial(
     parts: 0,
   };
   async function install(page: Page, operator = false) {
+    if (nativeAccount) await installNativeAccount(page);
     let calls = 0;
     let subject = account;
     let bearer = token;
@@ -375,7 +378,7 @@ function trial(
     close: () => rows.clear(),
   };
 }
-test('two compiled editors publish local changes, reopen, sign out, and retain detached notes', async ({
+test('two compiled editors publish local changes, reopen, sign out, and retain detached notes @native-account', async ({
   page,
   browser,
   baseURL,
@@ -420,7 +423,7 @@ test('two compiled editors publish local changes, reopen, sign out, and retain d
   }
 });
 
-test('joining existing notes requires consent and cancellation leaves both copies alone', async ({
+test('joining existing notes requires consent and cancellation leaves both copies alone @native-account', async ({
   page,
   browser,
   baseURL,
@@ -438,7 +441,9 @@ test('joining existing notes requires consent and cancellation leaves both copie
       .toBe(5);
     await save(other, 'Second');
     await login(other);
-    await expect(button(other, 'Merge notes')).toBeVisible({ timeout: 12000 });
+    await expect(button(other, 'Merge notes')).toBeVisible({
+      timeout: 12000,
+    });
     expect((await cloud.port.head())?.revision).toBe(1);
     await expect(other.getByRole('dialog')).toHaveAccessibleDescription(
       /1 note\. Synced notes: 1.*latest saved edit wins.*synced copy wins a tie.*exceed 36 MB/,
@@ -794,7 +799,7 @@ test('denying sync after a failed slot push keeps its revision private across re
   }
 });
 
-test('a different account cannot start catalog sync for a detached library', async ({
+test('a different account cannot start catalog sync for a detached library @native-account', async ({
   page,
   baseURL,
 }) => {
@@ -1479,7 +1484,100 @@ test('an interrupted detached upgrade reaches a second editor and rolls back wit
   }
 });
 
-test('a reserved transfer blocks ordinary editor creation across reload and retry', async ({
+test('native saved sign-in can be skipped for one launch without losing the next edit @native-account', async ({
+  page,
+  baseURL,
+}) => {
+  test.skip(!nativeAccount, 'Requires the isolated native account frontend.');
+  test.setTimeout(60000);
+  const cloud = trial(baseURL!);
+  try {
+    const calls = await cloud.install(page);
+    await save(page, 'Before offline launch');
+    await login(page);
+    const confirmed = page.getByText('Up to date', { exact: true });
+    await expect(confirmed).toBeVisible({ timeout: 15000 });
+    expect((await cloud.port.head())?.revision).toBe(1);
+    const initial = calls();
+    await page.evaluate(() => sessionStorage.setItem('delay-resume', 'yes'));
+    await page.reload();
+    await expect(
+      page.getByText(/Scratchtree WebCrypto Master Key/),
+    ).toBeVisible();
+    await page.waitForFunction(
+      () => sessionStorage.getItem('delay-resume') === null,
+    );
+    await button(page, 'Open local notes').click();
+    await expect(saved(page, 'Before offline launch')).toBeVisible();
+    await page.evaluate(() =>
+      window.dispatchEvent(new Event('release-resume')),
+    );
+    await save(page, 'While local only');
+    await expect(button(page, 'Sign out')).toHaveCount(0);
+    expect(calls()).toBe(initial);
+    await page.reload();
+    await expect(saved(page, 'While local only')).toBeVisible();
+    await expect(confirmed).toBeVisible({ timeout: 15000 });
+    await expect
+      .poll(async () => (await cloud.port.head())?.revision, {
+        timeout: 15000,
+      })
+      .toBe(2);
+    expect(
+      (await cloud.readShared()).items.map((i) => i.markdown).sort(),
+    ).toEqual(['Before offline launch', 'While local only']);
+    expect(cloud.unexpected).toEqual([]);
+  } finally {
+    cloud.close();
+  }
+});
+test('an unclaimed V8 profile blocks creation before the transfer operator starts @native-account', async ({
+  page,
+  baseURL,
+}) => {
+  const cloud = trial(baseURL!);
+  try {
+    await installCatalogProbe(page, './profile-transfer.ts');
+    const before = await page.evaluate(async () => {
+      const source = (window as unknown as V8Probe).probe.sourceName;
+      const request = indexedDB.open(source);
+      request.onupgradeneeded = () =>
+        request.result.createObjectStore('sentinel');
+      await new Promise<void>((resolve, reject) => {
+        request.onerror = () => reject(request.error);
+        request.onsuccess = () => {
+          request.result.close();
+          resolve();
+        };
+      });
+      return (await indexedDB.databases()).map((row) => row.name).sort();
+    });
+    await page.unrouteAll();
+    const calls = await cloud.install(page, true);
+    await page.goto('/');
+    const held = page.getByText(/transfer has not been released for editing/i);
+    await expect(held).toBeVisible();
+    await button(page, 'Try again').click();
+    await expect(held).toBeVisible();
+    await expect(button(page, 'Open local notes')).toHaveCount(0);
+    await expect(
+      page.getByRole('textbox', { name: 'New note Markdown' }),
+    ).toHaveCount(0);
+    expect(
+      await page.evaluate(async () =>
+        (await indexedDB.databases())
+          .map((row) => row.name)
+          .filter((name) => name?.startsWith('scratchtree-'))
+          .sort(),
+      ),
+    ).toEqual(before.filter((name) => name?.startsWith('scratchtree-')));
+    expect(calls()).toBe(0);
+    expect(cloud.unexpected).toEqual([]);
+  } finally {
+    cloud.close();
+  }
+});
+test('a reserved transfer blocks ordinary editor creation across reload and retry @native-account', async ({
   page,
   baseURL,
 }) => {
@@ -1517,7 +1615,7 @@ test('a reserved transfer blocks ordinary editor creation across reload and retr
   ).toEqual({ station, active: false, rows: 1 });
   expect(cloud.unexpected).toEqual([]);
 });
-test('two frozen stations activate through the SDK and reopen in separate compiled editors', async ({
+test('two frozen stations activate through the SDK and reopen in separate compiled editors @native-account', async ({
   page,
   browser,
   baseURL,

@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { TransferHold } from '../lib/platform/transfer-hold';
   import { incident } from '../lib/diagnostics/runtime';
   import { invoke, isTauri } from '@tauri-apps/api/core';
   import { isLinuxDesktop } from '../lib/platform/desktop-platform';
@@ -53,6 +54,7 @@
   const catalogTest = import.meta.env.MODE === 'native-catalog';
   let catalog =
     $state.raw<import('../lib/platform/web-workspace').WebWorkspace>();
+  let transferHold = $state.raw<TransferHold>();
   let interrupted = $state.raw<InterruptedWorkspace>();
   let review = $state.raw<RecoveryReview>();
   let recoveryStep = $state<'saving' | 'archiving'>();
@@ -148,6 +150,7 @@
     if (phase === 'opening' || phase === 'ready' || recoveryStep) return;
     const initiatingButton =
       useLocalRecovery && !interrupted ? localRecoveryButton : retryButton;
+    transferHold = undefined;
     interrupted = review = undefined;
     recoveryError = '';
     confirmed = false;
@@ -324,7 +327,10 @@
       const releasing = releaseProfile?.();
       releaseProfile = undefined;
       clearTimeout(noticeTimer);
-      if (catalogTest && error instanceof InterruptedWorkspace) {
+      if (catalogTest && error instanceof TransferHold) {
+        await releasing;
+        if (!controller.signal.aborted) transferHold = error;
+      } else if (catalogTest && error instanceof InterruptedWorkspace) {
         // The native process still owns the profile. Release the Web Lock
         // before offering recovery so archiving can acquire it independently.
         await releasing;
@@ -346,8 +352,8 @@
           openingController === controller &&
           phase === 'failed'
         )
-          (useLocalRecovery && !interrupted
-            ? localRecoveryButton
+          (useLocalRecovery && !interrupted && !transferHold
+            ? (localRecoveryButton ?? retryButton)
             : retryButton
           )?.focus();
         document.removeEventListener('focusin', observeFocus);
@@ -453,6 +459,8 @@
           {#if profileBusy}
             <h1 id="startup-title">Scratchtree is already open</h1>
             <p>Quit the other copy of Scratchtree, then try again.</p>
+          {:else if catalogTest && transferHold}
+            <h1 id="startup-title">{transferHold.message}</h1>
           {:else if catalogTest && interrupted}
             <h1 id="startup-title">{interrupted.message}</h1>
           {:else if restoreCommitted}
@@ -523,7 +531,7 @@
           onclick={() => void open(interrupted ? reopenLocally : false)}
           >Try again</button
         >
-        {#if !interrupted && !profileBusy && catalogTest && explainKeychain}
+        {#if !transferHold && !interrupted && !profileBusy && catalogTest && explainKeychain}
           <hr />
           <p>
             You can open the notes on this Mac without syncing. Scratchtree will

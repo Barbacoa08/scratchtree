@@ -1,3 +1,4 @@
+import { TransferHold } from '../platform/transfer-hold';
 import { checkEditorAdmission } from './editor-admission';
 import { disposableV8, verifyTransferCompanion } from './profile-marker';
 import { CatalogDatabase } from './database';
@@ -36,8 +37,13 @@ export async function openLocalCatalog(
     (account ? '-' + (account.storageId ?? account.policy.id) : '');
   const issuer = account ? new URL(account.databaseUrl).hostname : undefined;
   const companions: string[] = [];
-  if (import.meta.env.MODE === 'public-web-catalog') {
-    const separate = 'Open this test build on a separate browser origin.';
+  // The native profile lock prevents simultaneous opens. An existing
+  // detached source still needs a verified transfer before first use.
+  const nativeAccount = import.meta.env.MODE === 'native-catalog' && !!account;
+  if (nativeAccount || import.meta.env.MODE === 'public-web-catalog') {
+    const separate = nativeAccount
+      ? 'Use a separate disposable app for this test.'
+      : 'Open this test build on a separate browser origin.';
     if (!indexedDB.databases) throw Error(separate);
     const names = (await indexedDB.databases()).map((db) => db.name);
     for (const other of names) {
@@ -48,8 +54,9 @@ export async function openLocalCatalog(
           isPublicationName(other, issuer))
       )
         continue;
-      if (!issuer || !names.includes(name) || !disposableV8(other))
-        throw Error(separate);
+      if (issuer && disposableV8(other) && !names.includes(name))
+        throw new TransferHold();
+      if (!issuer || !disposableV8(other)) throw Error(separate);
       companions.push(other);
     }
   }
