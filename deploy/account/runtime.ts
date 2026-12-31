@@ -114,6 +114,7 @@ export function createAccountRuntime(env = process.env) {
   if (!mode) throw Error('Billing environment unavailable.');
   const { environment, catalogSetup } = mode;
   const live = environment === 'live';
+  const liveCatalog = live && env.SCRATCHTREE_LIVE_CATALOG_READY === '1';
   const provider = paddleEnvironment[environment];
   const prefix = 'SCRATCHTREE_PADDLE_' + environment.toUpperCase() + '_';
   const database = new URL(env.SCRATCHTREE_DEXIE_DATABASE_URL ?? '');
@@ -307,13 +308,14 @@ export function createAccountRuntime(env = process.env) {
   const changed = new Set<string>();
   const dexie = createDexieVerification({
     databaseUrl: database.origin,
-    catalogReady: catalogSetup,
+    catalogReady: catalogSetup ? 'sandbox' : liveCatalog ? 'live' : undefined,
   });
   const handle = createAccountService({
     seatChanged(key) {
       changed.add(key);
     },
     environment,
+    liveCatalog,
     store,
     origins,
     databaseUrl: database.origin,

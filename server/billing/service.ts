@@ -205,6 +205,7 @@ export interface EarlyIntent {
 interface AccountOptions {
   seatChanged?(key: string): void;
   environment?: BillingEnvironment;
+  liveCatalog?: boolean;
   earlyHandoff?: (intent: EarlyIntent) => Promise<string>;
   store: StrongStore;
   origins: ReadonlySet<string>;
@@ -1027,6 +1028,23 @@ export async function checkoutDeadline(
 
 export function createAccountService(options: AccountOptions) {
   const now = options.now ?? Date.now;
+  const live = options.environment === 'live';
+  const syncFormat = live && options.liveCatalog ? 'catalog-v1' : undefined;
+  const incompatibleSync = () =>
+    new RequestError(409, 'This app version cannot sync with this library.');
+
+  async function readSyncGrantRequest(request: Request) {
+    const body = record(JSON.parse((await readText(request, 1024)) || '{}'));
+    if (
+      live &&
+      (syncFormat
+        ? body?.syncFormat !== syncFormat
+        : body && Object.hasOwn(body, 'syncFormat'))
+    )
+      throw incompatibleSync();
+    return body;
+  }
+
   const load = async (key: string) => {
     const row = await options.store.read(`accounts/${key}`);
     return row ? { tag: row.etag, account: row.value as Account } : null;
@@ -1852,12 +1870,14 @@ export function createAccountService(options: AccountOptions) {
           key,
           allowSchedule && !!options.billing?.early,
         );
+      const syncGrant = (account: Account, allowSchedule = true) => ({
+        ...grant(account, allowSchedule),
+        ...(syncFormat && { syncFormat }),
+      });
       if (route === 'status') {
         // Only an explicit account refresh needs an extra provider read during a paid term.
         const refresh =
-          request.body &&
-          record(JSON.parse((await readText(request, 1024)) || '{}'))
-            ?.refreshSubscription === true;
+          (await readSyncGrantRequest(request))?.refreshSubscription === true;
         const lifetime = identity.subject === options.lifetimeSubject;
         const reminderEmail =
           !lifetime && options.reminders?.accountKey === key
@@ -1897,7 +1917,7 @@ export function createAccountService(options: AccountOptions) {
           } catch (error) {
             const latest = (await load(key))?.account ?? account;
             return json({
-              ...grant(latest, error instanceof TemporaryProviderError),
+              ...syncGrant(latest, error instanceof TemporaryProviderError),
               ...(latest.reservation?.early && {
                 firstChargeAt: null,
                 earlyStatus:
@@ -1917,20 +1937,21 @@ export function createAccountService(options: AccountOptions) {
         ) {
           try {
             const refreshed = await refreshSubscription(key, purchase);
-            if (refreshed.account) return json(grant(refreshed.account));
+            if (refreshed.account) return json(syncGrant(refreshed.account));
           } catch {
             // Keep settled coverage and management available without promising an unverified renewal.
             if (refresh)
               return json({
-                ...grant(account),
+                ...syncGrant(account),
                 renewalStatus: 'unknown',
                 renewsAt: null,
               });
           }
         }
-        return json(grant(account));
+        return json(syncGrant(account));
       }
       if (route === 'setup') {
+        if (live) await readSyncGrantRequest(request);
         const result = await update(key, (account) => {
           if (!account || !setupOnly(account))
             throw new RequestError(
@@ -1946,7 +1967,7 @@ export function createAccountService(options: AccountOptions) {
             );
           return { ...account, setupRetryUntil: startedAt + setupDuration };
         });
-        return json(grant(result.account!));
+        return json(syncGrant(result.account!));
       }
       if (route === 'manage') {
         const row = await load(key);
@@ -2011,9 +2032,9 @@ export function createAccountService(options: AccountOptions) {
       )
         throw new RequestError(400, 'Invalid library confirmation.');
       const tagged = body && Object.hasOwn(body, 'catalog');
+      if (syncFormat && !tagged) throw incompatibleSync();
       const catalog = tagged ? readCatalogProof(body) : undefined;
-      const verifyCatalogReady =
-        options.environment === 'live' ? undefined : options.verifyCatalogReady;
+      const verifyCatalogReady = options.verifyCatalogReady;
       if (tagged && (!catalog || !verifyCatalogReady))
         throw new RequestError(400, 'Invalid library confirmation.');
       const row = await load(key);

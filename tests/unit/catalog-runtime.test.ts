@@ -8,7 +8,11 @@ import { seatSites } from '../../server/seats/channel';
 import { catalogSlotId } from '../../src/lib/catalog/cloud-head';
 import { cloudConfiguration } from '../../src/lib/sync/configuration';
 import { libraryIdForUser } from '../../src/lib/sync/intents';
-import { liveAccount, liveEditor } from '../../src/lib/sync/production';
+import {
+  liveAccount,
+  liveCheckout,
+  liveEditor,
+} from '../../src/lib/sync/production';
 import { createStagingAccount } from '../../src/lib/sync/staging-account';
 
 vi.mock('@netlify/blobs', () => ({ getStore: vi.fn() }));
@@ -31,6 +35,17 @@ function sandbox(overrides: NodeJS.ProcessEnv = {}): NodeJS.ProcessEnv {
     SCRATCHTREE_SIGNUP_ENABLED: 'true',
     SCRATCHTREE_CATALOG_SETUP: '1',
     SCRATCHTREE_STAGING_SUBJECTS: `another-synthetic-writer, ${subject}`,
+    ...overrides,
+  };
+}
+
+function production(overrides: NodeJS.ProcessEnv = {}): NodeJS.ProcessEnv {
+  return {
+    URL: liveAccount,
+    SCRATCHTREE_BILLING_ENVIRONMENT: 'live',
+    SCRATCHTREE_DEXIE_DATABASE_URL: cloudConfiguration.databaseUrl,
+    SCRATCHTREE_ACCOUNT_ORIGINS: liveEditor,
+    SCRATCHTREE_LIFETIME_SUBJECT: 'synthetic-lifetime-subject',
     ...overrides,
   };
 }
@@ -132,6 +147,15 @@ async function fixture(settings: NodeJS.ProcessEnv = sandbox()) {
     });
     return {
       client: createStagingAccount(env.URL!, request),
+      post: (action: string, body: object) =>
+        request(env.URL + '/api/account/' + action, {
+          method: 'POST',
+          headers: {
+            Authorization: 'Bearer ' + subject,
+            'Content-Type': 'application/json',
+          },
+          body: JSON.stringify(body),
+        }),
       response: async () => request.mock.results.at(-1)?.value,
       runtime,
     };
@@ -459,6 +483,7 @@ it.each([
       SCRATCHTREE_BILLING_ENVIRONMENT: environment,
       SCRATCHTREE_BILLING_WORKER_SECRET: secret,
       SCRATCHTREE_CATALOG_SETUP: flag,
+      SCRATCHTREE_LIVE_CATALOG_READY: '1',
       SCRATCHTREE_PADDLE_CHECKOUT_URL: host + '/payments/',
     });
     for (const [key, value] of Object.entries(env)) vi.stubEnv(key, value);
@@ -482,22 +507,205 @@ it.each([
   },
 );
 
-it('does not enable Catalog even with the flag set on a valid live account runtime', async () => {
-  const f = await fixture({
-    URL: liveAccount,
-    SCRATCHTREE_BILLING_ENVIRONMENT: 'live',
-    SCRATCHTREE_DEXIE_DATABASE_URL: cloudConfiguration.databaseUrl,
-    SCRATCHTREE_ACCOUNT_ORIGINS: liveEditor,
-    SCRATCHTREE_LIFETIME_SUBJECT: 'synthetic-lifetime-subject',
-    SCRATCHTREE_CATALOG_SETUP: '1',
+const catalogStatus = { syncFormat: 'catalog-v1' };
+
+it.each([undefined, 'true'])(
+  'serves only V8 sync grants before the explicit live switch (flag %s)',
+  async (flag) => {
+    const f = await fixture(
+      production({
+        SCRATCHTREE_CATALOG_SETUP: '1',
+        SCRATCHTREE_LIVE_CATALOG_READY: flag,
+      }),
+    );
+    const { client, post, response } = f.connect();
+    expect((await post('status', catalogStatus)).status).toBe(409);
+    expect(f.blobs.getWithMetadata).not.toHaveBeenCalled();
+    expect(f.blobs.setJSON).not.toHaveBeenCalled();
+    const v8Status = await (await post('status', {})).json();
+    expect(v8Status).toMatchObject({ state: 'setup' });
+    expect(v8Status).not.toHaveProperty('syncFormat');
+    expect((await post('setup', catalogStatus)).status).toBe(409);
+    expect(await client.resumeSetup(identity)).toMatchObject({
+      state: 'setup',
+    });
+    f.clearReads();
+    await expect(client.ready(identity, f.proof)).rejects.toThrow(
+      'Could not check sync access',
+    );
+    expect((await response())?.status).toBe(400);
+    expect(f.reads()).toEqual(['/token/validate']);
+    const v8 = { libraryId: f.proof.libraryId, epoch: 'v8-epoch' };
+    f.replies.set(f.legacyPath, () =>
+      Response.json({
+        id: v8.libraryId,
+        epoch: v8.epoch,
+        owner: subject,
+        realmId: subject,
+      }),
+    );
+    expect(f.blobs.setJSON).toHaveBeenCalledTimes(1);
+    expect(await client.ready(identity, v8)).toMatchObject({ state: 'trial' });
+  },
+);
+
+it('activates one live Catalog trial with the existing checkout, billing, and seat features', async () => {
+  const settings = production({
+    SCRATCHTREE_LIVE_CATALOG_READY: '1',
+    SCRATCHTREE_PADDLE_LIVE_API_KEY: 'pdl_live_apikey_fixture',
+    SCRATCHTREE_PADDLE_LIVE_WEBHOOK_SECRET: 'synthetic-webhook-secret',
+    SCRATCHTREE_PADDLE_LIVE_CLIENT_TOKEN: 'live_' + '1'.repeat(27),
+    SCRATCHTREE_PADDLE_LIVE_PRODUCT_ID: 'pro_' + '1'.repeat(26),
+    SCRATCHTREE_PADDLE_CHECKOUT_URL: liveCheckout,
+    SCRATCHTREE_SEAT_SECRET: 'a'.repeat(64),
   });
-  const { client, response } = f.connect();
-  expect(await client.status(identity)).toMatchObject({ state: 'setup' });
+  Object.keys(offers).forEach((offer, index) => {
+    const name = offer.toUpperCase().replace('-', '_');
+    settings[`SCRATCHTREE_PADDLE_LIVE_${name}_PRICE_ID`] =
+      'pri_' + String(index + 1).repeat(26);
+    settings[`SCRATCHTREE_PADDLE_LIVE_${name}_TRIAL_PRICE_ID`] =
+      'pri_' + String(index + 5).repeat(26);
+  });
+  const f = await fixture(settings);
+  const { client, post, runtime } = f.connect();
+  expect(await (await post('status', catalogStatus)).json()).toMatchObject({
+    syncFormat: 'catalog-v1',
+    state: 'setup',
+  });
   f.clearReads();
-  await expect(client.ready(identity, f.proof)).rejects.toThrow(
-    'Could not check sync access',
+  const first = await client.ready(identity, f.proof);
+  expect(first).toMatchObject({
+    state: 'trial',
+    canSubscribeEarly: true,
+    trialTerm: '14-days',
+    trialEndsAt: new Date(start + 14 * 24 * hour).toISOString(),
+  });
+  expect(f.reads()).toEqual([
+    '/token/validate',
+    f.legacyPath,
+    f.slotPath,
+    '/my/catalogSlots/' + catalogSlotId(f.proof.libraryId, 2),
+  ]);
+  expect(getStore).toHaveBeenCalledWith({
+    name: 'scratchtree-live-accounts-v1',
+    consistency: 'strong',
+  });
+  expect(runtime.payment).toBeDefined();
+  expect(runtime.reconcile).toBeDefined();
+  expect(runtime.seatPlan).toBeDefined();
+
+  vi.setSystemTime(start + hour);
+  expect(await client.ready(identity, f.proof)).toMatchObject({
+    version: first.version,
+    trialEndsAt: first.trialEndsAt,
+  });
+  const refresh = await post('status', {
+    ...catalogStatus,
+    refreshSubscription: true,
+  });
+  expect(refresh.status).toBe(200);
+  expect(await refresh.json()).toMatchObject({
+    syncFormat: 'catalog-v1',
+    state: 'trial',
+    trialEndsAt: first.trialEndsAt,
+  });
+  const rolledBack = f.connect({ SCRATCHTREE_LIVE_CATALOG_READY: undefined });
+  expect(await rolledBack.client.status(identity)).toMatchObject({
+    version: first.version,
+    trialEndsAt: first.trialEndsAt,
+    canSubscribeEarly: true,
+  });
+  expect(f.blobs.setJSON).toHaveBeenCalledTimes(2);
+});
+
+it('blocks both readiness formats when a V8 pointer remains after switching to Catalog', async () => {
+  const f = await fixture(production({ SCRATCHTREE_LIVE_CATALOG_READY: '1' }));
+  const { client, post, response } = f.connect();
+  expect((await post('status', catalogStatus)).status).toBe(200);
+  const v8 = { libraryId: f.proof.libraryId, epoch: 'v8-epoch' };
+  f.replies.set(f.legacyPath, () =>
+    Response.json({
+      id: v8.libraryId,
+      epoch: v8.epoch,
+      owner: subject,
+      realmId: subject,
+    }),
   );
-  expect((await response())?.status).toBe(400);
+  f.clearReads();
+  await expect(client.ready(identity, f.proof)).rejects.toThrow();
+  expect((await response())?.status).toBe(409);
+  expect(f.reads()).toEqual(['/token/validate', f.legacyPath]);
+  f.clearReads();
+  expect((await post('ready', v8)).status).toBe(409);
   expect(f.reads()).toEqual(['/token/validate']);
   expect(f.blobs.setJSON).toHaveBeenCalledTimes(1);
+});
+
+it('blocks a late V8 client before it can load an existing live trial grant', async () => {
+  const f = await fixture(production({ SCRATCHTREE_LIVE_CATALOG_READY: '1' }));
+  const { client, post } = f.connect();
+  expect((await post('status', catalogStatus)).status).toBe(200);
+  expect(await client.ready(identity, f.proof)).toMatchObject({
+    state: 'trial',
+  });
+  f.clearReads();
+  f.blobs.getWithMetadata.mockClear();
+  for (const [route, body] of [
+    ['status', {}],
+    ['status', { refreshSubscription: true }],
+    ['status', { syncFormat: 'v8' }],
+    ['setup', {}],
+    ['ready', { libraryId: f.proof.libraryId, epoch: f.proof.epoch }],
+  ] as const)
+    expect((await post(route, body)).status).toBe(409);
+  expect(f.reads()).toEqual(Array(5).fill('/token/validate'));
+  expect(f.blobs.getWithMetadata).not.toHaveBeenCalled();
+  expect(f.blobs.setJSON).toHaveBeenCalledTimes(2);
+});
+
+it('restarts expired live Catalog setup only for the negotiated sync format', async () => {
+  const f = await fixture(production({ SCRATCHTREE_LIVE_CATALOG_READY: '1' }));
+  const { post } = f.connect();
+  expect((await post('status', catalogStatus)).status).toBe(200);
+  vi.setSystemTime(start + hour);
+  expect((await post('setup', {})).status).toBe(409);
+  expect(f.blobs.setJSON).toHaveBeenCalledTimes(1);
+  const restarted = await post('setup', catalogStatus);
+  expect(restarted.status).toBe(200);
+  expect(await restarted.json()).toMatchObject({
+    state: 'setup',
+    syncFormat: 'catalog-v1',
+    setupEndsAt: new Date(start + 2 * hour).toISOString(),
+  });
+  expect(f.blobs.setJSON).toHaveBeenCalledTimes(2);
+});
+
+it('does not grant the live readiness capability to a Sandbox runtime', async () => {
+  const f = await fixture(
+    sandbox({
+      SCRATCHTREE_CATALOG_SETUP: undefined,
+      SCRATCHTREE_LIVE_CATALOG_READY: '1',
+    }),
+  );
+  const { client, response } = f.connect();
+  await client.status(identity);
+  await expect(client.ready(identity, f.proof)).rejects.toThrow();
+  expect((await response())?.status).toBe(400);
+});
+
+it('only allows live readiness at the published production account site and issuer', () => {
+  const env = production({ SCRATCHTREE_LIVE_CATALOG_READY: '1' });
+  const deploy = { context: 'production', published: true };
+  expect(enabled({ deploy, site: { url: liveAccount } }, env)).toBe(true);
+  expect(enabled({ deploy, site: { url: account } }, env)).toBe(false);
+  expect(
+    enabled(
+      { deploy: { ...deploy, published: false }, site: { url: liveAccount } },
+      env,
+    ),
+  ).toBe(false);
+  expect(() =>
+    createAccountRuntime({ ...env, SCRATCHTREE_DEXIE_DATABASE_URL: database }),
+  ).toThrow('Dexie configuration is unavailable.');
+  expect(getStore).not.toHaveBeenCalled();
 });

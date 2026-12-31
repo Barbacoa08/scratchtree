@@ -97,7 +97,7 @@ async function fixture({
       databaseUrl,
       now: () => now,
       fetch: fetcher,
-      catalogReady,
+      catalogReady: catalogReady ? (environment ?? 'sandbox') : undefined,
     }),
     now: () => now,
   });
