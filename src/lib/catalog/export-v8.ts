@@ -21,7 +21,11 @@ function unsupportedRow(_row: never): never {
 
 // Only a standalone local generation can return to the ordinary V8 editor.
 // A view window may omit both saved sources and drafts, so use the full export reader.
-export async function exportV8(db: CatalogDatabase, expected: Binding) {
+async function readV8(
+  db: CatalogDatabase,
+  expected: Binding,
+  destination: 'file' | 'profile',
+) {
   const current = activeReader(db, { kind: 'local' }, expected);
   const manifest = await current();
   check(
@@ -31,6 +35,7 @@ export async function exportV8(db: CatalogDatabase, expected: Binding) {
     tooLarge,
   );
   const { metadata, rows } = validatedRecords(db, manifest);
+  const purges: { id: string; purgedAt: number }[] = [];
   const library: BackupV8['library'] = {
     items: [],
     purgedIds: [],
@@ -62,9 +67,11 @@ export async function exportV8(db: CatalogDatabase, expected: Binding) {
       case 'purge':
         // Only V8's ID-only purge facts use zero for the unknown time.
         check(
-          row[2] === 0,
+          destination === 'profile' || row[2] === 0,
           'V8 cannot preserve purge times. Use Export backup for the full catalog.',
         );
+        if (destination === 'profile')
+          purges.push({ id: row[1], purgedAt: row[2] });
         library.purgedIds.push(row[1]);
         break;
       default:
@@ -79,9 +86,30 @@ export async function exportV8(db: CatalogDatabase, expected: Binding) {
   }
   await recheck();
   try {
-    return { text: encodeCloudBackup({ library, device }), recheck };
+    const exportedAt = new Date().toISOString();
+    const text = encodeCloudBackup({ library, device }, exportedAt);
+    const backup: BackupV8 = {
+      format: 'scratchtree',
+      version: 8,
+      exportedAt,
+      library,
+      device,
+    };
+    return { text, recheck, backup, purges };
   } catch (error) {
     if (error instanceof LibraryCapacityError) throw Error(tooLarge);
     throw error;
   }
+}
+
+export async function exportV8(db: CatalogDatabase, expected: Binding) {
+  const { text, recheck } = await readV8(db, expected, 'file');
+  return { text, recheck };
+}
+
+// A detached V8 store can carry exact purge times alongside its envelope.
+// The portable file cannot, so never offer its ID-only serialization here.
+export async function readV8Profile(db: CatalogDatabase, expected: Binding) {
+  const { backup, purges } = await readV8(db, expected, 'profile');
+  return { backup, purges };
 }
