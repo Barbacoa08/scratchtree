@@ -53,3 +53,13 @@ node tests/scale-app/shapes/run.mjs long-term tree-root-full
 ```
 
 Run one at a time. The full check needs at least 12.5 GB of free space to start. It samples the disposable profile once per second and stops around 4,200 MiB of profile data or below 8.25 GB free. A stalled check times out after 20 minutes. If the browser cannot close or cleanup fails, the command exits unsuccessfully and reports the retained path. The same Root move, history, and reopen checks run with 100 MiB or 1 GiB of saved UTF-8 Markdown. One descendant holds 1 MiB. The rest use evenly sized synthetic text. Scale supplies the usual draft and permanent deletion counts. These checks verify the counts and one exact draft inside the moved tree after each move and reopen. The controller opens directly, without the editor’s background search index. Individual timings measure local operations on a narrow Root. Row audits between operations can warm subsequent reads. They do not simulate pending receipts, a signed-in account, or an upload. Measure input and paint separately in the integrated editor.
+
+## Interrupt an overdue Trash cleanup
+
+```sh
+node tests/scale-app/shapes/run.mjs tiny retention-crash
+node tests/scale-app/shapes/run.mjs initial retention-crash
+node tests/scale-app/shapes/run.mjs long-term retention-crash
+```
+
+Use Chromium only. The small rehearsal uses 512 entries and 1 MiB. The two larger runs use 100 MiB and 1 GiB of evenly padded saved text and the full-size disk guards above. For the first attempt, Scale drives the real cleanup worker directly so the normal scheduler timeout cannot cancel the transaction. A test hook keeps the transaction open with reads after the receipt request succeeds. Playwright crashes the disposable renderer at that point. On a new page in the same profile, Scale compares the active manifest, affected orders, restore pointer, counts, and exact source of every cleanup candidate before retrying. It verifies the eligible removals, protected draft and note, and a second open without duplicate work. The retry uses the ordinary scheduler and worker. This exercises local IndexedDB rollback. It does not simulate power loss or cloud cleanup.

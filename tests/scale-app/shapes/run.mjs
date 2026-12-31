@@ -1,3 +1,4 @@
+import { crashDuringSweep } from './interrupt.mjs';
 import { deadline } from '../integrated/resources.ts';
 import { chromium, webkit } from '@playwright/test';
 import { build } from 'vite';
@@ -8,11 +9,14 @@ import { dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const [size, mode, engine = 'chromium'] = process.argv.slice(2);
+const interrupt = mode === 'retention-crash';
 if (
+  (interrupt && engine !== 'chromium') ||
   !['tiny', 'initial', 'long-term'].includes(size) ||
   ![
     'operators',
     'retention',
+    'retention-crash',
     'requests',
     'tree',
     'tree-root',
@@ -44,14 +48,14 @@ const files = new Map(
 );
 const evidence = resolve('.projects/scale/shapes');
 mkdirSync(evidence, { recursive: true });
-const full = mode === 'tree-root-full';
+const full = mode === 'tree-root-full' || (interrupt && size !== 'tiny');
 const budgetKiB = full ? 4200 * 1024 : 950 * 1024;
 function freeBytes() {
   const { bavail, bsize } = statfsSync(evidence, { bigint: true });
   return bavail * bsize;
 }
 if (full && freeBytes() < 12_500_000_000n)
-  throw Error('Full tree checks require at least 12.5 GB free.');
+  throw Error('Full shape checks require at least 12.5 GB free.');
 const port = process.env.SCRATCHTREE_SHAPES_PORT ?? '4674';
 if (!/^\d{1,5}$/.test(port) || Number(port) > 65535 || Number(port) === 0)
   throw Error('SCRATCHTREE_SHAPES_PORT must be a valid port.');
@@ -122,20 +126,28 @@ async function run(context) {
         : 'text/html',
     });
   });
-  const page = context.pages()[0] ?? (await context.newPage());
-  page.on('console', (message) => console.info(message.text()));
-  page.on('pageerror', (error) => console.error(error));
-  await page.goto(origin + '/index.html');
-  await page.waitForFunction(() => typeof window.shapeAudit === 'function');
+  async function openPage(page = context.pages()[0]) {
+    page ??= await context.newPage();
+    page.on('console', (message) => console.info(message.text()));
+    page.on('pageerror', (error) => console.error(error));
+    await page.goto(origin + '/index.html');
+    await page.waitForFunction(() => typeof window.shapeAudit === 'function');
+    return page;
+  }
+  let page = await openPage();
   const input = {
     size: /** @type {'tiny' | 'initial' | 'long-term'} */ (size),
-    mode: /** @type {'operators' | 'retention' | 'requests' | 'tree' | 'tree-root' | 'tree-root-full'} */ (
+    mode: /** @type {'operators' | 'retention' | 'retention-crash' | 'requests' | 'tree' | 'tree-root' | 'tree-root-full'} */ (
       mode
     ),
   };
+  if (interrupt) {
+    await crashDuringSweep(page, input.size);
+    page = await openPage(await context.newPage());
+  }
   return page.evaluate(
-    ({ size, mode }) => window.shapeAudit(size, mode),
-    input,
+    ({ size, mode, resume }) => window.shapeAudit(size, mode, resume),
+    { ...input, resume: interrupt },
   );
 }
 
@@ -172,7 +184,13 @@ try {
     handleSIGTERM: false,
     handleSIGHUP: false,
     serviceWorkers: 'block',
-    ...(engine === 'chromium' && { args: ['--disable-background-networking'] }),
+    ...(engine === 'chromium' && {
+      args: [
+        '--disable-background-networking',
+        '--disable-breakpad',
+        '--disable-crash-reporter',
+      ],
+    }),
   });
   // Use one shutdown path for a test failure, resource limit, and timeout.
   interrupted.signal.throwIfAborted();

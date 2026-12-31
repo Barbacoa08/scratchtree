@@ -1,13 +1,22 @@
 import { auditRequests } from './requests';
 import { auditTreeMove } from './tree-move';
 import { catalogFiles } from '../../../src/lib/catalog/browser-files';
-import { CatalogDatabase } from '../../../src/lib/catalog/database';
+import type {
+  RetentionReply,
+  RetentionRequest,
+} from '../../../src/lib/catalog/retention-scheduler';
+import {
+  CatalogDatabase,
+  indexHeader,
+  type Manifest,
+} from '../../../src/lib/catalog/database';
 import { openLocalCatalog } from '../../../src/lib/catalog/local-editor';
 import { stageLibrary } from '../../../src/lib/catalog/transfer';
 import { openCatalogProfile } from '../../../src/lib/catalog/workspace';
 import { trashCutoff } from '../../../src/lib/domain/trash-retention';
 import type { Draft, Item, Location } from '../../../src/lib/domain/notes';
 import { WorkspaceController } from '../../../src/lib/workspace/controller';
+import { utf8Bytes } from '../../../src/lib/domain/utf8';
 import { params, uuid } from '../../performance/catalog/workload';
 
 const name = 'scratchtree-synthetic-catalog-editor';
@@ -39,6 +48,7 @@ function fixture(
   width: number,
   depth: number,
   draftCount: number,
+  savedText: typeof source,
 ) {
   const chain = width + width * 2;
   const overdue = chain + depth + 1;
@@ -76,7 +86,7 @@ function fixture(
           i < 13 || (i >= chain && i < chain + depth) || expectedDated(i)
             ? 'tree'
             : 'note',
-        markdown: source(i),
+        markdown: savedText(i),
         position,
         parentId: parent,
         updatedAt: createdAt + 1,
@@ -129,15 +139,41 @@ function fixture(
   };
 }
 
+// Drive the first permission exchange directly. The production scheduler
+// can terminate a slow worker and roll back the transaction before the crash.
+// Use the ordinary editor and scheduler for both subsequent opens.
+function beginInterruption(initial: Manifest): Promise<never> {
+  const worker = new Worker(new URL('./interrupt.worker.ts', import.meta.url), {
+    type: 'module',
+  });
+  return new Promise((_, reject) => {
+    const send = (request: RetentionRequest) => worker.postMessage(request);
+    worker.onerror = worker.onmessageerror = () =>
+      reject(Error('Interrupted worker failed before crash'));
+    let allowed = false;
+    worker.onmessage = ({ data }: MessageEvent<RetentionReply>) => {
+      if (allowed || data.kind !== 'ready') {
+        reject(Error('Unexpected cleanup response before crash: ' + data.kind));
+        return;
+      }
+      allowed = true;
+      send({ kind: 'allow', id: crypto.randomUUID() });
+    };
+    send({ kind: 'start', name, expected: indexHeader(initial) });
+  });
+}
+
 async function audit(
   size: 'tiny' | 'initial' | 'long-term',
   mode:
     | 'operators'
     | 'retention'
+    | 'retention-crash'
     | 'requests'
     | 'tree'
     | 'tree-root'
     | 'tree-root-full',
+  resume = false,
 ) {
   if (mode === 'requests') return auditRequests();
   const scale = size === 'initial' ? 100 : 1024;
@@ -146,23 +182,86 @@ async function audit(
     return auditTreeMove({ scale }, step);
   }
   const {
+    B: bytes,
     N: total,
     W: width,
     F: draftCount,
-  } = size === 'tiny' ? { N: 512, W: 40, F: 100 } : params(scale);
+  } = size === 'tiny' ? { N: 512, W: 40, F: 100, B: 1048576 } : params(scale);
   if (mode === 'tree' || mode === 'tree-root')
     return auditTreeMove(
       { total, descendants: width, crossRoot: mode === 'tree-root' },
       step,
     );
   const depth = size === 'tiny' ? 64 : size === 'initial' ? 1024 : 2048;
-  const fixtureData = fixture(total, width, depth, draftCount);
+  const interrupt = mode === 'retention-crash';
+  const savedText = (i: number) => {
+    const text = source(i);
+    if (!interrupt) return text;
+    const length = Math.floor(bytes / total) + Number(i < bytes % total);
+    return text + 'a'.repeat(length - utf8Bytes(text));
+  };
+  const fixtureData = fixture(total, width, depth, draftCount, savedText);
   const db = new CatalogDatabase(name);
   try {
-    const initial = await step('stage synthetic shapes', () =>
-      stageLibrary(db, profile, fixtureData.data, null),
+    const initial = resume
+      ? await db.manifest.get('active')
+      : await step('stage synthetic shapes', () =>
+          stageLibrary(db, profile, fixtureData.data, null),
+        );
+    check(
+      initial && (!interrupt || initial.bytes === bytes),
+      'Unexpected source volume',
     );
     const { epoch } = initial;
+    if (interrupt) {
+      const { expiredBranch, detached } = fixtureData;
+      const orders = await db.orders.bulkGet([
+        [epoch, 'root:trash'],
+        [epoch, uuid(expiredBranch)],
+      ]);
+      const pointer = await db.headers.get([epoch, uuid(detached)]);
+      check(
+        orders[0] &&
+          orders[1] &&
+          pointer?.restoreParentId === uuid(expiredBranch) &&
+          pointer.restoreIndex === 7,
+        'Missing cleanup preconditions',
+      );
+      const evidence = JSON.stringify({ initial, orders, pointer });
+      if (!resume) {
+        localStorage.setItem(name, evidence);
+        return await beginInterruption(initial);
+      }
+      check(
+        evidence === localStorage.getItem(name),
+        'Crash changed the active generation, orders, or restore pointer',
+      );
+    }
+    if (resume) {
+      check(interrupt, 'Unexpected restart');
+      check(
+        (await db.receipts.where('epoch').equals(epoch).count()) === 0 &&
+          (await db.headers.where('epoch').equals(epoch).count()) === total &&
+          (await db.sources.where('epoch').equals(epoch).count()) === total &&
+          (await db.tombstones.where('epoch').equals(epoch).count()) === total,
+        'Interrupted cleanup leaked changes',
+      );
+      const { expiredBranch, expiredEnd } = fixtureData;
+      for (let start = expiredBranch; start < expiredEnd; start += 256) {
+        const keys = Array.from(
+          { length: Math.min(256, expiredEnd - start) },
+          (_, i): [string, string] => [epoch, uuid(start + i)],
+        );
+        const batch = await db.sources.bulkGet(keys);
+        check(
+          batch.every((row, i) => row?.markdown === savedText(start + i)),
+          'Interrupted cleanup lost source',
+        );
+      }
+      console.info(
+        'Verified precommit counts and all candidate sources after crash',
+      );
+    }
     check(
       initial.items === total &&
         initial.purges === total &&
@@ -353,6 +452,17 @@ async function audit(
         detached,
       } = fixtureData;
       const removed = expiredEnd - expiredBranch;
+      if (interrupt) {
+        check(resume, 'Expected a renderer interruption');
+        check(
+          (await db.sources.get([epoch, uuid(protectedLeaf)]))?.markdown ===
+            savedText(protectedLeaf) &&
+            (await db.sources.where('epoch').equals(epoch).count()) ===
+              total - removed,
+          'Incorrect source retention',
+        );
+        console.info(JSON.stringify({ removed }));
+      }
       const after = await db.manifest.get('active');
       check(
         after?.items === total - removed &&
@@ -403,9 +513,11 @@ async function audit(
         );
         const keys = ids.map((id): [string, string] => [epoch, id]);
         const headers = await db.headers.bulkGet(keys);
+        const sources = await db.sources.bulkGet(keys);
         const purges = await db.tombstones.bulkGet(keys);
         check(
           headers.every((h) => h === undefined) &&
+            sources.every((s) => s === undefined) &&
             purges.every((p, i) => p?.id === ids[i] && p.purgedAt !== 0),
           'Sweep omitted or mismatched exact deletion facts',
         );
