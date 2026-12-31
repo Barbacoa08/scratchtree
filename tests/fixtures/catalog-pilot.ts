@@ -22,7 +22,7 @@ import { libraryIdForUser } from '../../src/lib/sync/intents';
 import { initialGroupRow } from '../../src/lib/sync/group-metadata';
 import { orderRows, toSharedItem } from '../../src/lib/sync/representation';
 import { item } from './items';
-import { readV8, sourceName } from './profile-transfer';
+import { ScratchtreeDatabase, readV8, sourceName } from './profile-transfer';
 
 const account = 'fixture-user';
 const databaseUrl =
@@ -137,11 +137,12 @@ async function begin(name: string, source?: Transfer) {
       if (prompt?.type === 'otp') prompt.onSubmit({ otp: '000000' });
     });
     try {
-      await identity.login.login({
-        email: 'fixture@example.test',
-        grant_type: 'otp',
-        intent: 'login',
-      });
+      if (!identity.subject())
+        await identity.login.login({
+          email: 'fixture@example.test',
+          grant_type: 'otp',
+          intent: 'login',
+        });
     } finally {
       prompts.unsubscribe();
     }
@@ -167,7 +168,7 @@ async function begin(name: string, source?: Transfer) {
       },
     };
     const checkpoint = await reviewStation(station);
-    const id = await stationId(db);
+    const id = await stationId(db, !!source);
 
     return { id, checkpoint, station, identity, grant, db, before, close };
   } catch (error) {
@@ -179,19 +180,53 @@ export async function prepare(source: Original, label: string, name: string) {
   open = await begin(name, fixture(source, label));
   return { id: open.id, shared: open.checkpoint.shared };
 }
-export async function resume(name: string, pair: StationPair) {
-  const previous = open;
-  open = await begin(name);
-  check(
-    previous.id === open.id &&
-      previous.checkpoint.shared === open.checkpoint.shared &&
-      previous.checkpoint.source === open.checkpoint.source,
-  );
-  const { db, station, checkpoint, identity, grant } = open;
-  operator = await upgradeStation(db, station, checkpoint, pair, {
-    identity,
-    grant,
-  });
+// The trusted relay retains only the public pair and shared fingerprint.
+// The private stamp is verified against the staged companion by upgradeStation.
+export async function resume(name: string, pair: StationPair, shared: string) {
+  const next = await begin(name);
+  try {
+    check(next.checkpoint.shared === shared, 'The reviewed library changed.');
+    const { db, station, checkpoint, identity, grant } = next;
+    operator = await upgradeStation(db, station, checkpoint, pair, {
+      identity,
+      grant,
+    });
+    open = next;
+  } catch (error) {
+    await next.close();
+    throw error;
+  }
+}
+// A private-only change must not be lost even when the relay still agrees.
+// Restore the test input only after checking that the rejection preserved it.
+export async function challengePrivate(
+  name: string,
+  pair: StationPair,
+  shared: string,
+) {
+  const db = new ScratchtreeDatabase({ name: sourceName });
+  try {
+    const [original] = await db.drafts.toArray();
+    check(original);
+    const changed = { ...original, markdown: 'Changed during shutdown' };
+    await db.drafts.put(changed);
+    let failure: unknown;
+    try {
+      await resume(name, pair, shared);
+    } catch (error) {
+      failure = error;
+    }
+    check(failure instanceof Error, 'Unexpected resume with a changed draft.');
+    const drafts = await db.drafts.toArray();
+    check(
+      drafts.length === 1 && drafts[0].markdown === changed.markdown,
+      'The changed draft was overwritten.',
+    );
+    await db.drafts.put(original);
+    return failure.message;
+  } finally {
+    db.close();
+  }
 }
 export async function stage(pair: StationPair, shared: string) {
   const { db, station, checkpoint, identity, grant } = open;
@@ -201,11 +236,13 @@ export async function stage(pair: StationPair, shared: string) {
     grant,
   });
 }
+export function prepareUpload(shared: string) {
+  return operator.begin(shared);
+}
 export async function seed(shared: string) {
   await operator.begin(shared);
   const seeded = await operator.seed();
   check(seeded.status === 'confirmed' && seeded.head);
-  await operator.ready();
   return seeded.head;
 }
 export async function join(seed: Head) {
@@ -213,16 +250,19 @@ export async function join(seed: Head) {
   check(join.status === 'merge');
   await operator.seed(seed, join.review);
   await operator.seed(seed);
-  await operator.ready();
+}
+export function ready() {
+  return operator.ready();
+}
+// This snapshot is for the test assertions only. Never relay it to a peer.
+export function initialSnapshot() {
+  return open.before;
 }
 export function answer(phase: Phase, challenge: string) {
   return operator.confirm(phase, challenge, open.grant.signal);
 }
 export function activate() {
   return operator.activate(askPeer);
-}
-export async function pause() {
-  await open.close();
 }
 export async function finish(role: 'lead' | 'peer') {
   try {

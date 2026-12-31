@@ -304,6 +304,7 @@ function trial(
                   if (receipts.has(value.id)) throw Error('Duplicate control');
                   receipts.set(value.id, value);
                 } else if (!slots.has(value.id)) slots.set(value.id, value);
+                else if (frozen) unexpected.push('Duplicate upgrade slot');
               }
             }
           }
@@ -1624,8 +1625,8 @@ test('two frozen stations activate through the SDK and reopen in separate compil
   const otherContext = await browser.newContext({ baseURL });
   try {
     const other = await otherContext.newPage();
-    const lead = await page.context().newPage();
-    const peer = await otherContext.newPage();
+    let lead = await page.context().newPage();
+    let peer = await otherContext.newPage();
     const profile = catalogSyncConfig({
       SCRATCHTREE_CATALOG_SYNC: '1',
       SCRATCHTREE_STAGING_DATABASE_URL: issuer,
@@ -1666,14 +1667,16 @@ test('two frozen stations activate through the SDK and reopen in separate compil
     try {
       await cloud.install(lead, true);
       await cloud.install(peer, true);
-      await lead.exposeFunction(
-        'askPeer',
-        (phase: Parameters<Pilot['answer']>[0], challenge: string) =>
-          peer.evaluate(
-            ({ phase, challenge }) => probe.answer(phase, challenge),
-            { phase, challenge },
-          ),
-      );
+      const connect = () =>
+        lead.exposeFunction(
+          'askPeer',
+          (phase: Parameters<Pilot['answer']>[0], challenge: string) =>
+            peer.evaluate(
+              ({ phase, challenge }) => probe.answer(phase, challenge),
+              { phase, challenge },
+            ),
+        );
+      await connect();
       const a = await lead.evaluate(
         ({ source, name }) => probe.prepare(source, 'A', name),
         { source, name },
@@ -1684,7 +1687,58 @@ test('two frozen stations activate through the SDK and reopen in separate compil
       );
       expect(a.shared).toBe(b.shared);
       expect(a.id).not.toBe(b.id);
+      const initialLead = await lead.evaluate(() => probe.initialSnapshot());
+      const initialPeer = await peer.evaluate(() => probe.initialSnapshot());
       const pair = { lead: a.id, peer: b.id };
+      async function restart(role: 'lead' | 'peer', checkMismatch = false) {
+        const old = role === 'lead' ? lead : peer;
+        const context = old.context();
+        await old.close();
+        const fresh = await context.newPage();
+        fresh.on('pageerror', (e) => cloud.unexpected.push(e.message));
+        await installCatalogProbe(fresh, './catalog-pilot.ts');
+        await fresh.unrouteAll();
+        if (role === 'lead') {
+          lead = fresh;
+          await connect();
+        } else peer = fresh;
+        const reviewed = { name, pair, shared: a.shared };
+        if (checkMismatch) {
+          cloud.control.deny = true;
+          try {
+            await expect(
+              fresh.evaluate(
+                ({ name, pair, shared }) => probe.resume(name, pair, shared),
+                reviewed,
+              ),
+            ).rejects.toThrow('Sync is paused.');
+            expect(cloud.control.denied).toBeGreaterThan(0);
+          } finally {
+            cloud.control.deny = false;
+          }
+          expect(
+            await fresh.evaluate(
+              ({ name, pair, shared }) =>
+                probe.challengePrivate(name, pair, shared),
+              reviewed,
+            ),
+          ).toBe('The reviewed V8 transfer does not match this catalog.');
+          expect(cloud.control.uploadedParts).toBe(0);
+          expect(cloud.control.slotAttempts).toBe(0);
+          await expect(
+            fresh.evaluate(
+              ({ name, pair }) => probe.resume(name, pair, 'wrong review'),
+              { name, pair },
+            ),
+          ).rejects.toThrow('The reviewed library changed.');
+        }
+        const grants = cloud.control.grants;
+        await fresh.evaluate(
+          ({ name, pair, shared }) => probe.resume(name, pair, shared),
+          reviewed,
+        );
+        expect(cloud.control.grants).toBeGreaterThan(grants);
+      }
       await lead.evaluate(({ pair, shared }) => probe.stage(pair, shared), {
         pair,
         shared: b.shared,
@@ -1693,14 +1747,34 @@ test('two frozen stations activate through the SDK and reopen in separate compil
         pair,
         shared: a.shared,
       });
+      await restart('lead', true);
+      expect(cloud.controls()).toEqual([]);
+      await lead.evaluate((shared) => probe.prepareUpload(shared), b.shared);
+      expect(cloud.controls()).toEqual(['b1']);
+      await restart('lead');
       const seed = await lead.evaluate(
         (shared) => probe.seed(shared),
         b.shared,
       );
+      const uploaded = cloud.control.uploadedParts;
+      await restart('lead');
+      expect(
+        await lead.evaluate((shared) => probe.seed(shared), b.shared),
+      ).toEqual(seed);
+      expect(cloud.control.uploadedParts).toBe(uploaded);
+      expect(cloud.control.slotAttempts).toBe(2);
+      await lead.evaluate(() => probe.ready());
+      await restart('peer');
       await peer.evaluate((seed) => probe.join(seed), seed);
+      await restart('peer');
+      await peer.evaluate(() => probe.ready());
+      await restart('peer');
+      expect(cloud.controls()).toEqual(['b1', 'c1']);
+      expect(cloud.control.slotAttempts).toBe(3);
+      await restart('lead');
       expect(await lead.evaluate(() => probe.activate())).toEqual(seed);
       expect(cloud.controls()).toEqual(['b1', 'c1', 'a1']);
-      await lead.evaluate(() => probe.pause());
+      await lead.close();
       await page.goto('/');
       await expect(
         page.getByText(/transfer has not been released for editing/i),
@@ -1709,12 +1783,11 @@ test('two frozen stations activate through the SDK and reopen in separate compil
         page.getByRole('textbox', { name: 'New note Markdown' }),
       ).toHaveCount(0);
       await page.goto('about:blank');
-      await lead.evaluate(({ name, pair }) => probe.resume(name, pair), {
-        name,
-        pair,
-      });
+      await restart('lead');
       const first = await lead.evaluate(() => probe.finish('lead'));
       expect(cloud.controls()).toEqual(['b1', 'c1', 'a1', 'r1']);
+      expect(cloud.control.slotAttempts).toBe(5);
+      expect(first.before).toEqual(initialLead);
       expect(first.after).toEqual(first.before);
       await lead.close();
       await page.goto('/');
@@ -1736,7 +1809,10 @@ test('two frozen stations activate through the SDK and reopen in separate compil
           timeout: 20000,
         })
         .toBe(false);
+      await restart('peer');
       const second = await peer.evaluate(() => probe.finish('peer'));
+      expect(cloud.control.slotAttempts).toBe(6);
+      expect(second.before).toEqual(initialPeer);
       expect(second.after).toEqual(second.before);
       expect(first.before.device.drafts).not.toEqual(
         second.before.device.drafts,

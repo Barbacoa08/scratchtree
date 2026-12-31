@@ -19,7 +19,7 @@ Use a shell with no Scratchtree environment variables or service credentials. In
 )
 ```
 
-Keep the fixture addresses unchanged. Playwright intercepts the synthetic sign-in, status, and storage requests. The two browser contexts hold separate IndexedDB stores, editor locks, and credentials. Playwright forwards the challenge and the peer's answer between operator pages. This test relay is absent from the distributed app.
+Keep the fixture addresses unchanged. Playwright intercepts the synthetic sign-in, status, and storage requests. The two browser contexts hold separate IndexedDB stores, editor locks, and credentials. Playwright forwards the challenge and the peer's answer between operator pages. The rehearsal closes and replaces operator pages after staging, preparation, publication, readiness, and activation. A restart uses the same profile, a fresh grant, the reviewed pair, and the shared fingerprint. It checks the private copy against the local transfer record. The test relay is absent from the distributed app.
 
 ## Test the desktop frontend
 
