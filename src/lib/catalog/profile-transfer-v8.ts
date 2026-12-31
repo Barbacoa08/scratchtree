@@ -163,12 +163,14 @@ function shared({ library }: BackupV8) {
 
 // A retry may follow a lost activation reply. Validate all copied rows,
 // including device recovery, before reporting the earlier copy as complete.
+// A caller writing a receipt must run the returned recheck inside the
+// Catalog write transaction. An inspection alone acquires no write lock.
 export async function verifyCopy(
   db: CatalogDatabase,
   m: Manifest,
   source: Transfer,
 ) {
-  const { backup, purges } = await readV8Profile(db, m);
+  const { backup, purges, recheck } = await readV8Profile(db, m);
   check(
     equal(shared(backup), shared(source.backup)) &&
       equal(backup.device, source.backup.device) &&
@@ -180,6 +182,7 @@ export async function verifyCopy(
       ),
     'The copied V8 data changed.',
   );
+  return recheck;
 }
 // V8 rejoin only applies a replacement against its original, unchanged
 // baseline. Carry the new branch as an unconfirmed operation. Never infer
@@ -241,12 +244,14 @@ export async function restoreProfile(
   db: CatalogDatabase,
   m: Manifest,
   name: string,
+  copy: Awaited<ReturnType<typeof readV8Profile>>,
   source: DetachedSource,
   current: () => void,
 ) {
   const { activation, transfer } = source;
   const target = disposable(name);
-  const { backup, purges } = await readV8Profile(db, m);
+  const { backup, purges } = copy;
+  await copy.recheck();
   const changed =
     !equal(shared(backup), shared(transfer.backup)) ||
     !equal(

@@ -435,6 +435,46 @@ test('rollback keeps a reconciled purge time even when shared note content has n
   });
   expect(outcome.purgedAt).toBe(456);
 });
+test('a separate interrupted archive appearing after the V8 scan stops rollback before any destination write', async ({
+  page,
+}) => {
+  const result = await page.evaluate(async () => {
+    await probe.seed();
+    const db = probe.catalog();
+    try {
+      const expected = await probe.transferV8Profile(db, probe.options());
+      // Add an archive marker as the fresh destination is reserved. This
+      // changes no note, revision, or receipt in the scanned manifest.
+      const marker = 'interrupted-work-v1:' + expected.epoch + ':late';
+      const table = db.table('manifest');
+      table.hook('creating', (key) => {
+        if (key === 'profile-companion-v1:' + probe.targetName)
+          void table.add({ key: marker });
+      });
+      const error = await probe
+        .rollbackV8Profile(db, {
+          ...probe.options(),
+          expected,
+          targetName: probe.targetName,
+        })
+        .then(
+          () => '',
+          (e) => e.message,
+        );
+      return {
+        error,
+        marker: !!(await table.get(marker)),
+        opened: await probe.ScratchtreeDatabase.exists(probe.targetName),
+      };
+    } finally {
+      db.close();
+    }
+  });
+  expect(result.marker).toBe(true);
+  expect(result.error).toContain('separate interrupted work archive');
+  expect(result.opened).toBe(false);
+});
+
 test('a rollback retry cannot overlook a late held input in its V8 copy', async ({
   page,
 }) => {

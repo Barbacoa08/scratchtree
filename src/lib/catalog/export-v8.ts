@@ -29,11 +29,14 @@ async function readV8(
 ) {
   const current = activeReader(db, { kind: 'local' }, expected);
   const manifest = await current();
-  if (destination === 'profile')
-    check(
-      !(await hasInterruptedArchive(db, manifest.profile)),
-      'This device has a separate interrupted work archive. Keep this profile and export the archive before planning a transfer.',
-    );
+  async function checkArchive() {
+    if (destination === 'profile')
+      check(
+        !(await hasInterruptedArchive(db, manifest.profile)),
+        'This device has a separate interrupted work archive. Keep this profile and export the archive before planning a transfer.',
+      );
+  }
+  await checkArchive();
   check(
     manifest.items <= MAX_V8_ITEMS &&
       manifest.drafts <= MAX_V8_DRAFTS &&
@@ -85,6 +88,7 @@ async function readV8(
     }
   }
   async function recheck() {
+    await checkArchive();
     check(
       JSON.stringify(await current()) === JSON.stringify(manifest),
       'Catalog changed.',
@@ -115,7 +119,9 @@ export async function exportV8(db: CatalogDatabase, expected: Binding) {
 
 // A detached V8 store can carry exact purge times alongside its envelope.
 // The portable file cannot, so never offer its ID-only serialization here.
+// A writer must call recheck inside its Catalog transaction before using
+// the scan. The paged read alone does not pin the generation.
 export async function readV8Profile(db: CatalogDatabase, expected: Binding) {
-  const { backup, purges } = await readV8(db, expected, 'profile');
-  return { backup, purges };
+  const { backup, purges, recheck } = await readV8(db, expected, 'profile');
+  return { backup, purges, recheck };
 }

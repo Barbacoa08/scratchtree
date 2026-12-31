@@ -1,5 +1,6 @@
 // Explicit test-profile handoff only. The caller closes the editor and signs
 // out through PersistentSession first. Neither operation opens a cloud cache.
+import { readV8Profile } from './export-v8';
 import { requireReservation } from './transfer-cleanup';
 import { disposableV8, storeTransferCompanion } from './profile-marker';
 import { uuid } from '../domain/validation';
@@ -86,7 +87,7 @@ export function transferV8Profile(
     if (current) {
       // A reply may have been lost after the atomic publication. Only
       // acknowledge that original copy, never replace a newer generation.
-      return db.transaction('rw', db.tables, async () => {
+      async function validateCopy() {
         if (reservation !== undefined)
           await requireReservation(db, reservation);
         const m = await activeCatalog(db);
@@ -95,7 +96,18 @@ export function transferV8Profile(
           m.epoch === row.epoch && m.revision === 0,
           'Catalog changed after transfer.',
         );
-        await verifyCopy(db, m, source.transfer);
+        return { m, row };
+      }
+      // A paged export can outlive an IndexedDB transaction. Verify the
+      // snapshot first, then pin that same generation for the receipt.
+      const recheck = await verifyCopy(
+        db,
+        (await validateCopy()).m,
+        source.transfer,
+      );
+      return db.transaction('rw', db.tables, async () => {
+        const { m, row } = await validateCopy();
+        await recheck();
         source.check();
         // An earlier transfer may predate editor companion records.
         await storeTransferCompanion(
@@ -195,6 +207,9 @@ export function rollbackV8Profile(
       }
       source.check();
     }
+    // Keep the long paged read outside the write lock. Recheck the exact
+    // manifest, outstanding work, and archives inside it before copying.
+    const copy = await readV8Profile(db, (await validate()).m);
     const fresh = await emptyDestination(targetName);
     if (fresh)
       await db.transaction('rw', db.tables, async () => {
@@ -203,7 +218,7 @@ export function rollbackV8Profile(
       });
     return db.transaction('rw', db.tables, async (lock) => {
       const { m, row } = await validate();
-      await restoreProfile(db, m, targetName, source, () => {
+      await restoreProfile(db, m, targetName, copy, source, () => {
         source.check();
         check(lock.active, 'Catalog changed during rollback.');
       });
