@@ -302,3 +302,29 @@ it('exports retained work while preserving a failed checkpoint and its retry', a
   controller.dispose();
   files.dispose();
 });
+
+it('keeps recovery reachable when checking a replacement fails and ignores late results from an old library', async () => {
+  const { files } = setup();
+  let state!: BrowserBackupState;
+  files.subscribe((value) => (state = value));
+  const first = Promise.withResolvers<RetiredLibrary[]>();
+  vi.mocked(retirementStatus).mockReturnValueOnce(
+    first.promise.then((copies) => ({ copies, cleanupPending: false })),
+  );
+  const late = files.discoverPreviousNotes();
+  await vi.waitFor(() => expect(retirementStatus).toHaveBeenCalledTimes(1));
+  files.bind(
+    { bound: { epoch: 'replacement', revision: 0 } } as CatalogSession,
+    vi.fn(),
+  );
+  expect(state.previousCheck).toBe('pending');
+  vi.mocked(retirementStatus).mockRejectedValueOnce(Error('unavailable'));
+  await expect(files.discoverPreviousNotes()).rejects.toThrow('unavailable');
+  first.resolve([]);
+  await late;
+  expect(state.previousCheck).toBe('failed');
+  await files.discoverPreviousNotes();
+  expect(state.previousCheck).toBeUndefined();
+  expect(state.hasPreviousNotes).toBe(true);
+  files.dispose();
+});

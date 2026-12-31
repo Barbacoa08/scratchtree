@@ -899,6 +899,7 @@ test('a different account cannot start catalog sync for a detached library @nati
 });
 
 async function copy(p: Page, previous = false) {
+  if (previous) await button(p, 'Restore backup').click();
   await button(
     p,
     previous ? 'Prepare previous notes' : 'Export backup',
@@ -910,11 +911,15 @@ async function copy(p: Page, previous = false) {
       exact: true,
     })
     .click();
-  return readFile(await (await done).path());
+  const file = await readFile(await (await done).path());
+  if (previous) await p.keyboard.press('Escape');
+  return file;
 }
 async function restoreCopy(page: Page, file: Buffer) {
   const choose = page.waitForEvent('filechooser');
   await button(page, 'Restore backup').click();
+  if (await button(page, 'Choose backup file').isVisible())
+    await button(page, 'Choose backup file').click();
   await (
     await choose
   ).setFiles({
@@ -972,11 +977,18 @@ test('a confirmed backup replaces linked notes and fences offline edits on the o
     await expect(notice).toBeInViewport();
     await other.reload();
     await expect(notice).toBeInViewport();
+    const previous = button(other, 'Previous notes');
+    await previous.press('Enter');
+    await expect(
+      other.getByRole('heading', { name: 'Previous notes' }),
+    ).toBeFocused();
+    await other.keyboard.press('Escape');
+    await expect(previous).toBeFocused();
     await button(other, 'Dismiss replacement notice').click();
-    await expect(button(other, 'Prepare previous notes')).toBeFocused();
+    await expect(button(other, 'Restore backup')).toBeFocused();
     await other.reload();
     await expect(saved(other, 'From the backup')).toBeVisible();
-    await expect(button(other, 'Prepare previous notes')).toBeVisible();
+    await expect(button(other, 'Prepare previous notes')).toHaveCount(0);
     await expect(notice).toHaveCount(0);
     expect(await copy(other, true)).toEqual(old);
     await save(other, 'Saved after replacement');
@@ -1025,10 +1037,12 @@ test('an offline replacement loses a race safely and the exact restored copy can
     const detached = await copy(page);
     await page.reload();
     await expect(saved(page, 'Private after restore')).toBeVisible();
+    await button(page, 'Restore backup').click();
     await button(page, 'Prepare previous notes').click();
     await expect(
       page.getByRole('link', { name: 'Download previous notes' }),
     ).toBeVisible();
+    await page.keyboard.press('Escape');
     await save(peer, 'Newer remote note');
     await expect
       .poll(async () => (await cloud.port.head())?.revision, { timeout: 15000 })

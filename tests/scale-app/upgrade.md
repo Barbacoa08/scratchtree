@@ -116,7 +116,7 @@ Before committing to open the editors, an immediate reversal needs two unchanged
 
 An interrupted local submission or edit might already have committed. Save the recovery file, check it, and archive only that review. The original commands are never replayed automatically. If the complete batch would exceed the regular 32 MiB recovery budget, the editor keeps the whole batch in a separate private archive on this device. Invalid input, a changed review, a receipt conflict, or a failed write leaves the holds in place.
 
-**Export interrupted work** appears beside the backup controls when that separate archive exists. Save both the backup and the separate archive. On desktop, the suggested archive name is `scratchtree-interrupted-archive.json`. The archive is readable JSON for manual recovery. It stays on this device across replacements and is excluded from sync and ordinary backups. It cannot be imported as a backup. A reverse profile transfer stops if this archive exists. Keep the original profile. Before changing the command or profile shape, verify the version 1 archive remains exportable, including older holds.
+Open **Restore backup** to find **Export interrupted work** when that separate archive exists. Save both the backup and the separate archive. On desktop, the suggested archive name is `scratchtree-interrupted-archive.json`. The archive is readable JSON for manual recovery. It stays on this device across replacements and is excluded from sync and ordinary backups. It cannot be imported as a backup. A reverse profile transfer stops if this archive exists. Keep the original profile. Before changing the command or profile shape, verify the version 1 archive remains exportable, including older holds.
 
 ## Release boundary
 

@@ -11,6 +11,7 @@ test('View Storage is informational and returns focus without duplicating backup
       authenticated: true,
     }),
   );
+  await page.getByRole('button', { name: 'Show Help & support' }).click();
   const trigger = page.getByRole('button', {
     name: 'View Storage',
     exact: true,
@@ -71,7 +72,9 @@ test('dismissal applies to the current stage, with permanent full and paused not
     const message = page.getByRole('status').filter({ hasText: text });
     await expect(message).toBeVisible();
     await dismiss.click();
-    await expect(trigger).toBeFocused();
+    await expect(
+      page.getByRole('button', { name: 'Show Help & support' }),
+    ).toBeFocused();
     await measure(page, amount + 1, amount + 1);
     await expect(message).toHaveCount(0);
     await expect(dismiss).toHaveCount(0);
@@ -203,7 +206,45 @@ test('local size, confirmed cloud use, and minimum reduction are distinct at nar
       authenticated: false,
     }),
   );
+  await page.getByRole('button', { name: 'Show Help & support' }).click();
   await page.getByRole('button', { name: 'View Storage' }).click();
   await expect(dialog).not.toContainText('35.8 MB');
   await expect(dialog).toContainText('Sign in to see cloud use');
+});
+
+test('Help groups library actions, tracks sign-in and returns focus if the panel collapses', async ({
+  page,
+}) => {
+  await page.goto('/?fixture&authFixture=staging');
+  const b = (name: string) => page.getByRole('button', { name, exact: true });
+  await b('Sign in').waitFor();
+  const nav = page.locator('.sidebar');
+  await expect(
+    nav.getByRole('button', {
+      name: /View Storage|Sync account|Account & plan/,
+    }),
+  ).toHaveCount(0);
+  await b('Show Help & support').click();
+  const help = page.locator('#workspace-help');
+  await expect(help.getByRole('heading', { name: 'Library' })).toBeVisible();
+  await expect(b('Storage history')).toBeVisible();
+  await expect(b('Account & plan')).toHaveCount(0);
+  await page.evaluate(() =>
+    (window as any).authUiFixture.setAuth({
+      phase: 'signed-in',
+      authenticated: true,
+    }),
+  );
+  await expect(
+    help.getByRole('button', { name: 'Account & plan' }),
+  ).toBeVisible();
+  const trigger = help.getByRole('button', { name: 'View Storage' });
+  await trigger.press('Enter');
+  await expect(
+    page.getByRole('dialog', { name: 'View Storage' }),
+  ).toBeVisible();
+  await page.setViewportSize({ width: 860, height: 640 });
+  await expect(help).toBeHidden();
+  await page.keyboard.press('Escape');
+  await expect(b('Show Help & support')).toBeFocused();
 });

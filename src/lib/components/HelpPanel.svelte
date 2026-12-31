@@ -13,11 +13,15 @@
   let {
     visible,
     blocked,
+    onstorage,
+    onaccount,
     onactive,
     onopen,
   }: {
     visible: boolean;
     blocked: boolean;
+    onstorage?: (source: HTMLButtonElement) => void;
+    onaccount?: (source: HTMLButtonElement) => void;
     onactive: (active: boolean) => void;
     onopen: (source: HTMLElement, target: DiagnosticTarget) => void;
   } = $props();
@@ -120,7 +124,34 @@
       {#if running}<span>Stop</span>{/if}
     </button>
   </section>
-  <div class="privacy">
+  {#if onstorage || onaccount}
+    <div class="library destinations">
+      <h3>Library</h3>
+      {#if onstorage}
+        <button
+          aria-haspopup="dialog"
+          disabled={blocked}
+          onclick={(e) => onstorage?.(e.currentTarget)}
+        >
+          <Icon name="storage" /><span>View Storage</span><Icon
+            name="chevron"
+          />
+        </button>
+      {/if}
+      {#if onaccount}
+        <button
+          aria-haspopup="dialog"
+          disabled={blocked}
+          onclick={(e) => onaccount?.(e.currentTarget)}
+        >
+          <Icon name="account" /><span>Account &amp; plan</span><Icon
+            name="chevron"
+          />
+        </button>
+      {/if}
+    </div>
+  {/if}
+  <div class="privacy destinations">
     <h3>Privacy &amp; diagnostics</h3>
     {#each diagnosticPages as [label, icon]}
       <button
@@ -245,7 +276,10 @@
     justify-content: space-between;
     gap: 0.2rem;
   }
-  .privacy {
+  .library.destinations {
+    margin-bottom: 0.18rem;
+  }
+  .destinations {
     display: grid;
     gap: 0.375rem;
     margin: var(--gap) 0 1rem;
@@ -257,7 +291,7 @@
     font-size: 0.875rem;
     margin: 0 0 0.2rem;
   }
-  .privacy button {
+  .destinations button {
     display: flex;
     align-items: center;
     gap: 0.55rem;
@@ -267,15 +301,15 @@
     border-radius: 5px;
     font-weight: 500;
   }
-  .privacy span {
+  .destinations span {
     flex: 1;
   }
-  .privacy :global(svg) {
+  .destinations :global(svg) {
     width: 1.06rem;
     height: 1.06rem;
     flex: none;
   }
-  .privacy :global(svg:last-child) {
+  .destinations :global(svg:last-child) {
     width: 0.8rem;
     color: var(--secondary);
   }

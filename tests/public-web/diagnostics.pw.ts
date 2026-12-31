@@ -21,7 +21,7 @@ test('offline editor offers local totals without analytics and keeps diagnostics
   await button('Sharing preferences').click();
   await expect(page.getByRole('switch').first()).not.toBeChecked();
   await button('Done').click();
-  await button('Storage').click();
+  await button('Storage history').click();
   const dialog = page.getByRole('dialog');
   await expect(dialog.getByText('13 B', { exact: true })).toBeVisible();
   await expect(dialog.getByText('Estimated backup size')).toBeVisible();

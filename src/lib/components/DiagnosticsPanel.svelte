@@ -215,7 +215,7 @@
     session = typeof target === 'string' ? undefined : target;
     page = typeof target === 'string' ? target : 'Session results';
     confirming = false;
-    if (page === 'Storage') sample();
+    if (page === 'Storage history') sample();
     if (content) content.scrollTop = 0;
     if (opened)
       void focus(page === 'History' ? '#session-history' : 'header button');
@@ -471,7 +471,7 @@
               }}>Clear history</button
             >
           {/if}
-        {:else if page === 'Storage'}
+        {:else if page === 'Storage history'}
           <DiagnosticStorage readings={view.readings} today={view.today} />
         {:else}
           {#key generation}{#key authenticated}

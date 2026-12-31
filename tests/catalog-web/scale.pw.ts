@@ -17,6 +17,7 @@ async function digest(file: string) {
   return { bytes, hash: hash.digest('hex') };
 }
 async function exportFile(p: Page, previous = false) {
+  if (previous) await button(p, 'Restore backup').click();
   await button(
     p,
     previous ? 'Prepare previous notes' : 'Export backup',

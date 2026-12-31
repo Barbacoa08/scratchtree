@@ -9,10 +9,11 @@ const id = (n: number) =>
 const button = (p: Page, name: string) =>
   p.getByRole('button', { name, exact: true });
 
-async function select(page: Page, value: BackupV8) {
+async function select(page: Page, value: BackupV8, retained = false) {
+  if (retained) await button(page, 'Restore backup').click();
   const [chooser] = await Promise.all([
     page.waitForEvent('filechooser'),
-    button(page, 'Restore backup').click(),
+    button(page, retained ? 'Choose backup file' : 'Restore backup').click(),
   ]);
   await chooser.setFiles({
     name: 'trees.json',
@@ -101,7 +102,7 @@ test('V8 at 20,000 distinct trees and group members opens, edits, exports, and r
   await expect(edit).toHaveCount(0, { timeout: 20000 });
   await expect(card).toContainText('Edited child 🌱', { timeout: 20000 });
   items.push(item({ id: id(count), position: count * 3 + 7 }));
-  await select(page, value);
+  await select(page, value, true);
   await expect(page.getByRole('alert').first()).toBeVisible({ timeout: 20000 });
   await expect(replace).toHaveCount(0);
   items.pop();

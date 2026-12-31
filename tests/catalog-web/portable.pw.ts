@@ -1,14 +1,12 @@
 import { test, expect } from '@playwright/test';
 import { readFile } from 'node:fs/promises';
-import { installCatalogProbe } from '../fixtures/catalog-probe';
-import { backupFixture, validateBackup } from '../fixtures/backup';
+import { backupFixture } from '../fixtures/backup';
 import { item } from '../fixtures/items';
 
-declare const probe: typeof import('../fixtures/restore-v8');
 const id = (i: number) =>
   'ACBF0000-0000-4000-8000-' + String(i).padStart(12, '0');
 
-test('V8 returns from the edited catalog to an ordinary local repository after reopen', async ({
+test('a V8 import can be edited and carried to a fresh profile using the current backup', async ({
   page,
   browser,
   baseURL,
@@ -97,7 +95,8 @@ test('V8 returns from the edited catalog to an ordinary local repository after r
   const button = (name: string) =>
     page.getByRole('button', { name, exact: true });
   await page.goto('/');
-  await expect(button('Export V8 backup')).toBeVisible();
+  await expect(button('Export backup')).toBeVisible();
+  await expect(button('Export V8 backup')).toHaveCount(0);
   const [chooser] = await Promise.all([
     page.waitForEvent('filechooser'),
     button('Restore backup').click(),
@@ -117,104 +116,110 @@ test('V8 returns from the edited catalog to an ordinary local repository after r
   await page
     .getByRole('textbox', { name: 'New note Markdown' })
     .fill('New draft 雪');
-  await button('Export V8 backup').click();
+  await button('Export backup').click();
   const [download] = await Promise.all([
     page.waitForEvent('download'),
-    page.getByRole('link', { name: 'Download V8 backup', exact: true }).click(),
+    page.getByRole('link', { name: 'Download backup', exact: true }).click(),
   ]);
-  expect(download.suggestedFilename()).toMatch(/\.json$/);
-  const text = await readFile(await download.path(), 'utf8');
-  const backup = validateBackup(text);
-  if ('code' in backup) throw Error(backup.message);
-  expect(backup.library).toEqual({
-    ...original.library,
-    items: [
-      {
-        ...original.library.items[0],
-        markdown: 'Changed **tree** 🌱',
-        updatedAt: expect.any(Number),
-      },
-      ...original.library.items.slice(1),
-    ],
+  expect(download.suggestedFilename()).toMatch(/\.jsonl$/);
+  const bytes = await readFile(await download.path());
+  const rows = bytes
+    .toString()
+    .trimEnd()
+    .split('\n')
+    .map((line) => JSON.parse(line));
+  expect(rows[0][2]).toEqual({
+    groups: original.library.groups,
+    undoDeleteIds: original.device.undoDeleteIds,
   });
-  expect(backup.device).toEqual({
-    ...original.device,
-    drafts: [
-      {
-        key: 'compose',
-        markdown: 'New draft 雪',
-        updatedAt: expect.any(Number),
-        revision: expect.any(Number),
-      },
-      original.device.drafts[1],
-    ],
-  });
-  expect(backup.device.drafts[0].revision).toBeGreaterThan(1);
-  const ordinary = await browser.newPage({ baseURL });
+  expect(rows).toContainEqual([
+    'item',
+    {
+      ...original.library.items[0],
+      markdown: 'Changed **tree** 🌱',
+      updatedAt: expect.any(Number),
+    },
+  ]);
+  for (const note of original.library.items.slice(1))
+    expect(rows).toContainEqual(['item', note]);
+  expect(rows).toContainEqual([
+    'draft',
+    {
+      key: 'compose',
+      markdown: 'New draft 雪',
+      updatedAt: expect.any(Number),
+      revision: expect.any(Number),
+    },
+  ]);
+  expect(rows).toContainEqual(['draft', original.device.drafts[1]]);
+  expect(rows).toContainEqual(['purge', id(6), 0]);
+  for (const entry of original.device.recovery)
+    expect(rows).toContainEqual(['recovery', entry]);
+  const draft = rows.find(
+    ([kind, value]) => kind === 'draft' && value.key === 'compose',
+  );
+  expect(draft?.[1].revision).toBeGreaterThan(1);
+  const other = await browser.newPage({ baseURL });
   try {
-    await ordinary.clock.setFixedTime(now);
-    await installCatalogProbe(ordinary, './restore-v8.ts');
-    // WebKit also routes blob: requests. Let it read the real V8 download.
-    await ordinary.route(/^blob:/, (route) => route.continue());
-    const restored = await ordinary.evaluate(
-      (file) => probe.restoreV8(file),
-      text,
-    );
-    // The file preserves sparse positions. The ordinary repository stores
-    // sibling order and assigns contiguous ranks when it reads that order.
-    expect(restored.library).toEqual({
-      ...backup.library,
-      items: backup.library.items.map((note, i) => ({
-        ...note,
-        position: [0, 0, 1, 0][i],
-      })),
+    await other.clock.setFixedTime(now);
+    await other.goto('/');
+    const [restore] = await Promise.all([
+      other.waitForEvent('filechooser'),
+      other
+        .getByRole('button', { name: 'Restore backup', exact: true })
+        .click(),
+    ]);
+    await restore.setFiles({
+      name: download.suggestedFilename(),
+      mimeType: 'application/x-ndjson',
+      buffer: bytes,
     });
-    expect(restored.device).toEqual(backup.device);
+    await other
+      .getByRole('button', { name: 'Replace library', exact: true })
+      .click();
+    await expect(
+      other.locator('article[data-entry-id="' + id(1) + '"]'),
+    ).toContainText('Changed tree 🌱');
+    await expect(
+      other.getByRole('textbox', { name: 'New note Markdown' }),
+    ).toHaveText('New draft 雪');
+    await other
+      .getByRole('button', { name: 'Export backup', exact: true })
+      .click();
+    const [roundTrip] = await Promise.all([
+      other.waitForEvent('download'),
+      other.getByRole('link', { name: 'Download backup', exact: true }).click(),
+    ]);
+    expect(await readFile(await roundTrip.path())).toEqual(bytes);
   } finally {
-    await ordinary.close();
+    await other.close();
   }
 });
 
-for (const first of ['V8 backup', 'backup']) {
-  test(`a failed V8 checkpoint only invalidates the previous V8 download after preparing ${first}`, async ({
-    page,
-  }) => {
-    await page.goto('/');
-    const action = (name: string) =>
-      page.getByRole('button', { name, exact: true });
-    const editor = page.getByRole('textbox', { name: 'New note Markdown' });
-    await editor.fill('Initial');
-    await action('Export ' + first).click();
-    const link = page.getByRole('link', {
-      name: 'Download ' + first,
-      exact: true,
-    });
-    await expect(link).toBeVisible();
-    const url = await link.getAttribute('href');
-    const revoked = await page.evaluateHandle(() => {
-      const urls: string[] = [];
-      const revoke = URL.revokeObjectURL;
-      URL.revokeObjectURL = (address) => {
-        urls.push(address);
-        revoke(address);
-      };
-      const put = IDBObjectStore.prototype.put;
-      IDBObjectStore.prototype.put = function (value, ...args) {
-        if (this.name === 'drafts') throw Error('Injected checkpoint failure');
-        return put.call(this, value, ...args);
-      };
-      return urls;
-    });
-    await editor.fill('Newer draft');
-    await action('Export V8 backup').click();
-    await expect(page.getByRole('alert').first()).toBeVisible();
-    await expect(editor).toHaveText('Newer draft');
-    await expect(
-      page.getByRole('link', { name: 'Download V8 backup' }),
-    ).toHaveCount(0);
-    if (first === 'backup') await expect(link).toHaveAttribute('href', url!);
-    expect((await revoked.jsonValue()).includes(url!)).toBe(
-      first === 'V8 backup',
-    );
+test('a failed export checkpoint preserves the current download and newer draft', async ({
+  page,
+}) => {
+  await page.goto('/');
+  const action = page.getByRole('button', {
+    name: 'Export backup',
+    exact: true,
   });
-}
+  const editor = page.getByRole('textbox', { name: 'New note Markdown' });
+  await editor.fill('Initial');
+  await action.click();
+  const link = page.getByRole('link', { name: 'Download backup', exact: true });
+  await expect(link).toBeVisible();
+  const url = await link.getAttribute('href');
+  await page.evaluate(() => {
+    const put = IDBObjectStore.prototype.put;
+    IDBObjectStore.prototype.put = function (value, ...args) {
+      if (this.name === 'drafts') throw Error('Injected checkpoint failure');
+      return put.call(this, value, ...args);
+    };
+  });
+  await editor.fill('Newer draft');
+  await action.click();
+  await expect(page.getByRole('alert').first()).toBeVisible();
+  await expect(editor).toHaveText('Newer draft');
+  await expect(link).toHaveAttribute('href', url!);
+});

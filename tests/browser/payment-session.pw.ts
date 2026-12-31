@@ -258,6 +258,9 @@ test('a Paddle link cannot resume a different Scratchtree checkout, even on relo
     await page.goto(payment + query);
     for (let load = 0; load < 2; load++) {
       if (load) await page.reload();
+      await expect(page.getByRole('status')).toContainText(
+        'Help & support → Account & plan',
+      );
       await expect(page.getByRole('status')).toContainText('Sync account');
       await expect(page.getByText(session.email)).toHaveCount(0);
       await expect(page.locator('#checkout')).toBeHidden();

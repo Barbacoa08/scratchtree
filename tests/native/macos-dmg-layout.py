@@ -41,6 +41,7 @@ with DSStore.open(str(mount / ".DS_Store"), "r") as layout:
     )
     require(bounds is not None, "Finder window bounds are invalid")
     width, height = map(int, bounds.groups())
+    require((width, height) == (652, 369), "Unexpected installer window size")
     icons = layout["."]["icvp"]
     require(
         icons["backgroundType"] == 2 and icons["backgroundImageAlias"],
@@ -59,8 +60,8 @@ with DSStore.open(str(mount / ".DS_Store"), "r") as layout:
 tiff = subprocess.check_output(["/usr/bin/tiffutil", "-info", str(background)], text=True)
 images = re.findall(r"Image Width: (\d+) Image Length: (\d+)", tiff)
 require(
-    [(int(w), int(h)) for w, h in images] == [(width, height), (width * 2, height * 2)],
-    "Background must match the Finder window at both display scales",
+    [(int(w), int(h)) for w, h in images] == [(900, 550), (1800, 1100)],
+    "Expected extended artwork at both display scales",
 )
 
 print("Mounted DMG layout and Applications link verified")

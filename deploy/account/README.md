@@ -117,11 +117,11 @@ For an accelerated Sandbox renewal, select the existing paid synthetic subscript
 
 Scheduled email is off by default. For an authorized test, set these values in the staging site’s protected Functions environment.
 
-| Environment variable                | Value                                                                                                                                                           |
-| ----------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `SCRATCHTREE_REMINDER_TEST_SUBJECT` | One exact synthetic Dexie subject, also listed in `SCRATCHTREE_STAGING_SUBJECTS`. Sign in and open **Sync account** to bind the verified account address.       |
-| `SCRATCHTREE_REMINDER_TEST_KIND`    | `renewal-failed` for the first failure, or `renewal-final` for a final warning within the last 24 hours of grace. Select only the notice approved for the test. |
-| `SCRATCHTREE_REMINDER_RESEND_KEY`   | Sending-only Resend key restricted to the verified `mail.scratchtree.barbajoe.tech` domain.                                                                     |
+| Environment variable                | Value                                                                                                                                                                                                    |
+| ----------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `SCRATCHTREE_REMINDER_TEST_SUBJECT` | One exact synthetic Dexie subject, also listed in `SCRATCHTREE_STAGING_SUBJECTS`. Sign in and open **Help & support → Account & plan** (formerly **Sync account**) to bind the verified account address. |
+| `SCRATCHTREE_REMINDER_TEST_KIND`    | `renewal-failed` for the first failure, or `renewal-final` for a final warning within the last 24 hours of grace. Select only the notice approved for the test.                                          |
+| `SCRATCHTREE_REMINDER_RESEND_KEY`   | Sending-only Resend key restricted to the verified `mail.scratchtree.barbajoe.tech` domain.                                                                                                              |
 
 The worker confirms an active grace deadline, the exact Sandbox customer and account address, and that the matching renewal is still unpaid. The staging adapter labels the message and sends only to `support@barbajoe.tech` from `Scratchtree <notifications@mail.scratchtree.barbajoe.tech>`, with the support mailbox as Reply-To. The conditional `jobs/billing-reminder-staging-v1` receipt allows one accepted email across the staging site, including across changes to the selected subject or reminder kind. The receipt stores the provider message ID. Check the corresponding delivery event in Resend to confirm receipt by the destination mail server.
 

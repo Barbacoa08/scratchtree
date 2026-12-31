@@ -2,6 +2,9 @@ import AppKit
 
 // Finder draws the window chrome, the file icons, and their names.
 let size = NSSize(width: 652, height: 369)
+// A Finder tab may inherit a wider or taller window. Keep the normal layout
+// fixed and fade the extra artwork into Finder's white background.
+let canvas = NSSize(width: 900, height: 550)
 let appX = 177
 let applicationsX = 475
 let iconY = 215
@@ -81,8 +84,8 @@ func drawArrow() {
 }
 
 func render(scale: Int, to url: URL) throws {
-    let width = Int(size.width) * scale
-    let height = Int(size.height) * scale
+    let width = Int(canvas.width) * scale
+    let height = Int(canvas.height) * scale
     let bitmap = NSBitmapImageRep(
         bitmapDataPlanes: nil, pixelsWide: width, pixelsHigh: height,
         bitsPerSample: 8, samplesPerPixel: 4, hasAlpha: true, isPlanar: false,
@@ -97,7 +100,7 @@ func render(scale: Int, to url: URL) throws {
     NSGraphicsContext.current = NSGraphicsContext(cgContext: context, flipped: true)
     // Finder draws dark filenames over a custom picture, including in Dark appearance.
     let gradient = NSGradient(colors: [color(0xf9fafb), color(0xecf2fa), color(0xd7e4f3)])!
-    gradient.draw(in: NSRect(origin: .zero, size: size), angle: 42)
+    gradient.draw(in: NSRect(origin: .zero, size: canvas), angle: 42)
     let blueFade = NSGradient(colors: [
         color(0x98bee7, opacity: 0.83),
         color(0xb1cdeb, opacity: 0.64),
@@ -106,6 +109,11 @@ func render(scale: Int, to url: URL) throws {
     let corner = NSPoint(x: 646, y: 369)
     blueFade.draw(fromCenter: corner, radius: 0, toCenter: corner, radius: 258, options: [])
     drawRoots()
+    let fade = NSGradient(starting: .white.withAlphaComponent(0), ending: .white)!
+    fade.draw(from: NSPoint(x: size.width + 24, y: 0),
+              to: NSPoint(x: canvas.width - 1, y: 0), options: [.drawsAfterEndingLocation])
+    fade.draw(from: NSPoint(x: 0, y: size.height + 23),
+              to: NSPoint(x: 0, y: canvas.height - 1), options: [.drawsAfterEndingLocation])
     drawInstruction()
     drawArrow()
     NSGraphicsContext.restoreGraphicsState()

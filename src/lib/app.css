@@ -1124,7 +1124,8 @@ kbd {
 [aria-expanded='true'] > .disclosure-chevron {
   transform: rotate(90deg);
 }
-.backup-actions button {
+.backup-actions > button,
+.workspace-history-actions > button {
   display: flex;
   align-items: center;
   gap: 0.4rem;
@@ -1787,7 +1788,8 @@ main:has(.workspace) .sidebar {
   height: 1.125rem;
 }
 .sidebar .tree-navigation .root-link,
-.sidebar .backup-actions button {
+.sidebar .backup-actions > button,
+.sidebar .workspace-history-actions > button {
   padding-left: calc(24px + 2px);
   gap: 0.3rem;
   border-color: transparent;

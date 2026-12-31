@@ -3,7 +3,7 @@ import type { Troubleshooting } from '../diagnostics/model';
 export const diagnosticPages = [
   ['Sharing preferences', 'shield'],
   ['History', 'history'],
-  ['Storage', 'storage'],
+  ['Storage history', 'storage'],
   ['Contact support', 'message'],
 ] as const;
 
