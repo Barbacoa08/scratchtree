@@ -3,12 +3,20 @@ import type { Profile } from './database';
 import { catalogFiles } from './browser-files';
 import { stageLibrary, reclaimInterruptedTransfers } from './transfer';
 import { resumeRetiredPrune } from './transfer-prune';
+import {
+  catalogIdentityName,
+  isPublicationName,
+} from './cloud-publication-names';
 import { sweepLocalCatalog } from './retention';
 import { openCatalogProfile } from './workspace';
 
-// Only explicit disposable catalog builds import this entry. It never reads
-// an existing release profile, starts sync, or migrates a user's library.
-export async function openLocalCatalog(signal: AbortSignal) {
+import type { syncProfile } from '../sync/sync-profile';
+// Explicit disposable builds only. Never infer permission to open a release
+// profile from the presence of a sign-in or a previous database.
+export async function openLocalCatalog(
+  signal: AbortSignal,
+  account: typeof syncProfile = null,
+) {
   let saveFile;
   if (import.meta.env.MODE === 'native-catalog') {
     const { getIdentifier } = await import('@tauri-apps/api/app');
@@ -22,12 +30,22 @@ export async function openLocalCatalog(signal: AbortSignal) {
     saveFile = saveNativeCatalog;
   } else if (location.hostname !== '127.0.0.1')
     throw Error('This build requires a disposable loopback origin.');
-  const name = 'scratchtree-synthetic-catalog-editor';
+  const name =
+    'scratchtree-synthetic-catalog-editor' +
+    (account ? '-' + account.policy.id : '');
+  const issuer = account ? new URL(account.databaseUrl).hostname : undefined;
   if (
     import.meta.env.MODE === 'public-web-catalog' &&
     (!indexedDB.databases ||
       (await indexedDB.databases()).some(
-        (db) => db.name !== name && db.name?.startsWith('scratchtree-'),
+        (db) =>
+          db.name !== name &&
+          db.name?.startsWith('scratchtree-') &&
+          !(
+            issuer &&
+            (db.name === catalogIdentityName(issuer) ||
+              isPublicationName(db.name, issuer))
+          ),
       ))
   )
     throw Error('Open this test build on a separate browser origin.');
@@ -55,21 +73,24 @@ export async function openLocalCatalog(signal: AbortSignal) {
       );
     }
     try {
-      await sweepLocalCatalog(db, signal);
+      if (
+        !account ||
+        !(
+          await db
+            .table('manifest')
+            .bulkGet(['catalog-session-v1', 'catalog-account-v1'])
+        ).some(Boolean)
+      )
+        await sweepLocalCatalog(db, signal);
     } catch {
       signal.throwIfAborted();
       console.warn('Local Trash cleanup failed. It will retry on reopen.');
     }
     signal.throwIfAborted();
-    const { workspace, index } = await openCatalogProfile(
-      db,
-      profile,
-      backup,
-      signal,
-    );
+    const binding = await openCatalogProfile(db, profile, backup, signal);
     // A failed build is retried on demand. Opening the composer does not wait
     // for the body of every note to be indexed.
-    void index.build().catch(() => {});
+    void binding.index.build().catch(() => {});
     // Resume only after binding the editor. Aborting or closing the workspace
     // leaves the next batch for a later open.
     void resumeRetiredPrune(db, profile, signal)
@@ -83,7 +104,16 @@ export async function openLocalCatalog(signal: AbortSignal) {
             'Previous notes cleanup failed. It will retry on reopen.',
           );
       });
-    return workspace;
+    if (account) {
+      try {
+        const { attachCatalogAccount } = await import('./cloud-account');
+        return await attachCatalogAccount(db, binding, account, signal);
+      } catch (e) {
+        binding.workspace.close();
+        throw e;
+      }
+    }
+    return binding.workspace;
   } catch (error) {
     backup.dispose();
     db.close();

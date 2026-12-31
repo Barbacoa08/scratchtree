@@ -10,6 +10,7 @@
     supportFallback = false,
     browser = false,
     staged = false,
+    catalog = false,
   }: {
     auth: AuthPort;
     value: AuthState;
@@ -17,6 +18,7 @@
     supportFallback?: boolean;
     browser?: boolean;
     staged?: boolean;
+    catalog?: boolean;
   } = $props();
   let supportError = $state(false);
   async function openSupport() {
@@ -143,6 +145,7 @@
   class="auth-dialog account-dialog sign-in"
   use:mount
   aria-labelledby="auth-title"
+  aria-describedby={value.join ? 'join-counts join-policy' : undefined}
   onkeydown={keydown}
   oncancel={(e) => {
     e.preventDefault();
@@ -247,17 +250,26 @@
           Preparing sign-in…
         </p>{/if}
       {#if value.join}
-        <p>
+        <p id="join-counts">
           {browser
             ? 'This browser'
             : supportFallback
               ? 'This device'
               : 'This Mac'} has
-          {value.join.localNotes} notes. Synced notes: {value.join.cloudNotes}.
+          {value.join.localNotes}
+          {value.join.localNotes === 1 ? 'note' : 'notes'}. Synced notes: {value
+            .join.cloudNotes}.
         </p>
-        <p>
-          Both sets of notes will sync to your account. If a note is in both
-          sets, the most recently changed version is kept.
+        <p id="join-policy">
+          {#if catalog}
+            Both sets will be combined here. If both have a copy of the same
+            note, the latest saved edit wins. The synced copy wins a tie. Sync
+            pauses if the combined notes exceed 36 MB. You can keep writing
+            locally.
+          {:else}
+            Both sets of notes will sync to your account. If a note is in both
+            sets, the most recently changed version is kept.
+          {/if}
         </p>
       {/if}
       {#if supportFallback}

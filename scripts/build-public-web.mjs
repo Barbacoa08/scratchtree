@@ -2,12 +2,19 @@ import { createHash } from 'node:crypto';
 import { readFileSync, readdirSync, unlinkSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { connectPolicy, diagnosticsConfig } from './diagnostics.mjs';
-import { liveSyncConfig, stagingSyncConfig } from './staging-sync.mjs';
+import {
+  catalogSyncConfig,
+  liveSyncConfig,
+  stagingSyncConfig,
+} from './staging-sync.mjs';
 
 const output = resolve(process.argv[2] ?? 'public-web-dist');
-const mode = JSON.parse(
+const version = JSON.parse(
   readFileSync(join(output, '_app/version.json'), 'utf8'),
 ).version;
+const mode = /^public-web-catalog\.[a-f0-9]{64}$/.test(version)
+  ? 'public-web-catalog'
+  : version;
 if (
   ![
     'public-web',
@@ -19,12 +26,17 @@ if (
   throw new Error('Expected an editor build.');
 const catalog = mode === 'public-web-catalog';
 const workerFile = catalog ? 'catalog-worker.js' : 'offline-worker.js';
-const staging =
-  mode === 'public-web-staging' ? stagingSyncConfig(process.env) : null;
+const staging = catalog
+  ? catalogSyncConfig(process.env)
+  : mode === 'public-web-staging'
+    ? stagingSyncConfig(process.env)
+    : null;
 if (mode === 'public-web-staging' && !staging)
   throw new Error('The staging editor requires staging service URLs.');
 const account =
   mode === 'public-web-sync' ? liveSyncConfig(process.env) : staging;
+if (catalog && version !== (account ? mode + '.' + account.policy.id : mode))
+  throw Error('Catalog policy changed after compilation. Rebuild the editor.');
 const digest = (bytes) => createHash('sha256').update(bytes).digest('hex');
 const immutable = '_app/immutable';
 const shell = join(output, 'index.html');
@@ -63,7 +75,7 @@ if (account) {
   const socket = account.databaseUrl.replace('https:', 'wss:');
   headers = headers.replace(
     "connect-src 'self';",
-    `connect-src 'self' ${account.databaseUrl} ${socket} ${account.accountUrl};`,
+    `connect-src 'self' ${account.databaseUrl}${catalog ? ' ' + account.accountUrl : ' ' + socket + ' ' + account.accountUrl};`,
   );
 }
 const reporting =

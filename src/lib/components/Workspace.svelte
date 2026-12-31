@@ -102,7 +102,11 @@
   } from '../workspace/controller';
   import type { Repository } from '../platform/workspace';
   import { joinNoteSources } from '../domain/note-copy';
-  import { copyMarkdown, openExternal } from '../platform/actions';
+  import {
+    copyMarkdown,
+    openExternal,
+    saveMarkdown,
+  } from '../platform/actions';
   import { timestampPresentation } from '../domain/timestamps';
   import { markerColors } from '../workspace/colors';
   import { attachCloseGuard, type CloseAdapter } from '../platform/lifecycle';
@@ -646,6 +650,7 @@
   let retryLoad = $state<HTMLButtonElement>();
   const editorAttention = $derived(
     !!(
+      viewState.catalogRecovery ||
       viewState.captureFailure ||
       viewState.error ||
       viewState.keyboardReorderError ||
@@ -754,12 +759,13 @@
   });
 
   async function retryFromPanel(action: () => Promise<boolean> | void) {
+    const recovery = !!controller.state.catalogRecovery;
     const focus = observeSubmissionFocus();
     try {
       await action();
       await tick();
       if (
-        !detailsOpen &&
+        (!detailsOpen || recovery) &&
         focus.mayRestore() &&
         document.activeElement === document.body
       )
@@ -1430,13 +1436,14 @@
   let windowClosePending = $state(false);
   let billingOpen = $state(false);
   let storageOpen = $state(false);
-  const localCatalog =
+  const catalogBuild =
     import.meta.env.MODE === 'public-web-catalog' ||
     import.meta.env.MODE === 'native-catalog';
+  const localCatalog = $derived(catalogBuild && !auth);
   // The ordinary V8 editor cannot yet honor a 36 MB plan. Show actual
   // measurements there and exercise the proposed terms only in test builds.
   const showAllowance =
-    localCatalog ||
+    catalogBuild ||
     import.meta.env.DEV ||
     import.meta.env.MODE === 'public-web-staging' ||
     import.meta.env.MODE === 'native-sync-probe';
@@ -1532,7 +1539,9 @@
       dismissal = undefined;
   });
 
-  const stagedSetup = $derived(!!billing && authState.phase === 'syncing');
+  const stagedSetup = $derived(
+    (!!billing || catalogBuild) && authState.phase === 'syncing',
+  );
   let diagnosticsOpen = $state(false);
   let workspaceModal = $derived(
     diagnosticsOpen ||
@@ -1585,7 +1594,8 @@
         !['save', 'navigate', 'promote'].includes(viewState.operation)),
   );
   let editorReadOnly = $derived(
-    webSuspended ||
+    !!viewState.catalogRecovery ||
+      webSuspended ||
       modal ||
       (viewState.operation !== null && viewState.operation !== 'save'),
   );
@@ -1850,6 +1860,36 @@
     node.focus();
   }
   onMount(() => {
+    // Native composition can outlive the last CodeMirror change event.
+    // Postpone an incoming generation until the final input has settled.
+    let compositionEnd: ReturnType<typeof setTimeout> | undefined;
+    let composingTarget: Node | null = null;
+    const settled = (event: Event) => {
+      if (
+        !composingTarget ||
+        !(event.target instanceof Node) ||
+        !event.target.contains(composingTarget)
+      )
+        return;
+      composingTarget = null;
+      clearTimeout(compositionEnd);
+      compositionEnd = setTimeout(
+        () => controller.setCatalogComposition(false),
+        0,
+      );
+    };
+    const started = (event: Event) => {
+      if (!(event.target instanceof Node)) return;
+      composingTarget = event.target;
+      clearTimeout(compositionEnd);
+      controller.setCatalogComposition(true);
+    };
+    if (catalogBuild) {
+      window.addEventListener('compositionstart', started, true);
+      window.addEventListener('compositionend', settled, true);
+      window.addEventListener('scratchtree-composition-settled', settled, true);
+      window.addEventListener('focusout', settled, true);
+    }
     let startupSyncTimer: ReturnType<typeof setTimeout> | undefined;
     const unsubscribeAuth = auth?.subscribe((next) => {
       const closed = dialogWasOpen && !next.open;
@@ -2117,6 +2157,15 @@
       );
     return () => {
       disposed = true;
+      window.removeEventListener('compositionstart', started, true);
+      window.removeEventListener('compositionend', settled, true);
+      window.removeEventListener(
+        'scratchtree-composition-settled',
+        settled,
+        true,
+      );
+      window.removeEventListener('focusout', settled, true);
+      clearTimeout(compositionEnd);
       clearTimeout(startupSyncTimer);
       detachMouseHistory();
       reorderMotion?.destroy();
@@ -2400,6 +2449,36 @@
         '',
         'Copy failed. Your source is unchanged; retry Copy Markdown.',
       );
+    }
+  }
+  // A user can focus Export while Retry is saving. If that control goes
+  // away, keep keyboard focus in the workspace unless it moved elsewhere.
+  $effect.pre(() => {
+    if (
+      viewState.catalogRecovery ||
+      !document.activeElement?.hasAttribute('data-recovery-export')
+    )
+      return;
+    void tick().then(() => {
+      if (!disposed && document.activeElement === document.body)
+        stream?.focus({ preventScroll: true });
+    });
+  });
+  let recoveryExport = $state<'ready' | 'started' | 'failed'>('ready');
+  $effect(() => {
+    if (!viewState.catalogRecovery) recoveryExport = 'ready';
+  });
+  async function saveRecoverySource(text: string) {
+    const held = viewState.catalogRecovery;
+    recoveryExport = 'ready';
+    try {
+      if (
+        (await saveMarkdown(text, 'recovery')) &&
+        held === viewState.catalogRecovery
+      )
+        recoveryExport = 'started';
+    } catch {
+      if (held === viewState.catalogRecovery) recoveryExport = 'failed';
     }
   }
   async function copyCode(code: string) {
@@ -3766,9 +3845,13 @@
     {#if !sync || compact}{@render activity(compact)}{/if}
     {#if !compact || compactSince !== null}
       <p role="alert">
-        {viewState.captureFailure?.message ||
-          viewState.keyboardReorderError ||
-          viewState.error}
+        {viewState.catalogRecovery
+          ? viewState.catalogRecovery.length
+            ? 'Could not protect unsaved text. Retry or save the text as Markdown before closing.'
+            : 'The updated notes could not be opened. Retry to continue.'
+          : viewState.captureFailure?.message ||
+            viewState.keyboardReorderError ||
+            viewState.error}
       </p>
       {#if failedCapture && viewState.captureFailure}
         <button
@@ -3801,7 +3884,29 @@
             : 'Reset'} for {paletteRetry.label}.
         </p>
       {/if}
-      {#if viewState.keyboardReorderError}
+      {#if viewState.catalogRecovery}
+        <button
+          disabled={blocked}
+          onclick={() => void retryFromPanel(() => controller.flush())}
+          >Retry saving changes</button
+        >
+        {#each viewState.catalogRecovery as text, i (i)}
+          <button
+            data-recovery-export
+            onclick={() => void saveRecoverySource(text)}
+          >
+            {viewState.catalogRecovery.length > 1
+              ? 'Save unsaved text ' + (i + 1) + ' as Markdown…'
+              : 'Save unsaved text as Markdown…'}
+          </button>
+        {/each}
+        {#if recoveryExport === 'started'}<p role="status">
+            Markdown export started. Check the file before closing.
+          </p>
+        {:else if recoveryExport === 'failed'}<p role="alert">
+            Could not save the Markdown file. Your text is still here.
+          </p>{/if}
+      {:else if viewState.keyboardReorderError}
         {#if keyboardOrder}<button
             disabled={operationBlocked}
             aria-disabled={retryingKeyboardReorder}
@@ -4127,7 +4232,8 @@
                 ? 'Finish sync setup'
                 : authState.authenticated
                   ? 'Sign out'
-                  : billing && !authState.registrationAvailable
+                  : (billing || catalogBuild) &&
+                      !authState.registrationAvailable
                     ? 'Sign in'
                     : 'Sign in / sign up'}</button
             >
@@ -4866,7 +4972,8 @@
 {#if auth && authState.open}<SignInDialog
     supportFallback={linuxDesktop}
     browser={!!browserBackup}
-    staged={!!billing}
+    catalog={catalogBuild}
+    staged={!!billing || catalogBuild}
     {auth}
     value={authState}
     native={nativeChrome}

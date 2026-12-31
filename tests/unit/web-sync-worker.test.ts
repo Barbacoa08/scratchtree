@@ -5,13 +5,13 @@ import { expect, it, vi } from 'vitest';
 const databaseOrigin = 'https://database.dexie.cloud';
 const accountOrigin = 'https://account.example.test';
 
-function worker() {
+function worker(catalog = false) {
   let route!: (event: {
     request: Request;
     respondWith(response: Promise<Response>): void;
   }) => void;
   const network = vi.fn(async () => new Response('from network'));
-  const policy = { databaseOrigin, accountOrigin };
+  const policy = { databaseOrigin, accountOrigin, catalog };
   const script = readFileSync('deploy/web/offline-worker.js', 'utf8').replace(
     '/* STAGING_NETWORK_POLICY */ null',
     JSON.stringify(policy),
@@ -70,4 +70,51 @@ it('passes only configured account, SDK, and verification requests to the networ
   ])
     expect((await installed.fetch(url, method)).status).toBe(503);
   expect(installed.network).toHaveBeenCalledTimes(10);
+});
+
+it('limits catalog sync to the exact SDK, status, and object routes', async () => {
+  const installed = worker(true);
+  const slot = databaseOrigin + '/my/catalogSlots/s1-' + 'a'.repeat(64) + '-1';
+  const part =
+    databaseOrigin +
+    '/my/catalogParts/p1-' +
+    crypto.randomUUID() +
+    '-' +
+    'b'.repeat(64);
+  const allowed = [
+    [accountOrigin + '/api/account/status', 'POST'],
+    [databaseOrigin + '/token', 'POST'],
+    [databaseOrigin + '/sync', 'POST'],
+    [databaseOrigin + '/my/catalogParts', 'POST'],
+    [part, 'HEAD'],
+    [part, 'GET'],
+    [part, 'DELETE'],
+    [slot, 'GET'],
+  ];
+  for (const [url, method] of allowed) {
+    expect(await (await installed.fetch(url, method)).text()).toBe(
+      'from network',
+    );
+    expect((await installed.fetch(url + '?extra=1', method)).status).toBe(503);
+    expect(
+      (
+        await installed.fetch(
+          url.replace(new URL(url).origin, 'https://other.invalid'),
+          method,
+        )
+      ).status,
+    ).toBe(503);
+  }
+  for (const [url, method] of [
+    [slot, 'DELETE'],
+    [slot + 'x', 'GET'],
+    [slot.slice(0, -1) + '0', 'GET'],
+    [part, 'POST'],
+    [part.slice(0, -2), 'GET'],
+    [databaseOrigin + '/my/notes', 'GET'],
+    [accountOrigin + '/api/account/ready', 'POST'],
+  ]) {
+    expect((await installed.fetch(url, method)).status).toBe(503);
+  }
+  expect(installed.network).toHaveBeenCalledTimes(allowed.length);
 });

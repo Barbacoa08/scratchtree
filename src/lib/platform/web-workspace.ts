@@ -35,7 +35,7 @@ async function openProfile(signal: AbortSignal): Promise<WebWorkspace> {
   if (import.meta.env.MODE === 'public-web-catalog') {
     const { openLocalCatalog } = await import('../catalog/local-editor');
     signal.throwIfAborted();
-    return openLocalCatalog(signal);
+    return openLocalCatalog(signal, syncProfile);
   }
   const db = new ScratchtreeDatabase({ name: 'scratchtree-local-v8' });
   try {

@@ -3417,13 +3417,21 @@ export class WorkspaceController {
                 // Only the exact original generation may report rollback.
                 // Its dirty buffers still belong to the original editor.
                 const retrying = !!this.retryCatalog;
-                this.retryCatalog = undefined;
-                this.patch({
-                  catalogRecovery: undefined,
-                  error: '',
-                  status: this.dirty.size ? 'Unsaved' : 'Ready',
-                });
-                const saved = await this.checkpointBuffers();
+                const checkpoint = async () => {
+                  if (!(await this.checkpointBuffers())) {
+                    this.retryCatalog = checkpoint;
+                    this.holdCatalogInput();
+                    return false;
+                  }
+                  this.retryCatalog = undefined;
+                  this.patch({
+                    catalogRecovery: undefined,
+                    error: '',
+                    status: 'Ready',
+                  });
+                  return true;
+                };
+                const saved = await checkpoint();
                 return retrying && saved;
               }
               next = outcome;

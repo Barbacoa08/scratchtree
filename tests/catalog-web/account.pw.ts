@@ -1,0 +1,657 @@
+import { expect, test, type Page } from '@playwright/test';
+import { installCatalogProbe } from '../fixtures/catalog-probe';
+import { catalogSyncConfig } from '../../scripts/staging-sync.mjs';
+import type { Slot } from '../../src/lib/catalog/cloud-dexie';
+test.skip(
+  process.env.SCRATCHTREE_CATALOG_SYNC !== '1',
+  'Requires the isolated account build.',
+);
+const account = 'fixture-user';
+const token = 'fixture-bearer';
+const issuer = 'https://fixture.dexie.cloud';
+const email = 'fixture@example.test';
+const otherEmail = 'different@example.test';
+
+const button = (p: Page, name: string) =>
+  p.getByRole('button', { name, exact: true });
+const saved = (p: Page, text: string) =>
+  p.locator('[data-entry-id] .note-body').filter({ hasText: text });
+async function save(p: Page, text: string) {
+  await p.getByRole('textbox', { name: 'New note Markdown' }).fill(text);
+  await button(p, 'Save note').click();
+  await expect(saved(p, text)).toBeVisible();
+}
+async function login(p: Page, address = email) {
+  await button(p, 'Sign in').click();
+  await p.getByRole('textbox', { name: 'Email address' }).fill(address);
+  await button(p, 'Send code').click();
+  await p.getByRole('textbox', { name: 'Email code' }).fill('000000');
+  await button(p, 'Verify code').click();
+}
+function trial(origin: string) {
+  const rows = new Map<string, Record<string, unknown>>();
+  const slots = new Map<string, Slot>();
+  const port = { head: async () => [...slots.values()].at(-1)?.head };
+  const unexpected: string[] = [];
+  const control = {
+    deny: false,
+    denied: 0,
+    grants: 0,
+    failNextSlot: false,
+    slotAttempts: 0,
+    parts: 0,
+  };
+  async function install(page: Page) {
+    let calls = 0;
+    let subject = account;
+    let bearer = token;
+    page.on('pageerror', (e) => unexpected.push(e.message));
+    await page.context().route('**/*', async (r) => {
+      const req = r.request();
+      const url = new URL(req.url());
+      if (url.origin === origin) return r.continue();
+      calls++;
+      const headers = {
+        'Access-Control-Allow-Origin': origin,
+        'Access-Control-Allow-Credentials': 'true',
+        'Access-Control-Allow-Headers': 'authorization,content-type',
+        'Access-Control-Allow-Methods': 'GET,POST,HEAD,DELETE,OPTIONS',
+      };
+      if (url.href === 'https://catalog.invalid/api/account/status') {
+        if (req.method() === 'OPTIONS')
+          return r.fulfill({ status: 204, headers });
+        control.grants++;
+        if (
+          req.method() !== 'POST' ||
+          req.headers().authorization !== 'Bearer ' + token
+        ) {
+          unexpected.push('Unexpected account request');
+          return r.fulfill({ status: 401, headers });
+        }
+        if (control.deny) {
+          control.denied++;
+          return r.fulfill({ status: 403, headers, json: {} });
+        }
+        return r.fulfill({
+          headers,
+          json: {
+            subject: account,
+            email,
+            state: 'lifetime',
+            canSync: true,
+            accessUntil: null,
+            retainUntil: null,
+            automaticUpdates: true,
+            version: 1,
+            serverTime: new Date().toISOString(),
+          },
+        });
+      }
+      if (url.origin === issuer) {
+        if (req.method() === 'OPTIONS')
+          return r.fulfill({ status: 204, headers });
+        if (url.pathname.startsWith('/my/')) {
+          control.parts++;
+          if (req.headers().authorization !== 'Bearer ' + token)
+            return r.fulfill({ status: 401, headers });
+          const [, , table, key] = url.pathname.split('/');
+          if (table === 'catalogParts' && req.method() === 'POST') {
+            const [part] = req.postDataJSON();
+            rows.set(part.id, { ...part, realmId: account });
+            return r.fulfill({ headers, json: { ok: true } });
+          }
+          if (table === 'catalogParts' && req.method() === 'DELETE') {
+            rows.delete(key);
+            return r.fulfill({ headers, json: { ok: true } });
+          }
+          if (table === 'catalogParts' && req.method() === 'HEAD') {
+            const part = rows.get(key);
+            return r.fulfill({
+              headers: {
+                ...headers,
+                'Content-Length': String(JSON.stringify(part ?? {}).length),
+              },
+              status: part ? 200 : 404,
+            });
+          }
+          if (req.method() === 'GET') {
+            const value =
+              table === 'catalogSlots' ? slots.get(key) : rows.get(key);
+            return value
+              ? r.fulfill({ headers, json: { ...value, realmId: account } })
+              : r.fulfill({ headers, status: 404, json: {} });
+          }
+          return r.abort();
+        }
+        const body = req.postDataJSON();
+        if (url.pathname === '/sync') {
+          if (
+            Object.keys(body.schema).some((k) =>
+              /notes|items|drafts|purges|catalogParts/.test(k),
+            )
+          )
+            unexpected.push('App tables in SDK sync');
+          if (body.changes?.length) {
+            control.slotAttempts++;
+            if (control.failNextSlot) {
+              control.failNextSlot = false;
+              // Fail after the slot is queued in the SDK. The account service
+              // refuses the next pass, including the one on cold reopen.
+              control.deny = true;
+              return r.fulfill({ status: 503, headers, json: {} });
+            }
+          }
+          for (const change of body.changes ?? []) {
+            if (
+              change.table !== 'catalogSlots' ||
+              req.headers().authorization !== 'Bearer ' + token
+            )
+              throw Error('Unexpected SDK write');
+            for (const mut of change.muts) {
+              if (mut.type !== 'insert' || mut.userId !== account)
+                throw Error('Expected a scoped insertion');
+              for (const value of mut.values as Slot[]) {
+                if (!slots.has(value.id)) slots.set(value.id, value);
+              }
+            }
+          }
+          return r.fulfill({
+            headers,
+            json: {
+              dbId: 'fixture-db',
+              schema: body.schema,
+              serverRevision: '1',
+              changes: [],
+              realms: req.headers().authorization ? [subject] : [],
+              inviteRealms: [],
+            },
+          });
+        }
+        if (url.pathname === '/token' && body.grant_type === 'otp') {
+          if (!body.otp) {
+            subject = body.email === otherEmail ? 'different-user' : account;
+            bearer = subject === account ? token : 'different-bearer';
+          }
+          return r.fulfill({
+            headers,
+            json: body.otp
+              ? {
+                  type: 'tokens',
+                  claims: { sub: subject },
+                  userType: 'client',
+                  accessToken: bearer,
+                  accessTokenExpiration: new Date(Date.now() + 600000),
+                  refreshToken: 'fixture-refresh',
+                }
+              : { type: 'otp-sent', otp_id: 'fixture-challenge' },
+          });
+        }
+      }
+      unexpected.push(url.origin + url.pathname);
+      return r.abort();
+    });
+    await page.goto('/');
+    await expect(button(page, 'Sign in')).toBeVisible();
+    expect(calls).toBe(0);
+    return () => calls;
+  }
+  return { install, port, unexpected, control, close: () => rows.clear() };
+}
+test('two compiled editors publish local changes, reopen, sign out, and retain detached notes', async ({
+  page,
+  browser,
+  baseURL,
+}) => {
+  test.setTimeout(90000);
+  const pair = trial(baseURL!);
+  const other = await browser.newPage({ baseURL });
+  try {
+    const calls = await pair.install(page);
+    await pair.install(other);
+    await save(page, 'From A');
+    await login(page);
+    await expect(page.getByRole('dialog')).toHaveCount(0, { timeout: 18000 });
+    await expect(button(page, 'Sign out')).toBeVisible({ timeout: 12000 });
+    await expect
+      .poll(async () => (await pair.port.head())?.bytes, { timeout: 15000 })
+      .toBe(6);
+    await login(other);
+    await expect(saved(other, 'From A')).toBeVisible({ timeout: 12000 });
+    await save(other, 'From B');
+    await expect
+      .poll(async () => (await pair.port.head())?.bytes, { timeout: 15000 })
+      .toBe(12);
+    await page.reload();
+    await expect(saved(page, 'From B')).toBeVisible({ timeout: 15000 });
+    await button(page, 'Sign out').click();
+    await expect(button(page, 'Sign in')).toBeVisible({ timeout: 12000 });
+    const before = calls();
+    await page.reload();
+    await save(page, 'Local only');
+    await expect(saved(page, 'From B')).toBeVisible();
+    expect(calls()).toBe(before);
+    expect((await pair.port.head())?.bytes).toBe(12);
+    await login(page);
+    await expect
+      .poll(async () => (await pair.port.head())?.bytes, { timeout: 15000 })
+      .toBe(22);
+    expect(pair.unexpected).toEqual([]);
+  } finally {
+    await other.close();
+    pair.close();
+  }
+});
+
+test('joining existing notes requires consent and cancellation leaves both copies alone', async ({
+  page,
+  browser,
+  baseURL,
+}) => {
+  test.setTimeout(70000);
+  const cloud = trial(baseURL!);
+  const other = await browser.newPage({ baseURL });
+  try {
+    await cloud.install(page);
+    await cloud.install(other);
+    await save(page, 'First');
+    await login(page);
+    await expect
+      .poll(async () => (await cloud.port.head())?.bytes, { timeout: 15000 })
+      .toBe(5);
+    await save(other, 'Second');
+    await login(other);
+    await expect(button(other, 'Merge notes')).toBeVisible({ timeout: 12000 });
+    expect((await cloud.port.head())?.revision).toBe(1);
+    await expect(other.getByRole('dialog')).toHaveAccessibleDescription(
+      /1 note\. Synced notes: 1.*latest saved edit wins.*synced copy wins a tie.*exceed 36 MB/,
+    );
+    await button(other, 'Cancel sync setup').click();
+    await expect(button(other, 'Sign in')).toBeVisible({ timeout: 12000 });
+    await expect(saved(other, 'Second')).toBeVisible();
+    await expect(saved(other, 'First')).toHaveCount(0);
+    expect((await cloud.port.head())?.revision).toBe(1);
+    await login(other);
+    await button(other, 'Merge notes').click({ timeout: 12000 });
+    await expect(saved(other, 'First')).toBeVisible({ timeout: 15000 });
+    await expect(saved(other, 'Second')).toBeVisible();
+    await expect
+      .poll(async () => (await cloud.port.head())?.bytes, { timeout: 15000 })
+      .toBe(11);
+    await page.reload();
+    await expect(saved(page, 'Second')).toBeVisible({ timeout: 15000 });
+    expect(cloud.unexpected).toEqual([]);
+  } finally {
+    await other.close();
+    cloud.close();
+  }
+});
+test('over allowance at sign-in, continue locally, then resume with the complete library after shrinking', async ({
+  page,
+  baseURL,
+}) => {
+  test.setTimeout(120000);
+  const cloud = trial(baseURL!);
+  const policy = catalogSyncConfig({
+    SCRATCHTREE_CATALOG_SYNC: '1',
+    SCRATCHTREE_STAGING_DATABASE_URL: issuer,
+    SCRATCHTREE_STAGING_ACCOUNT_URL: 'https://catalog.invalid',
+  })!.policy;
+  await installCatalogProbe(page, './catalog-local.ts');
+  await page.evaluate(
+    (id) =>
+      (
+        window as unknown as {
+          probe: typeof import('../fixtures/catalog-local');
+        }
+      ).probe.seedStorageLimit(false, id),
+    policy.id,
+  );
+  await page.unrouteAll();
+  try {
+    await cloud.install(page);
+    await save(page, '雪🌲');
+    await login(page);
+    await expect(button(page, 'Sign out')).toBeVisible({ timeout: 15000 });
+    await save(page, 'AB');
+    await page.reload();
+    await expect(saved(page, 'AB')).toBeVisible({ timeout: 15000 });
+    await expect(saved(page, '雪🌲')).toBeVisible();
+    await button(page, 'View Storage').click();
+    const dialog = page.getByRole('dialog', { name: 'View Storage' });
+    await expect(dialog).toContainText('Free up at least 9 bytes');
+    await button(page, 'Close').click();
+    expect(await cloud.port.head()).toBeUndefined();
+    await saved(page, 'Large notes').dblclick();
+    const edit = page.getByRole('textbox', { name: 'Edit Markdown' });
+    await edit.fill('Y');
+    await edit.press('Enter');
+    await expect(saved(page, 'Y')).toBeVisible();
+    await expect
+      .poll(async () => (await cloud.port.head())?.bytes, { timeout: 65000 })
+      .toBe(35_999_999);
+    expect(cloud.unexpected).toEqual([]);
+  } finally {
+    cloud.close();
+  }
+});
+
+test('an attached offline editor survives reload and a denied renewal without publishing work', async ({
+  page,
+  baseURL,
+}) => {
+  test.setTimeout(65000);
+  const cloud = trial(baseURL!);
+  try {
+    await cloud.install(page);
+    await save(page, 'Initial');
+    await login(page);
+    await expect
+      .poll(async () => (await cloud.port.head())?.bytes, { timeout: 15000 })
+      .toBe(7);
+    await expect(button(page, 'Sign out')).toBeVisible({ timeout: 15000 });
+    await page.context().setOffline(true);
+    await save(page, 'Offline');
+    await page.reload();
+    await expect(saved(page, 'Offline')).toBeVisible({ timeout: 15000 });
+    const before = cloud.control.parts;
+    cloud.control.deny = true;
+    await page.context().setOffline(false);
+    await expect
+      .poll(() => cloud.control.denied, { timeout: 15000 })
+      .toBeGreaterThan(0);
+    await save(page, 'Denied');
+    expect((await cloud.port.head())?.revision).toBe(1);
+    expect(cloud.control.parts).toBe(before);
+    cloud.control.deny = false;
+    await page.reload();
+    await expect(saved(page, 'Denied')).toBeVisible();
+    await expect
+      .poll(async () => (await cloud.port.head())?.bytes, { timeout: 15000 })
+      .toBe(20);
+    expect((await cloud.port.head())?.revision).toBe(2);
+    expect(cloud.unexpected).toEqual([]);
+  } finally {
+    await page.context().setOffline(false);
+    cloud.close();
+  }
+});
+
+async function interceptCommit(page: Page) {
+  await page.addInitScript(() => {
+    window.Worker = class extends Worker {
+      constructor(url: string | URL, options?: WorkerOptions) {
+        super(url, options);
+        this.addEventListener('message', (event) => {
+          if (
+            event.data?.kind !== 'committed' ||
+            sessionStorage.getItem('incoming-acknowledgment') !== 'armed'
+          )
+            return;
+          event.stopImmediatePropagation();
+          sessionStorage.setItem('incoming-acknowledgment', 'dropped');
+          this.dispatchEvent(new Event('error'));
+        });
+      }
+    };
+  });
+  return {
+    async arm() {
+      await page.evaluate(() =>
+        sessionStorage.setItem('incoming-acknowledgment', 'armed'),
+      );
+    },
+    async expectDropped() {
+      expect(
+        await page.evaluate(() =>
+          sessionStorage.getItem('incoming-acknowledgment'),
+        ),
+      ).toBe('dropped');
+    },
+  };
+}
+
+test('an interrupted incoming commit rebinds the open editor and lets Retry confirm it', async ({
+  page,
+  browser,
+  baseURL,
+}) => {
+  test.setTimeout(45000);
+  const commit = await interceptCommit(page);
+  const cloud = trial(baseURL!);
+  const peer = await browser.newPage({ baseURL });
+  try {
+    await cloud.install(page);
+    await cloud.install(peer);
+    await save(page, 'Initial');
+    await login(page);
+    await expect(page.getByText('Up to date', { exact: true })).toBeVisible({
+      timeout: 15000,
+    });
+    await login(peer);
+    await expect(saved(peer, 'Initial')).toBeVisible({ timeout: 15000 });
+    await expect(peer.getByText('Up to date', { exact: true })).toBeVisible({
+      timeout: 15000,
+    });
+    await save(peer, 'Incoming');
+    await expect.poll(async () => (await cloud.port.head())?.revision).toBe(2);
+
+    await commit.arm();
+    await page.evaluate(() => window.dispatchEvent(new Event('online')));
+    await expect(button(page, 'Retry sync')).toBeVisible({ timeout: 15000 });
+    await commit.expectDropped();
+    await expect(saved(page, 'Incoming')).toBeVisible();
+    await button(page, 'Retry sync').click();
+    await expect(page.getByText('Up to date', { exact: true })).toBeVisible({
+      timeout: 15000,
+    });
+    await save(page, 'Saved after rebinding');
+    await expect.poll(async () => (await cloud.port.head())?.revision).toBe(3);
+    await page.reload();
+    await expect(saved(page, 'Saved after rebinding')).toBeVisible();
+    await expect(saved(page, 'Incoming')).toBeVisible();
+    expect(cloud.unexpected).toEqual([]);
+  } finally {
+    await peer.close();
+    cloud.close();
+  }
+});
+
+test('an interrupted first-join commit retains the adopted library and can finish setup', async ({
+  page,
+  browser,
+  baseURL,
+}) => {
+  test.setTimeout(45000);
+  const commit = await interceptCommit(page);
+  const cloud = trial(baseURL!);
+  const peer = await browser.newPage({ baseURL });
+  try {
+    await cloud.install(page);
+    await cloud.install(peer);
+    await save(peer, 'Existing synced note');
+    await login(peer);
+    await expect(peer.getByText('Up to date', { exact: true })).toBeVisible({
+      timeout: 15000,
+    });
+    await commit.arm();
+    await login(page);
+    const retry = page.getByRole('dialog').getByRole('button', {
+      name: 'Retry sync',
+      exact: true,
+    });
+    await expect(retry).toBeVisible({ timeout: 15000 });
+    await commit.expectDropped();
+    await expect(saved(page, 'Existing synced note')).toBeVisible();
+    expect((await cloud.port.head())?.revision).toBe(1);
+    await retry.click();
+    await expect(page.getByText('Up to date', { exact: true })).toBeVisible({
+      timeout: 15000,
+    });
+    await save(page, 'Saved after setup');
+    await expect.poll(async () => (await cloud.port.head())?.revision).toBe(2);
+    expect(cloud.unexpected).toEqual([]);
+  } finally {
+    await peer.close();
+    cloud.close();
+  }
+});
+
+test('a routine same-account pull keeps the open tree, inline editor, and private composer draft', async ({
+  page,
+  browser,
+  baseURL,
+}) => {
+  test.setTimeout(45000);
+  const cloud = trial(baseURL!);
+  const peer = await browser.newPage({ baseURL });
+  const composer = page.getByRole('textbox', { name: 'New note Markdown' });
+  const edit = page.getByRole('textbox', { name: 'Edit Markdown' });
+  try {
+    await cloud.install(page);
+    await cloud.install(peer);
+    await save(page, 'Working tree');
+    await saved(page, 'Working tree').click();
+    await page.keyboard.press('ArrowRight');
+    await save(page, 'Inline source');
+    await login(page);
+    await expect(page.getByText('Up to date', { exact: true })).toBeVisible({
+      timeout: 15000,
+    });
+    await login(peer);
+    await expect(saved(peer, 'Working tree')).toBeVisible({ timeout: 15000 });
+    await expect(peer.getByText('Up to date', { exact: true })).toBeVisible({
+      timeout: 15000,
+    });
+
+    await composer.fill('Private tree draft');
+    await button(page, 'Root').click();
+    await button(page, 'Open tree Working tree').click();
+    await saved(page, 'Inline source').dblclick();
+    await expect(edit).toBeFocused();
+    await expect(edit).toHaveText('Inline source');
+    await expect(composer).toHaveText('Private tree draft');
+
+    await save(peer, 'Peer Root note');
+    await expect.poll(async () => (await cloud.port.head())?.revision).toBe(2);
+    await page.evaluate(() => window.dispatchEvent(new Event('online')));
+    await expect(
+      page.getByText('Synced notes updated', { exact: true }),
+    ).toBeAttached({
+      timeout: 15000,
+    });
+    await expect(button(page, 'Open tree Working tree')).toHaveAttribute(
+      'aria-current',
+      'page',
+    );
+    await expect(composer).toHaveText('Private tree draft');
+    await expect(edit).toBeFocused();
+    await expect(edit).toHaveText('Inline source');
+    await expect(saved(page, 'Peer Root note')).toHaveCount(0);
+    await composer.press('End');
+    await composer.press('!');
+    await expect(composer).toHaveText('Private tree draft!');
+    await composer.press('Escape');
+    await button(page, 'Root').click();
+    await expect(saved(page, 'Peer Root note')).toBeVisible();
+    await page.reload();
+    await button(page, 'Open tree Working tree').click();
+    await expect(composer).toHaveText('Private tree draft!');
+    expect((await cloud.port.head())?.revision).toBe(2);
+    expect(cloud.unexpected).toEqual([]);
+  } finally {
+    await peer.close();
+    cloud.close();
+  }
+});
+
+test('denying sync after a failed slot push keeps its revision private across reopen and Retry', async ({
+  page,
+  baseURL,
+}) => {
+  test.setTimeout(45000);
+  const cloud = trial(baseURL!);
+  try {
+    await cloud.install(page);
+    await save(page, 'Initial');
+    await login(page);
+    await expect(page.getByText('Up to date', { exact: true })).toBeVisible({
+      timeout: 15000,
+    });
+    const baseline = await cloud.port.head();
+    const slotAttempts = cloud.control.slotAttempts;
+    cloud.control.failNextSlot = true;
+    await save(page, 'Unpublished after slot failure');
+    await expect(button(page, 'Retry sync')).toBeVisible({ timeout: 15000 });
+    expect(cloud.control.slotAttempts).toBe(slotAttempts + 1);
+    expect(await cloud.port.head()).toEqual(baseline);
+
+    const before = { denied: cloud.control.denied, parts: cloud.control.parts };
+    await page.reload();
+    await expect(saved(page, 'Unpublished after slot failure')).toBeVisible();
+    await expect(
+      page.getByText('Sync is paused. You can keep editing.', { exact: true }),
+    ).toBeVisible({
+      timeout: 15000,
+    });
+    await button(page, 'Retry sync').click();
+    await expect
+      .poll(() => cloud.control.denied)
+      .toBeGreaterThanOrEqual(before.denied + 2);
+    expect(cloud.control.parts).toBe(before.parts);
+    expect(cloud.control.slotAttempts).toBe(slotAttempts + 1);
+    expect(await cloud.port.head()).toEqual(baseline);
+
+    cloud.control.deny = false;
+    await button(page, 'Retry sync').click();
+    await expect(page.getByText('Up to date', { exact: true })).toBeVisible({
+      timeout: 15000,
+    });
+    expect((await cloud.port.head())?.revision).toBe(2);
+    expect(cloud.unexpected).toEqual([]);
+  } finally {
+    cloud.close();
+  }
+});
+
+test('a different account cannot start catalog sync for a detached library', async ({
+  page,
+  baseURL,
+}) => {
+  test.setTimeout(45000);
+  const cloud = trial(baseURL!);
+  try {
+    await cloud.install(page);
+    await save(page, 'Original account note');
+    await login(page);
+    await expect(page.getByText('Up to date', { exact: true })).toBeVisible({
+      timeout: 15000,
+    });
+    const baseline = await cloud.port.head();
+    await button(page, 'Sign out').click();
+    await expect(button(page, 'Sign in')).toBeVisible({ timeout: 15000 });
+    await save(page, 'Detached note');
+    const before = {
+      parts: cloud.control.parts,
+      grants: cloud.control.grants,
+      slotAttempts: cloud.control.slotAttempts,
+    };
+    await login(page, otherEmail);
+    await expect(page.getByRole('dialog')).toContainText(
+      'The account or library changed. Sign out and use the original account.',
+      { timeout: 15000 },
+    );
+    expect(cloud.control).toMatchObject(before);
+    expect(await cloud.port.head()).toEqual(baseline);
+    await button(page, 'Cancel sync setup').click();
+    await expect(button(page, 'Sign in')).toBeVisible({ timeout: 15000 });
+    await expect(saved(page, 'Detached note')).toBeVisible();
+    await login(page);
+    await expect(page.getByText('Up to date', { exact: true })).toBeVisible({
+      timeout: 15000,
+    });
+    expect((await cloud.port.head())?.revision).toBe(2);
+    expect(cloud.unexpected).toEqual([]);
+  } finally {
+    cloud.close();
+  }
+});

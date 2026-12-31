@@ -69,12 +69,13 @@ export function liveSyncConfig(env) {
 }
 
 /** @param {string} databaseOrigin @param {string} accountOrigin @param {boolean} register */
-function syncConfig(databaseOrigin, accountOrigin, register) {
+function syncConfig(databaseOrigin, accountOrigin, register, catalog = false) {
   const policy = {
     databaseOrigin,
     accountOrigin,
     // Increment when the app requires a new route or a changed request contract.
     protocol: 2,
+    ...(catalog && { catalog: true }),
   };
   return {
     databaseUrl: databaseOrigin,
@@ -85,4 +86,14 @@ function syncConfig(databaseOrigin, accountOrigin, register) {
       id: createHash('sha256').update(JSON.stringify(policy)).digest('hex'),
     },
   };
+}
+
+/** Only loopback catalog trials can select this isolated policy.
+ * @param {NodeJS.ProcessEnv} env
+ */
+export function catalogSyncConfig(env) {
+  if (env.SCRATCHTREE_CATALOG_SYNC !== '1') return null;
+  const staging = stagingSyncConfig(env);
+  if (!staging) throw Error('Catalog sync requires dedicated test origins.');
+  return syncConfig(staging.databaseUrl, staging.accountUrl, false, true);
 }

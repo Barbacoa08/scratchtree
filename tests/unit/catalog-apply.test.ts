@@ -218,7 +218,12 @@ it('a temporarily unreadable rollback checkpoints late input only on the verifie
   ).toBe(false);
   expect(c.state.catalogRecovery).toEqual(['Draft at rollback']);
   expect(repo.snapshot.drafts).toEqual([]);
+  repo.failCheckpointCall = 1;
+  expect(await c.flush()).toBe(false);
+  expect(c.state.catalogRecovery).toEqual(['Draft at rollback']);
+  expect(repo.snapshot.drafts).toEqual([]);
   expect(await c.flush()).toBe(true);
+  expect(read).toHaveBeenCalledTimes(2);
   expect(c.state.catalogRecovery).toBeUndefined();
   expect(repo.snapshot.drafts.find((d) => d.key === key)?.markdown).toBe(
     'Draft at rollback',

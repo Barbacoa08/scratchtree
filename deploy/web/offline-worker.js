@@ -358,6 +358,28 @@ async function repair() {
 
 function isSyncRequest(request, url) {
   if (!syncNetwork || request.mode === 'navigate') return false;
+  if (syncNetwork.catalog) {
+    if (url.origin === syncNetwork.accountOrigin)
+      return (
+        !url.search &&
+        request.method === 'POST' &&
+        url.pathname === '/api/account/status'
+      );
+    if (url.origin !== syncNetwork.databaseOrigin || url.search) return false;
+    if (request.method === 'POST')
+      return ['/token', '/sync', '/my/catalogParts'].includes(url.pathname);
+    if (
+      request.method === 'GET' &&
+      /^\/my\/catalogSlots\/s1-[a-f0-9]{64}-[1-9][0-9]{0,15}$/.test(
+        url.pathname,
+      )
+    )
+      return true;
+    return (
+      ['GET', 'HEAD', 'DELETE'].includes(request.method) &&
+      /^\/my\/catalogParts\/p1-[a-f0-9-]{36}-[a-f0-9]{64}$/.test(url.pathname)
+    );
+  }
   if (url.origin === syncNetwork.accountOrigin)
     return (
       request.method === 'POST' &&

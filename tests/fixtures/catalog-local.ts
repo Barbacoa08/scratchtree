@@ -19,9 +19,13 @@ export async function seedLocal(scale: number) {
 }
 
 // Exercise the real editor at the decimal sync allowance without a cloud login.
-export async function seedStorageLimit(flat = false) {
+export async function seedStorageLimit(flat = false, policy = '') {
   if (location.hostname !== '127.0.0.1') throw Error('Loopback only');
-  const db = new CatalogDatabase('scratchtree-synthetic-catalog-editor');
+  if (policy && !/^[0-9a-f]{64}$/.test(policy))
+    throw Error('Invalid test policy.');
+  const db = new CatalogDatabase(
+    'scratchtree-synthetic-catalog-editor' + (policy ? '-' + policy : ''),
+  );
   try {
     const owner = crypto.randomUUID();
     const title = 'Large notes';
