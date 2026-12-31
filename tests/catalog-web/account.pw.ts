@@ -2,6 +2,7 @@ import { readFile } from 'node:fs/promises';
 import { expect, test, type Page } from '@playwright/test';
 import { installCatalogProbe } from '../fixtures/catalog-probe';
 import { catalogSyncConfig } from '../../scripts/staging-sync.mjs';
+import { assemble } from '../../src/lib/catalog/cloud-journal';
 import type { Slot } from '../../src/lib/catalog/cloud-dexie';
 test.skip(
   process.env.SCRATCHTREE_CATALOG_SYNC !== '1',
@@ -55,6 +56,7 @@ function trial(origin: string) {
     failNextSlot: false,
     beforePublisher: undefined as (() => Promise<void>) | undefined,
     serverOffset: 0,
+    serverAt: undefined as number | undefined,
     legacy: false,
     legacyOnRead: false,
     legacyChecks: 0,
@@ -135,7 +137,7 @@ function trial(origin: string) {
           control.setup = false;
           if (control.lostReady) return r.abort();
         }
-        const now = Date.now() + control.serverOffset;
+        const now = control.serverAt ?? Date.now() + control.serverOffset;
         const expired = control.setup && control.setupExpired;
         const accessUntil = new Date(
           now + (expired ? -1000 : 3600000),
@@ -305,6 +307,17 @@ function trial(origin: string) {
     unexpected,
     control,
     history: () => [...slots.values()],
+    async readShared() {
+      const current = [...slots.values()].at(-1)!;
+      const { head, sources } = current;
+      return (
+        await assemble(head, async (i) => {
+          const part = rows.get('p1-' + sources[i] + '-' + head.chunks[i]);
+          expect(part?.realmId).toBe(account);
+          return new Uint8Array(Buffer.from(String(part?.data), 'base64'));
+        })
+      ).data;
+    },
     close: () => rows.clear(),
   };
 }
@@ -1556,6 +1569,131 @@ for (const during of [
           timeout: 12000,
         });
       } finally {
+        cloud.close();
+      }
+    },
+  );
+}
+
+// Age the actual app's saved records and the mock account clock. The SDK
+// credentials and provider retention policy are outside this simulation.
+for (const days of [89, 90, 91, 365]) {
+  test(
+    'a signed-out editor rejoins after ' +
+      days +
+      ' days without reviving purged notes',
+    async ({ page, browser, baseURL }) => {
+      test.setTimeout(90000);
+      const cloud = trial(baseURL!);
+      const peer = await browser.newPage({ baseURL });
+      const initial = 'Shared before sign-out';
+      const offline = 'Remote purge, offline text 雪';
+      const live = 'Retained on the active device';
+      const span = days * 86_400_000;
+      const now = Date.now();
+      const upToDate = (p: Page) =>
+        expect(p.getByText('Up to date', { exact: true })).toBeVisible({
+          timeout: 15000,
+        });
+      const download = async (p: Page) =>
+        (await copy(p))
+          .toString('utf8')
+          .trim()
+          .split('\n')
+          .map((line) => JSON.parse(line));
+      const revision = async () => (await cloud.port.head())?.revision;
+      try {
+        cloud.control.serverAt = now - span;
+        await cloud.install(page);
+        const calls = await cloud.install(peer);
+        // Keep native Date objects for SDK serialization. Only the app's
+        // timestamp source is shifted, and reload restores the real clock.
+        for (const p of [page, peer])
+          await p.evaluate(
+            (value) => {
+              Date.now = () => value;
+            },
+            now - span - 1000,
+          );
+        await save(page, initial);
+        await login(page);
+        await upToDate(page);
+        await page.evaluate((value) => {
+          Date.now = () => value;
+        }, now - span);
+        await saved(page, initial).click();
+        await page.keyboard.press('Meta+Backspace');
+        await expect.poll(revision, { timeout: 15000 }).toBe(2);
+        const [trash] = (await cloud.readShared()).items;
+        expect(trash).toMatchObject({
+          markdown: initial,
+          deletedAt: now - span,
+        });
+        await login(peer);
+        await upToDate(peer);
+        await button(peer, 'Sign out').click();
+        await expect(button(peer, 'Sign in')).toBeVisible({ timeout: 12000 });
+        const detached = calls();
+        await button(page, 'Trash').click();
+        await saved(page, initial).click();
+        await page.keyboard.press('Meta+Backspace');
+        await expect.poll(revision, { timeout: 15000 }).toBe(3);
+        const [fact] = (await cloud.readShared()).purges;
+        expect(fact).toEqual({ id: trash.id, purgedAt: now - span });
+        await button(page, 'Root').click();
+        await save(page, live);
+        await expect.poll(revision, { timeout: 15000 }).toBe(4);
+        await peer.reload();
+        await button(peer, 'Trash').click();
+        await saved(peer, initial).dblclick();
+        const edit = peer.getByRole('textbox', { name: 'Edit Markdown' });
+        await edit.fill(offline);
+        await edit.press('Enter');
+        await expect(saved(peer, offline)).toBeVisible();
+        expect(calls()).toBe(detached);
+        const { uploadedParts, slotAttempts } = cloud.control;
+        cloud.control.serverAt = now;
+        await login(peer);
+        await upToDate(peer);
+        await peer.reload();
+        await upToDate(peer);
+        await page.reload();
+        await upToDate(page);
+        const accepted = await cloud.readShared();
+        expect(accepted.purges).toEqual([fact]);
+        expect(accepted.items).toEqual([
+          expect.objectContaining({ markdown: live }),
+        ]);
+        expect(await revision()).toBe(4);
+        for (const client of [peer, page]) {
+          const rows = await download(client);
+          expect(rows.filter((r) => r[0] === 'item')).toEqual([
+            ['item', accepted.items[0]],
+          ]);
+          expect(rows.filter((r) => r[0] === 'purge')).toEqual([
+            ['purge', fact.id, fact.purgedAt],
+          ]);
+          expect(rows.filter((r) => r[0] === 'recovery')).toEqual(
+            client === peer
+              ? [
+                  [
+                    'recovery',
+                    expect.objectContaining({
+                      kind: 'source',
+                      itemId: trash.id,
+                      markdown: offline,
+                    }),
+                  ],
+                ]
+              : [],
+          );
+        }
+        expect(cloud.control).toMatchObject({ uploadedParts, slotAttempts });
+        expect(await revision()).toBe(4);
+        expect(await cloud.readShared()).toEqual(accepted);
+        expect(cloud.unexpected).toEqual([]);
+      } finally {
+        await peer.close();
         cloud.close();
       }
     },
