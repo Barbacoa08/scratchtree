@@ -22,6 +22,8 @@ import { exportV8 } from './export-v8';
 import { reviewV8 } from './import-v8';
 import { maxPinned } from './workspace-windows';
 
+import { replacementNotice, reviewRestoreBinding } from './cloud-restore';
+
 type Capabilities = Pick<
   Repository,
   | 'exportBackup'
@@ -31,6 +33,7 @@ type Capabilities = Pick<
   | 'confirmRestore'
 >;
 type Selection = {
+  binding: Awaited<ReturnType<typeof reviewRestoreBinding>>;
   file: File;
   format: 'v8' | 'catalog';
   token: string;
@@ -169,12 +172,26 @@ export function catalogFiles(
     const owner = generation;
     const request = ++discovery;
     const { copies, cleanupPending } = await retirementStatus(db, profile);
+    const notice = await replacementNotice(
+      db,
+      bound?.bound.epoch,
+      copies[0]?.epoch,
+    );
     if (disposed || owner !== generation || request !== discovery) return;
     const oldest =
       !cleanupPending && copies.length > 1 ? copies.at(-1) : undefined;
     publish({
       ...current,
       hasPreviousNotes: !!copies.length,
+      replacement: notice && {
+        conflict: notice.conflict,
+        async dismiss() {
+          await notice.dismiss();
+          if (disposed || owner !== generation) return;
+          if (request !== discovery) await discoverPreviousNotes();
+          else publish({ ...current, replacement: undefined });
+        },
+      },
       cleanupPending,
       download: current.download?.kind === 'oldest' ? null : current.download,
       ...(oldest && bound
@@ -299,6 +316,13 @@ export function catalogFiles(
       publish({ download: null, hasPreviousNotes: false });
     },
     bind(session, adopt) {
+      if (bound && bound.bound.epoch !== session.bound.epoch) {
+        // The latest Previous notes copy has changed. Reject late results
+        // from the old generation before exposing any replacement controls.
+        generation++;
+        staged = preview = undefined;
+        publish({ download: null, hasPreviousNotes: false });
+      }
       bound = session;
       return {
         exportBackup: () => prepare('backup', session),
@@ -324,7 +348,10 @@ export function catalogFiles(
           checkView(summary);
           active();
           const token = crypto.randomUUID();
+          const binding = await reviewRestoreBinding(db, session.info);
+          active();
           preview = {
+            binding,
             file,
             format,
             token,
@@ -338,9 +365,12 @@ export function catalogFiles(
             drafts: summary.drafts,
             trees: summary.trees,
             warning:
-              (saveFile
-                ? 'This replaces the notes on this device. A copy of the current notes will remain on this device.'
-                : 'This replaces the notes in this browser. A copy of the current notes will remain on this device.') +
+              (binding.pending ? 'A pending upload may finish first. ' : '') +
+              (binding.shared
+                ? 'This replaces the shared notes on every device when sync resumes and the backup fits your storage allowance. Each device keeps its previous notes. If another device syncs changes first, your restored copy stays in Previous notes instead.'
+                : saveFile
+                  ? 'This replaces the notes on this device. A copy of the current notes will remain on this device.'
+                  : 'This replaces the notes in this browser. A copy of the current notes will remain on this device.') +
               (summary.expiredTrash
                 ? ' Imported Trash older than 180 days can be permanently deleted during automatic cleanup.'
                 : ''),
@@ -354,13 +384,19 @@ export function catalogFiles(
             preview = undefined;
             return null;
           }
-          const { file, format, checksum, epoch, revision } = preview;
+          const { file, format, checksum, epoch, revision, binding } = preview;
           const v8 = format === 'v8' ? await reviewV8(file) : null;
           if (v8 && v8.summary.checksum !== checksum)
             throw Error('The backup changed after preview.');
           active();
           const next = v8
-            ? await stageLibrary(db, profile, v8.input, { epoch, revision })
+            ? await stageLibrary(
+                db,
+                profile,
+                v8.input,
+                { epoch, revision },
+                binding.activate,
+              )
             : await restoreLibrary(
                 db,
                 profile,
@@ -373,16 +409,12 @@ export function catalogFiles(
                     checkView(summary);
                   },
                 },
+                binding.activate,
               );
           // Publication is atomic. A reload following a lost reply opens the
           // new generation. Never replay the replacement on its successor.
           preview = undefined;
-          generation++;
-          const result = await adopt(next);
-          publish({ download: null, hasPreviousNotes: true });
-          // Discovery is advisory. A completed restore cannot be retried.
-          void discoverPreviousNotes().catch(() => {});
-          return result;
+          return adopt(next);
         },
       };
     },

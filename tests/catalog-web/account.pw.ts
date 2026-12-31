@@ -1,3 +1,4 @@
+import { readFile } from 'node:fs/promises';
 import { expect, test, type Page } from '@playwright/test';
 import { installCatalogProbe } from '../fixtures/catalog-probe';
 import { catalogSyncConfig } from '../../scripts/staging-sync.mjs';
@@ -285,12 +286,7 @@ test('joining existing notes requires consent and cancellation leaves both copie
     cloud.close();
   }
 });
-test('over allowance at sign-in, continue locally, then resume with the complete library after shrinking', async ({
-  page,
-  baseURL,
-}) => {
-  test.setTimeout(120000);
-  const cloud = trial(baseURL!);
+async function seedAtLimit(page: Page) {
   const policy = catalogSyncConfig({
     SCRATCHTREE_CATALOG_SYNC: '1',
     SCRATCHTREE_STAGING_DATABASE_URL: issuer,
@@ -307,6 +303,14 @@ test('over allowance at sign-in, continue locally, then resume with the complete
     policy.id,
   );
   await page.unrouteAll();
+}
+test('over allowance at sign-in, continue locally, then resume with the complete library after shrinking', async ({
+  page,
+  baseURL,
+}) => {
+  test.setTimeout(120000);
+  const cloud = trial(baseURL!);
+  await seedAtLimit(page);
   try {
     await cloud.install(page);
     await save(page, '雪🌲');
@@ -652,6 +656,294 @@ test('a different account cannot start catalog sync for a detached library', asy
     expect((await cloud.port.head())?.revision).toBe(2);
     expect(cloud.unexpected).toEqual([]);
   } finally {
+    cloud.close();
+  }
+});
+
+async function copy(p: Page, previous = false) {
+  await button(
+    p,
+    previous ? 'Prepare previous notes' : 'Export backup',
+  ).click();
+  const done = p.waitForEvent('download');
+  await p
+    .getByRole('link', {
+      name: previous ? 'Download previous notes' : 'Download backup',
+      exact: true,
+    })
+    .click();
+  return readFile(await (await done).path());
+}
+async function restoreCopy(page: Page, file: Buffer) {
+  const choose = page.waitForEvent('filechooser');
+  await button(page, 'Restore backup').click();
+  await (
+    await choose
+  ).setFiles({
+    name: 'older.jsonl',
+    mimeType: 'application/x-ndjson',
+    buffer: file,
+  });
+  await expect(
+    page.getByText(/replaces the shared notes on every device/),
+  ).toBeVisible();
+  await button(page, 'Replace library').click();
+}
+test('a confirmed backup replaces linked notes and fences offline edits on the other device', async ({
+  page,
+  browser,
+  baseURL,
+}) => {
+  test.setTimeout(75000);
+  const cloud = trial(baseURL!);
+  const other = await browser.newPage({ baseURL });
+  try {
+    await cloud.install(page);
+    await cloud.install(other);
+    await save(page, 'From the backup');
+    const file = await copy(page);
+    await save(page, 'Newer saved note');
+    await login(page);
+    await expect(page.getByText('Up to date', { exact: true })).toBeVisible({
+      timeout: 15000,
+    });
+    await login(other);
+    await expect(saved(other, 'Newer saved note')).toBeVisible({
+      timeout: 15000,
+    });
+    await expect(other.getByText('Up to date', { exact: true })).toBeVisible({
+      timeout: 15000,
+    });
+    await other.setViewportSize({ width: 900, height: 390 });
+    await other.context().setOffline(true);
+    await save(other, 'Private offline changes');
+    const old = await copy(other);
+    await restoreCopy(page, file);
+    await expect(saved(page, 'Newer saved note')).toHaveCount(0);
+    await expect
+      .poll(async () => (await cloud.port.head())?.revision, { timeout: 15000 })
+      .toBe(2);
+    await other.context().setOffline(false);
+    await other.evaluate(() => window.dispatchEvent(new Event('online')));
+    await expect(saved(other, 'Newer saved note')).toHaveCount(0, {
+      timeout: 15000,
+    });
+    await expect(saved(other, 'Private offline changes')).toHaveCount(0);
+    await expect(saved(other, 'From the backup')).toBeVisible();
+    const notice = other.getByText(/A backup restored on another device/);
+    await expect(notice).toBeInViewport();
+    await other.reload();
+    await expect(notice).toBeInViewport();
+    await button(other, 'Dismiss replacement notice').click();
+    await expect(button(other, 'Prepare previous notes')).toBeFocused();
+    await other.reload();
+    await expect(saved(other, 'From the backup')).toBeVisible();
+    await expect(button(other, 'Prepare previous notes')).toBeVisible();
+    await expect(notice).toHaveCount(0);
+    expect(await copy(other, true)).toEqual(old);
+    await save(other, 'Saved after replacement');
+    await expect
+      .poll(async () => (await cloud.port.head())?.revision, { timeout: 15000 })
+      .toBe(3);
+    await page.reload();
+    await expect(saved(page, 'Saved after replacement')).toBeVisible({
+      timeout: 15000,
+    });
+    await expect(saved(page, 'Newer saved note')).toHaveCount(0);
+    expect(cloud.unexpected).toEqual([]);
+  } finally {
+    await other.close();
+    cloud.close();
+  }
+});
+
+test('an offline replacement loses a race safely and the exact restored copy can be recovered', async ({
+  page,
+  browser,
+  baseURL,
+}) => {
+  test.setTimeout(70000);
+  const cloud = trial(baseURL!);
+  const peer = await browser.newPage({ baseURL });
+  try {
+    await cloud.install(page);
+    await cloud.install(peer);
+    await save(page, 'Saved before the backup');
+    const first = await copy(page);
+    await save(page, 'In the initial sync');
+    await login(page);
+    await expect(page.getByText('Up to date', { exact: true })).toBeVisible({
+      timeout: 15000,
+    });
+    await login(peer);
+    await expect(peer.getByText('Up to date', { exact: true })).toBeVisible({
+      timeout: 15000,
+    });
+    await button(page, 'Sign out').click();
+    await expect(button(page, 'Sign in')).toBeVisible();
+    await restoreCopy(page, first);
+    await expect(saved(page, 'In the initial sync')).toHaveCount(0);
+    await save(page, 'Private after restore');
+    const detached = await copy(page);
+    await page.reload();
+    await expect(saved(page, 'Private after restore')).toBeVisible();
+    await button(page, 'Prepare previous notes').click();
+    await expect(
+      page.getByRole('link', { name: 'Download previous notes' }),
+    ).toBeVisible();
+    await save(peer, 'Newer remote note');
+    await expect
+      .poll(async () => (await cloud.port.head())?.revision, { timeout: 15000 })
+      .toBe(2);
+    await login(page);
+    await expect(saved(page, 'Newer remote note')).toBeVisible({
+      timeout: 15000,
+    });
+    await expect(saved(page, 'In the initial sync')).toBeVisible();
+    await expect(saved(page, 'Private after restore')).toHaveCount(0);
+    await expect(page.getByText(/Another device synced first/)).toBeVisible();
+    expect(await copy(page, true)).toEqual(detached);
+    await expect(page.getByText('Up to date', { exact: true })).toBeVisible({
+      timeout: 15000,
+    });
+    expect((await cloud.port.head())?.revision).toBe(2);
+    expect(cloud.unexpected).toEqual([]);
+  } finally {
+    await peer.close();
+    cloud.close();
+  }
+});
+
+test('a replacement above the allowance stays local across restart and then accepts a newer cloud winner', async ({
+  page,
+  browser,
+  baseURL,
+}) => {
+  test.setTimeout(150000);
+  const cloud = trial(baseURL!);
+  const peer = await browser.newPage({ baseURL });
+  const source = await browser.newPage({ baseURL });
+  try {
+    await seedAtLimit(source);
+    await cloud.install(source);
+    await save(source, 'Beyond 36 MB');
+    const large = await copy(source);
+    await source.close();
+    await cloud.install(page);
+    await cloud.install(peer);
+    await save(page, 'Initial account');
+    await login(page);
+    await expect(page.getByText('Up to date', { exact: true })).toBeVisible({
+      timeout: 15000,
+    });
+    await login(peer);
+    await expect(peer.getByText('Up to date', { exact: true })).toBeVisible({
+      timeout: 15000,
+    });
+    const attempts = cloud.control.slotAttempts;
+    await restoreCopy(page, large);
+    await expect(saved(page, 'Beyond 36 MB')).toBeVisible({ timeout: 30000 });
+    await page.reload();
+    await expect(saved(page, 'Beyond 36 MB')).toBeVisible({ timeout: 15000 });
+    await save(page, 'Saved above limit');
+    const prior = await copy(page);
+    expect(cloud.control.slotAttempts).toBe(attempts);
+    await save(peer, 'Peer won');
+    await expect
+      .poll(async () => (await cloud.port.head())?.revision, { timeout: 15000 })
+      .toBe(2);
+    await page.evaluate(() => window.dispatchEvent(new Event('online')));
+    await expect(saved(page, 'Peer won')).toBeVisible({ timeout: 30000 });
+    expect(await copy(page, true)).toEqual(prior);
+    expect(cloud.control.slotAttempts).toBe(attempts + 1);
+    expect(cloud.unexpected).toEqual([]);
+  } finally {
+    await peer.close();
+    await source.close();
+    cloud.close();
+  }
+});
+
+test('a detached restore preserves the old upload and waits for a separate replacement receipt', async ({
+  page,
+  baseURL,
+}) => {
+  test.setTimeout(60000);
+  const cloud = trial(baseURL!);
+  try {
+    await cloud.install(page);
+    await save(page, 'Kept in backup');
+    const file = await copy(page);
+    await login(page);
+    await expect(page.getByText('Up to date', { exact: true })).toBeVisible({
+      timeout: 15000,
+    });
+    cloud.control.failNextSlot = true;
+    await save(page, 'From a frozen upload');
+    await expect(button(page, 'Retry sync')).toBeVisible({ timeout: 15000 });
+    await button(page, 'Sign out').click();
+    await expect(button(page, 'Sign in')).toBeVisible();
+    const prior = await copy(page);
+    await restoreCopy(page, file);
+    await expect(saved(page, 'From a frozen upload')).toHaveCount(0);
+    await page.reload();
+    await expect(saved(page, 'Kept in backup')).toBeVisible();
+    expect(await copy(page, true)).toEqual(prior);
+    expect((await cloud.port.head())?.revision).toBe(1);
+    cloud.control.deny = false;
+    await login(page);
+    await expect(page.getByText('Up to date', { exact: true })).toBeVisible({
+      timeout: 20000,
+    });
+    expect((await cloud.port.head())?.revision).toBe(3);
+    expect((await cloud.port.head())?.bytes).toBe('Kept in backup'.length);
+    await expect(saved(page, 'From a frozen upload')).toHaveCount(0);
+    expect(cloud.unexpected).toEqual([]);
+  } finally {
+    cloud.close();
+  }
+});
+
+test('another device wins the first upload while the signed-out device restores', async ({
+  page,
+  browser,
+  baseURL,
+}) => {
+  test.setTimeout(60000);
+  const cloud = trial(baseURL!);
+  const peer = await browser.newPage({ baseURL });
+  try {
+    await cloud.install(page);
+    await cloud.install(peer);
+    await save(page, 'Saved before joining');
+    const file = await copy(page);
+    await save(page, 'Part of first upload');
+    cloud.control.failNextSlot = true;
+    await login(page);
+    await button(page, 'Cancel sync setup').click({ timeout: 15000 });
+    await expect(button(page, 'Sign in')).toBeVisible();
+    await restoreCopy(page, file);
+    await expect(saved(page, 'Part of first upload')).toHaveCount(0);
+    const restored = await copy(page);
+    cloud.control.deny = false;
+    await save(peer, 'Other first device');
+    await login(peer);
+    await expect(peer.getByText('Up to date', { exact: true })).toBeVisible({
+      timeout: 15000,
+    });
+    await login(page);
+    await expect(saved(page, 'Other first device')).toBeVisible({
+      timeout: 20000,
+    });
+    await expect(page.getByText(/Another device synced first/)).toBeVisible();
+    expect(await copy(page, true)).toEqual(restored);
+    await expect(page.getByText('Up to date', { exact: true })).toBeVisible({
+      timeout: 15000,
+    });
+    expect((await cloud.port.head())?.revision).toBe(1);
+    expect(cloud.unexpected).toEqual([]);
+  } finally {
+    await peer.close();
     cloud.close();
   }
 });

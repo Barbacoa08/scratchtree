@@ -28,6 +28,7 @@ import {
   readLocal,
   type AdoptCatalog,
 } from './cloud-local';
+import { adoptReplacement } from './cloud-restore';
 import { mergeShared, safeReductions } from './cloud-merge';
 
 interface Options {
@@ -75,7 +76,13 @@ async function send(
   const result = await port.publish(p, sourceBytes);
   signal.throwIfAborted();
   if (result.status !== 'accepted') {
-    const next = updateLedger(link.account, m, link.baseline, null);
+    const next = updateLedger(
+      link.account,
+      m,
+      link.baseline,
+      null,
+      link.replacing,
+    );
     await saveLedger(db, m, link, next, signal);
     return {
       status: result.status === 'full' ? 'paused' : 'pending',
@@ -117,13 +124,23 @@ async function send(
   check(local.epoch === m.epoch);
   // The original generation remains editable throughout the upload. Only
   // confirm after reading the actual current outcome on both sides.
+  const published = noteContents(data);
   const matches =
     latest &&
     local.bytes === accepted.bytes &&
-    equal((await readLocal(db, local)).shared, ordered(data));
-  const next = updateLedger(link.account, local, accepted, null);
+    equal((await readLocal(db, local)).shared, ordered(published));
+  // If the user restored while this upload was unresolved, its receipt
+  // belongs to the retired copy. Only a new publication can confirm the restore.
+  const next = updateLedger(
+    link.account,
+    local,
+    accepted,
+    null,
+    !!link.priorUpload,
+  );
   await saveLedger(db, local, link, next, signal);
   if (
+    !link.priorUpload &&
     matches &&
     equal(await port.head(), accepted) &&
     equal(await activeCatalog(db), local) &&
@@ -134,6 +151,10 @@ async function send(
     status: local.bytes > ALLOWANCE ? 'paused' : 'pending',
     head: accepted,
   };
+}
+
+function noteContents({ generation: _, ...notes }: SharedCatalog) {
+  return notes;
 }
 
 function content(data: SharedCatalog) {
@@ -170,7 +191,11 @@ async function reconcile(
   if (link?.pending) return send(db, m, link, port, head, signal);
   const library = head?.library ?? crypto.randomUUID();
   const paused = m.bytes > ALLOWANCE;
-  if (paused && !link?.baseline) {
+  // An unconfirmed first upload can lose to a different first device.
+  // Even without a saved baseline, the winner supersedes a detached restore.
+  if (link?.replacing && !link.baseline)
+    check(head, 'The winning upload is unavailable.');
+  if (paused && !link?.baseline && !link?.replacing) {
     // An oversized first upload must not become a partial cloud library.
     if (!link)
       await saveLedger(
@@ -200,14 +225,37 @@ async function reconcile(
           );
         })
       : undefined;
+  if (base?.generation && remote)
+    check(remote.data.generation, 'A newer sync format is required.');
+  // An explicit restore only supersedes the particular cloud revision
+  // reviewed on that device. Preserve both copies if another revision won.
+  if (
+    link &&
+    remote &&
+    head &&
+    (link.replacing || (base && remote.data.generation !== base.generation))
+  ) {
+    check(equal(await port.head(), head), 'The synced library changed.');
+    await adoptReplacement(db, m, link, remote, head, signal, options.adopt);
+    return { status: 'pending', head };
+  }
+  if (paused && link?.replacing)
+    return { status: 'paused', head: link.baseline };
+  const replacing = link?.replacing;
+  const generation = replacing
+    ? m.epoch
+    : (remote?.data.generation ?? base?.generation);
+  // Reconciliation operates on the note contents. The wire marker belongs
+  // to the whole history, including later edits and over-limit reductions.
+  const shared = remote && noteContents(remote.data);
   const local = await readLocal(
     db,
     m,
-    paused && base ? { base, current: remote?.data ?? base } : undefined,
+    paused && base ? { base, current: shared ?? base } : undefined,
   );
   let candidate = local.shared;
-  if (head && remote) {
-    const joining = !base && content(local.shared) && content(remote.data);
+  if (head && remote && shared) {
+    const joining = !base && content(local.shared) && content(shared);
     if (joining) {
       const review: JoinReview = {
         account,
@@ -215,16 +263,16 @@ async function reconcile(
         revision: m.revision,
         head,
         localNotes: m.items,
-        cloudNotes: remote.data.items.length,
+        cloudNotes: shared.items.length,
       };
       if (!equal(options.consent, review)) return { status: 'merge', review };
-      candidate = firstJoin(local.shared, remote.data, library);
+      candidate = firstJoin(local.shared, shared, library);
     } else
       candidate = base
-        ? ordered(mergeShared(base, local.shared, remote.data))
+        ? ordered(mergeShared(base, local.shared, shared))
         : content(local.shared)
           ? local.shared
-          : ordered(remote.data);
+          : ordered(shared);
     check(equal(await port.head(), head), 'The synced library changed.');
     if (joining || !equal(candidate, local.shared)) {
       link = await adoptRemote(
@@ -265,8 +313,9 @@ async function reconcile(
   }
   if (paused) {
     check(base);
-    candidate = ordered(safeReductions(remote?.data ?? base, candidate));
+    candidate = ordered(safeReductions(shared ?? base, candidate));
   }
+  if (generation) candidate = { ...candidate, generation };
   const wire = remote ?? saved;
   const frozen = await freeze(
     account,
@@ -289,7 +338,7 @@ async function reconcile(
     return { status: paused ? 'paused' : 'confirmed', head };
   }
   check(validateShared(candidate, library) <= ALLOWANCE);
-  const next = updateLedger(account, m, head, frozen.proposal);
+  const next = updateLedger(account, m, head, frozen.proposal, replacing);
   await saveLedger(db, m, link, next, signal, frozen);
   return send(db, m, next, port, head, signal);
 }

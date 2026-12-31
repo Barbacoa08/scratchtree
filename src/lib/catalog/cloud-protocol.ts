@@ -43,6 +43,8 @@ export interface CatalogPort {
   get(head: Head, index: number, prior?: Uint8Array): Promise<Uint8Array>;
 }
 export interface SharedCatalog {
+  // A complete replacement fences older edits even when note IDs overlap.
+  generation?: string;
   items: Item[];
   purges: { id: string; purgedAt: number }[];
   groups?: NoteGroup[];
@@ -135,9 +137,11 @@ export function validateShared(data: SharedCatalog, library: string): number {
       fields(data, [
         'items',
         'purges',
+        ...(Object.hasOwn(data, 'generation') ? ['generation'] : []),
         ...(Object.hasOwn(data, 'groups') ? ['groups'] : []),
       ]),
   );
+  if (Object.hasOwn(data, 'generation')) check(identity(data.generation));
   check(Array.isArray(data.items) && Array.isArray(data.purges));
   const validation = new TransferValidation({
     undoDeleteIds: [],

@@ -76,6 +76,30 @@
     }
   }
 
+  // A long tree can push the backup actions below the visible sidebar.
+  // Reveal the notice once per replacement without taking keyboard focus.
+  let replacementAlert = $state<HTMLElement>();
+  $effect(() => {
+    replacementAlert?.scrollIntoView({ block: 'nearest' });
+  });
+
+  async function dismissReplacement(event: MouseEvent) {
+    const notice = backupState.replacement;
+    if (!notice || blocked || working) return;
+    const trigger = event.currentTarget;
+    try {
+      await notice.dismiss();
+      await tick();
+      if (
+        document.activeElement === document.body ||
+        document.activeElement === trigger
+      )
+        (previousLink ?? previousButton)?.focus();
+    } catch {
+      downloadError = 'Could not dismiss this message. Try again.';
+    }
+  }
+
   function openPicker() {
     if (blocked || working) return;
     picker.value = '';
@@ -234,6 +258,16 @@
   onchange={preview}
   hidden
 />
+{#if backupState.replacement}
+  <p bind:this={replacementAlert} role="alert" class="previous-description">
+    {backupState.replacement.conflict
+      ? 'Another device synced first. Your restored copy is in Previous notes.'
+      : 'A backup restored on another device replaced these notes. Your local copy is in Previous notes.'}
+  </p>
+  <button onclick={dismissReplacement} disabled={blocked || working}
+    >Dismiss replacement notice</button
+  >
+{/if}
 {#if download?.kind === 'previous'}
   <a
     href={download.url}
@@ -259,8 +293,9 @@
 {/if}
 {#if hasPreviousNotes}
   <p id={previousDescription} class="previous-description">
-    This copy contains the notes saved before the latest confirmed restore
-    attempt.
+    {backup.beginV8Export
+      ? 'This copy contains the notes on this device before the latest replacement.'
+      : 'This copy contains the notes saved before the latest confirmed restore attempt.'}
   </p>
 {/if}
 {#if backupState.cleanupPending}

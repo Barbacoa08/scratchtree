@@ -58,8 +58,12 @@ export async function openCatalogProfile(
           : await replacement.raw.loadWorkspace();
       signal.throwIfAborted();
       if (closed) throw Error('The workspace closed.');
+      const replaced =
+        binding.session.bound.epoch !== replacement.session.bound.epoch;
       binding = replacement;
       retired = false;
+      if (replaced && 'discoverPreviousNotes' in backup)
+        void backup.discoverPreviousNotes().catch(() => {});
       void binding.index.build().catch(() => {});
       return view;
     } catch (error) {

@@ -27,6 +27,9 @@ export interface Ledger {
   stamp: string;
   baseline: Head | null;
   pending: Proposal | null;
+  replacing?: true;
+  // A local restore may have superseded a still-unresolved publication.
+  priorUpload?: true;
 }
 export interface Frozen {
   proposal: Proposal;
@@ -163,7 +166,19 @@ export async function readLedger(
   const l = await ledgers(db).get(key);
   if (!l) return;
   check(
-    fields(l, ['key', 'account', 'epoch', 'stamp', 'baseline', 'pending']) &&
+    fields(l, [
+      'key',
+      'account',
+      'epoch',
+      'stamp',
+      'baseline',
+      'pending',
+      ...(Object.hasOwn(l, 'priorUpload') ? ['priorUpload'] : []),
+      ...(Object.hasOwn(l, 'replacing') ? ['replacing'] : []),
+    ]) &&
+      (!Object.hasOwn(l, 'priorUpload') ||
+        (l.priorUpload === true && l.pending !== null)) &&
+      (!Object.hasOwn(l, 'replacing') || l.replacing === true) &&
       l.key === key &&
       l.account === account &&
       l.epoch === m.epoch &&
@@ -188,6 +203,7 @@ export function updateLedger(
   m: Manifest,
   baseline: Head | null,
   pending: Proposal | null,
+  replacing = false,
 ): Ledger {
   return {
     key,
@@ -196,6 +212,7 @@ export function updateLedger(
     stamp: crypto.randomUUID(),
     baseline,
     pending,
+    ...(replacing && { replacing: true as const }),
   };
 }
 

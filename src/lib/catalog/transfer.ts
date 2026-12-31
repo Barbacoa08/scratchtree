@@ -434,6 +434,7 @@ export async function restoreLibrary(
   chunks: Sequence<Uint8Array>,
   expected: Binding | null,
   options?: RestoreOptions,
+  activate?: (next: Manifest) => Promise<void>,
 ): Promise<Manifest> {
   const captured = structuredClone(profile),
     before = binding(expected),
@@ -448,6 +449,7 @@ export async function restoreLibrary(
       reader.rows,
       reader.trailer,
       review,
+      activate,
     );
   } finally {
     await reader.close();

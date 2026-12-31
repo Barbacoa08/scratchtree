@@ -16,6 +16,7 @@ export interface BrowserBackupState {
   overflowRecovery?: PreparedDownload;
   hasPreviousNotes: boolean;
   cleanupPending?: boolean;
+  replacement?: { conflict: boolean; dismiss(): Promise<void> };
   oldest?: {
     token: string;
     items: number;
