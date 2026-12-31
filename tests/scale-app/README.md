@@ -20,6 +20,10 @@ SCRATCHTREE_WEB_TEST_BUILD=.projects/public-web-catalog-dist node tests/support/
 
 Open `http://127.0.0.1:4614` in a fresh, disposable browser profile. The standalone app starts empty. Use synthetic notes only. Keep this origin separate from the ordinary web editor. Its database, worker script, shell cache, and release manifest belong to the experiment. Never deploy the catalog build. The server provides development controls for tests.
 
+## Rehearse migration and account recovery
+
+[Rehearse an existing account upgrade](upgrade.md) with two frozen V8 profiles and the compiled browser and desktop frontends. The account tests need a separate build. They simulate the providers and keep real accounts and installed profiles out of the test. The guide also covers recovery when an interruption exceeds the ordinary archive budget.
+
 ## Check the staging Session offline
 
 A staging build uses the same Session as the hosted editor with a window of notes for display. It keeps the existing V8 capacity limits. This test opens a fresh browser profile, blocks requests outside the loopback origin, and exercises 150 synthetic notes through editing, Search, Trash, reload, and backup replacement. The database host below has an intentionally invalid DNS label. No account, service connection, or deployment is needed.
@@ -51,7 +55,22 @@ SCRATCHTREE_CATALOG_MIB=100 pnpm test:catalog storage.pw.ts -g "storage totals"
 SCRATCHTREE_CATALOG_MIB=1024 pnpm test:catalog storage.pw.ts -g "storage totals"
 ```
 
-For action timings, the [offline driver](../performance/catalog/kit-run.ts) builds the editor in a temporary directory and substitutes a storage opener that observes local save milestones. It supplies pending completion operations and disables ordinary backups. Run each trial separately on a quiet machine. Keep the JSON lines from standard output, including the input digest before test substitutions and the release digest of the built app, and record the hardware and free space.
+For the compiled editor, run the [integrated checks](integrated/README.md) sequentially with space for temporary browser profiles. The mock account starts above the saved-text allowance, so outgoing growth stays paused. These runs include indexing, reload, and the saved-source checks. They do not measure large uploads. The shape checks use short sources to isolate the work of moving a single large tree across Root, handling a wide or deep hierarchy, or cleaning up overdue Trash.
+
+```sh
+(
+  set -e
+  for size in initial long-term; do
+    node tests/scale-app/integrated/run.ts "$size" webkit local
+    node tests/scale-app/integrated/run.ts "$size" chromium mock
+    node tests/scale-app/shapes/run.mjs "$size" tree-root
+    node tests/scale-app/shapes/run.mjs "$size" operators
+    node tests/scale-app/shapes/run.mjs "$size" retention
+  done
+)
+```
+
+For an independent comparison, the [offline driver](../performance/catalog/kit-run.ts) builds the editor in a temporary directory and substitutes a storage opener that observes local save milestones. It supplies pending completion operations and disables ordinary backups. Run each trial separately on a quiet machine. Keep the JSON lines from standard output, including the input digest before test substitutions and the release digest of the built app, and record the hardware and free space.
 
 ```sh
 node tests/performance/catalog/kit-run.ts initial webkit 100 46 20

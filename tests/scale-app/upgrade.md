@@ -1,0 +1,68 @@
+# Rehearse an existing account upgrade
+
+The ordinary Scratchtree builds still use V8. Scale can rehearse a coordinated transfer with two disposable browser profiles. The test substitutes synthetic services for the account server and Dexie Cloud. It never opens the installed app. Use the isolated editor for development only.
+
+## Run the checks
+
+Use a shell with no Scratchtree environment variables or service credentials. Install the [development toolchain](../../README.md#run-and-verify) and Playwright browsers first. Run one build at a time.
+
+```sh
+(
+  set -e
+  pnpm exec playwright install chromium firefox webkit
+  pnpm test:browser tests/browser/catalog-cutover.pw.ts tests/browser/catalog-publication.pw.ts tests/browser/catalog-window-recovery.pw.ts --workers=1 --timeout=90000
+  export SCRATCHTREE_CATALOG_SYNC=1
+  export SCRATCHTREE_STAGING_DATABASE_URL=https://invalid-synthetic-scratchtree-database-with-a-label-longer-than-63-characters.dexie.cloud
+  export SCRATCHTREE_STAGING_ACCOUNT_URL=https://catalog.invalid
+  pnpm build:catalog
+  pnpm test:catalog account.pw.ts --browser=chromium --workers=1 -g 'two frozen stations|reserved transfer|unclaimed V8'
+)
+```
+
+Keep the fixture addresses unchanged. Playwright intercepts the synthetic sign-in, status, and storage requests. The two browser contexts hold separate IndexedDB stores, editor locks, and credentials. Playwright forwards the challenge and the peer's answer between operator pages. This test relay is absent from the distributed app.
+
+## Test the desktop frontend
+
+Use Python 3 and a separate loopback port for the static frontend. The first build exercises interrupted-work recovery without sync. The second uses the same two-station scenario and existing-account mocks as the web suite. Run from the repository root in a clean shell.
+
+```sh
+(
+  set -e
+  pnpm exec vite build --mode native-catalog
+  pnpm exec playwright test -c playwright.catalog-native.config.ts --browser=all
+  export SCRATCHTREE_NATIVE_CATALOG_SYNC=1
+  export SCRATCHTREE_STAGING_REGISTRATION=off
+  export SCRATCHTREE_STAGING_DATABASE_URL=https://invalid-synthetic-scratchtree-database-with-a-label-longer-than-63-characters.dexie.cloud
+  export SCRATCHTREE_STAGING_ACCOUNT_URL=https://catalog.invalid
+  pnpm exec vite build --mode native-catalog
+  pnpm exec playwright test -c playwright.catalog-native.config.ts --browser=all
+)
+```
+
+Each account fixture simulates Tauri calls, a disposable Mac identity, and an exclusive profile. The tests run browser WebCrypto, IndexedDB, the Dexie SDK, and the desktop frontend. They cannot exercise the system Keychain, window activation, OS process locks, or actual file dialogs. Use the [native Scale launcher](native/README.md) for separate packaged checks. Keep the test origins above out of any real sign-in attempt.
+
+## What has to match
+
+1. Quiesce the previous writers. Let each V8 client finish saving and syncing. Verify a backup from each installation and complete sign-out on both. Quitting alone leaves an attached profile. Close the old apps and web tabs, drain pending writes, stop the scheduled cleanup job, and keep those writers offline throughout the comparison and transfer. The rehearsal runs the V8 session's sign-out path with a simulated cloud cache and logout. Read the same cloud data twice. Compare saved source, tree order, groups, permanent deletions, and epoch. Compare private drafts, recovery, and journals against each station's own copy. Stop if a profile contains unresolved work.
+2. Stage each copy in its own Catalog. Preserve the original V8 stores. Reopen the prepared copy only when the reviewed profile and account agree. The first station records preparation under `b1` and publishes the verified first revision. The peer checks the exact revision, accepts the join, and records readiness under `c1`.
+3. Before activation, verify both frozen copies again. The lead requests a new peer confirmation for each attempt. Publish `a1` only under the existing account grant. Read back the preparation, peer readiness, activation, original pointer, and first revision on both stations. Keep the editors frozen. A lost reply requires fresh verification.
+4. Decide whether to proceed while the two editors are still frozen. The lead saves its intent before publishing a single terminal record under `r1`. A positive decision lets each device independently verify its unchanged copy and the first slot, then save its own permission to reopen offline. A later revision can retire the original content blocks without preventing the other device from finishing this step.
+5. Close the first operator and open its compiled editor. Save a new note. Wait for the second revision and retirement of the first revision's content blocks. Finish admission on the second station, reopen its editor, and verify the change after restart. Compare both libraries with the remote copy. Verify each device kept its own drafts and recovery, and neither original was changed.
+
+## When to stop
+
+Keep every old and new writer stopped after an uncertain publication. Reconcile the exact pending operation before deciding which version may open. Do not treat a missing reply as a failed write.
+
+Before committing to open the editors, an immediate reversal needs two unchanged copies, no outstanding uploads or later revision, and an exact, confirmed activation. Both stations must observe the terminal withdrawal (`r1`) through ordinary sync checks before reopening V8. The withdrawal and the positive decision are mutually exclusive. Background Trash cleanup can publish a second revision as soon as the editor syncs. After releasing the editors, preserve both newer copies and their private data. Rehearse a reverse transfer into a separate, disposable V8 destination. It requires a separate validated export and an unchanged baseline. V8 cannot represent every Catalog. Its full backup must fit 10 MiB, 20,000 items, and 40,002 drafts.
+
+## Interrupted work
+
+An interrupted local submission or edit might already have committed. Save the recovery file, check it, and archive only that review. The original commands are never replayed automatically. If the complete batch would exceed the regular 32 MiB recovery budget, the editor keeps the whole batch in a separate private archive on this device. Invalid input, a changed review, a receipt conflict, or a failed write leaves the holds in place.
+
+**Export interrupted work** appears beside the backup controls when that separate archive exists. Save both the backup and the separate archive. On desktop, the suggested archive name is `scratchtree-interrupted-archive.json`. The archive is readable JSON for manual recovery. It stays on this device across replacements and is excluded from sync and ordinary backups. It cannot be imported as a backup. A reverse profile transfer stops if this archive exists. Keep the original profile. Before changing the command or profile shape, verify the version 1 archive remains exportable, including older holds.
+
+## Release boundary
+
+The rehearsal assumes a trusted relay and exclusive access to both editors. The activation records cannot stop an old client, a browser tab with an offline queue, or the [V8 maintenance job](../../docs/TRASH-MAINTENANCE.md). Stop old browser tabs and offline clients as well as the desktop apps. Stop the V8 maintenance writer and confirm no run is in progress before the final comparison. A real upgrade requires a reviewed distribution and transfer procedure, a verified backup from each installation, a confirmed shutdown of every legacy writer, and a tested recovery plan. Keep both updated installers available before shutdown. Installing an update alone does not transfer the old profiles.
+
+The app-managed sync allowance measures saved Markdown, including Trash. A user may keep writing locally after reaching it. Local timing, transfer correctness, and provider confirmation have separate acceptance checks. This rehearsal cannot establish hosted service behavior, native authentication, or packaged upgrade acceptance.

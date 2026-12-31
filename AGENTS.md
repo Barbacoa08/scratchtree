@@ -61,6 +61,10 @@ Dropping an owned card drag onto a visible sidebar tree appends the captured sib
 
 An acknowledged move between locations shows one upper-right toast with the moved note count and the captured destination path. It preserves focus and lasts five visible seconds, paused during hover or focus. Go to tree visits the exact destination through normal navigation. Details retains the latest move until replacement or restart.
 
+## Isolated storage work
+
+The ordinary application and downloads retain the V8 behavior above. Use [Scale](tests/scale-app/README.md) for synthetic Catalog work. Follow the [upgrade rehearsal](tests/scale-app/upgrade.md) for the compiled, isolated account editor. Keep the two stores separate. Never infer permission to open a real profile or change a service from an experimental build, a passing rehearsal, or an account grant. Preserve the original profiles, device-only recovery, and exact interrupted commands. Exercise the ordinary editor separately when changing shared code.
+
 ## Working process
 
 Follow [CONTRIBUTING.md](CONTRIBUTING.md) for the isolated `origin/main` worktree, development checks, independent review, and integration. Keep task status and local evidence under [.projects/](.projects/README.md), including unresolved follow-ups and their destinations before retiring a worktree.

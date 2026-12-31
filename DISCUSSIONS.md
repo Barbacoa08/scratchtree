@@ -68,6 +68,14 @@ The sidebar notice is dismissible within each of the first four stages, with tra
 
 **View Storage** opens a read-only dialog with local usage, the Trash share, last confirmed cloud usage when known, and the amount to free when applicable. Close is its only action. Leave backups in the sidebar. Defer cleanup tools and optional additional paid storage.
 
+### Moving a synced library to the new storage format
+
+**Accepted for the initial migration.** Coordinate the two installations of the existing account. Preserve the original V8 profiles, verify separate backups, and finish sync and sign-out before stopping every legacy writer, including the scheduled Trash job. Use fresh comparisons on both devices before choosing to open the new editors or withdraw. Keep both formats closed while a decision is uncertain. A later return to V8 requires separate review of all new work. Keep this [rehearsal](tests/scale-app/upgrade.md) isolated from release builds. Installation alone must never start a transfer.
+
+### Long plain-text previews
+
+**Accepted for very large plain-text notes.** A collapsed card may render only its opening text. Expand the card for full browser Find, text selection, and screen reader access. Scratchtree Search, Copy Markdown, Expand, and editing use the full source.
+
 ### Agreed sync account screens
 
 1. **Sign-in.** Show a numbered two-step sequence for email and code. Show only the current field. Put Change email at the left of the verification footer, styled like Cancel.
