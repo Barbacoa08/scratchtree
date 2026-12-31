@@ -58,19 +58,20 @@ async function send(
 ): Promise<SyncResult> {
   const p = link.pending!;
   const { data, bytes } = await stored(db, p);
-  check(validateShared(data, p.library) <= ALLOWANCE);
+  const sourceBytes = validateShared(data, p.library);
+  check(sourceBytes <= ALLOWANCE);
   signal.throwIfAborted();
   if ((head?.revision ?? 0) === p.base) {
     const missing = await port.prepare(p);
     for (const index of missing) {
       signal.throwIfAborted();
-      await port.put(p, index, segment(bytes, index));
+      await port.put(p, index, segment(bytes, index, p));
     }
   }
   signal.throwIfAborted();
   // Even after a later writer wins, look up this exact receipt. The request
   // can never be applied against a newer base.
-  const result = await port.publish(p);
+  const result = await port.publish(p, sourceBytes);
   signal.throwIfAborted();
   if (result.status !== 'accepted') {
     const next = updateLedger(link.account, m, link.baseline, null);
@@ -99,9 +100,16 @@ async function send(
   const latest = current.revision === accepted.revision;
   if (latest) {
     check(equal(current, accepted));
+    const inherited = new Set(link.baseline?.chunks);
     await assemble(current, (i) => {
       signal.throwIfAborted();
-      return port.get(current, i);
+      return port.get(
+        current,
+        i,
+        inherited.has(current.chunks[i])
+          ? segment(bytes, i, current)
+          : undefined,
+      );
     });
   }
   const local = await activeCatalog(db);
@@ -169,14 +177,22 @@ async function reconcile(
       );
     return { status: 'paused', head: link?.baseline ?? null };
   }
-  const base = link?.baseline
-    ? (await stored(db, link.baseline)).data
-    : undefined;
+  const saved = link?.baseline ? await stored(db, link.baseline) : undefined;
+  const base = saved?.data;
+  const prior = link?.baseline;
+  const byDigest = new Map(prior?.chunks.map((digest, i) => [digest, i]));
   const remote =
     head && !equal(head, link?.baseline)
       ? await assemble(head, (i) => {
           signal.throwIfAborted();
-          return port.get(head, i);
+          const match = byDigest.get(head.chunks[i]);
+          return port.get(
+            head,
+            i,
+            match !== undefined && saved && prior
+              ? segment(saved.bytes, match, prior)
+              : undefined,
+          );
         })
       : undefined;
   const local = await readLocal(
@@ -246,7 +262,16 @@ async function reconcile(
     check(base);
     candidate = ordered(safeReductions(remote?.data ?? base, candidate));
   }
-  const frozen = await freeze(account, library, head?.revision ?? 0, candidate);
+  const wire = remote ?? saved;
+  const frozen = await freeze(
+    account,
+    library,
+    head?.revision ?? 0,
+    candidate,
+    port.reuseParts && head && wire
+      ? { proposal: head, bytes: wire.bytes }
+      : undefined,
+  );
   if (
     head &&
     equal(frozen.proposal.chunks, head.chunks) &&

@@ -21,6 +21,8 @@ export interface Proposal {
   id: string;
   base: number;
   chunks: string[];
+  // Cumulative exclusive byte offsets. Older fixed-size uploads omit this.
+  ends?: number[];
   size: number;
 }
 export interface Head extends Proposal {
@@ -31,11 +33,14 @@ export type PublishResult =
   | { status: 'accepted'; head: Head }
   | { status: 'stale' | 'full'; head: Head | null };
 export interface CatalogPort {
+  readonly reuseParts?: boolean;
   head(): Promise<Head | null>;
   prepare(proposal: Proposal): Promise<number[]>;
   put(proposal: Proposal, index: number, bytes: Uint8Array): Promise<void>;
-  publish(proposal: Proposal): Promise<PublishResult>;
-  get(head: Head, index: number): Promise<Uint8Array>;
+  publish(proposal: Proposal, sourceBytes?: number): Promise<PublishResult>;
+  // Only a verified prior revision can supply matching content. New blocks
+  // always require a full read, even when the uploader knows their bytes.
+  get(head: Head, index: number, prior?: Uint8Array): Promise<Uint8Array>;
 }
 export interface SharedCatalog {
   items: Item[];
@@ -55,7 +60,23 @@ export function validCatalogAccount(account: unknown): account is string {
     !account.includes('\0')
   );
 }
-const keys = ['account', 'library', 'id', 'base', 'size', 'chunks'];
+function keys(value: unknown) {
+  return [
+    'account',
+    'library',
+    'id',
+    'base',
+    'size',
+    'chunks',
+    ...(value && Object.hasOwn(value, 'ends') ? ['ends'] : []),
+  ];
+}
+export function partStart(p: Proposal, i: number) {
+  return p.ends ? (i === 0 ? 0 : p.ends[i - 1]) : i * CHUNK_BYTES;
+}
+export function partEnd(p: Proposal, i: number) {
+  return p.ends ? p.ends[i] : Math.min((i + 1) * CHUNK_BYTES, p.size);
+}
 function manifest(value: unknown, account: string) {
   const p = value as Proposal;
   check(
@@ -71,10 +92,24 @@ function manifest(value: unknown, account: string) {
       p.size > 0 &&
       p.size <= MAX_WIRE_BYTES,
   );
-  check(
-    Array.isArray(p.chunks) &&
-      p.chunks.length === Math.ceil(p.size / CHUNK_BYTES),
-  );
+  check(Array.isArray(p.chunks));
+  if (Object.hasOwn(p, 'ends')) {
+    check(
+      Array.isArray(p.ends) &&
+        p.ends.length === p.chunks.length &&
+        p.ends.length <= (2 * MAX_WIRE_BYTES) / CHUNK_BYTES &&
+        p.ends.at(-1) === p.size,
+    );
+    for (const [i, end] of p.ends.entries()) {
+      const size = end - partStart(p, i);
+      check(
+        integer(end) &&
+          size > 0 &&
+          size <= CHUNK_BYTES &&
+          (size >= CHUNK_BYTES / 2 || end === p.size),
+      );
+    }
+  } else check(p.chunks.length === Math.ceil(p.size / CHUNK_BYTES));
   for (const hash of p.chunks)
     check(typeof hash === 'string' && /^[0-9a-f]{64}$/.test(hash));
 }
@@ -82,14 +117,14 @@ export function validateProposal(
   p: unknown,
   account: string,
 ): asserts p is Proposal {
-  check(fields(p, keys));
+  check(fields(p, keys(p)));
   manifest(p, account);
 }
 export function validateHead(
   value: unknown,
   account: string,
 ): asserts value is Head {
-  check(fields(value, [...keys, 'revision', 'bytes']));
+  check(fields(value, [...keys(value), 'revision', 'bytes']));
   manifest(value, account);
   const h = value as Head;
   check(integer(h.bytes) && h.bytes <= ALLOWANCE && h.revision === h.base + 1);

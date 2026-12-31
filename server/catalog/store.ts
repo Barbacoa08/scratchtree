@@ -82,6 +82,7 @@ type ProofRead = {
 
 function bind(value: Proposal, account: string): Binding {
   validateProposal(value, account);
+  if (value.ends) throw Error('Expected fixed-size blocks.');
   const { library, id, base, size, chunks } = value;
   const proposal = { account, library, id, base, chunks: [...chunks], size };
   const manifest = JSON.stringify(proposal);

@@ -4,6 +4,8 @@ import { canonicalJson } from '../sync/intents';
 import { verifyManifest } from './session';
 import {
   CHUNK_BYTES,
+  partStart,
+  partEnd,
   chunkDigest,
   decodeShared,
   encodeShared,
@@ -37,8 +39,50 @@ const part = (p: Proposal, i: number) => key + ':' + p.id + ':' + i;
 export const equal = (a: unknown, b: unknown) =>
   canonicalJson(a) === canonicalJson(b);
 
-export function segment(bytes: Uint8Array, index: number) {
-  return bytes.subarray(index * CHUNK_BYTES, (index + 1) * CHUNK_BYTES);
+export function segment(bytes: Uint8Array, index: number, p?: Proposal) {
+  return p
+    ? bytes.subarray(partStart(p, index), partEnd(p, index))
+    : bytes.subarray(index * CHUNK_BYTES, (index + 1) * CHUNK_BYTES);
+}
+
+// Preserve existing complete blocks on either side of an edit. A changed
+// length then shifts offsets without invalidating the untouched suffix.
+export function layout(bytes: Uint8Array, prior: Frozen): number[] {
+  const { bytes: old, proposal: p } = prior;
+  const n = bytes.length,
+    limit = Math.min(n, old.length),
+    delta = n - old.length;
+  let prefix = 0,
+    suffix = 0;
+  while (prefix < limit && bytes[prefix] === old[prefix]) prefix++;
+  while (
+    suffix < limit - prefix &&
+    bytes[n - 1 - suffix] === old[old.length - 1 - suffix]
+  )
+    suffix++;
+  const ends: number[] = [];
+  let first = 0,
+    last = p.chunks.length;
+  while (first < last && partEnd(p, first) <= prefix)
+    ends.push(partEnd(p, first++));
+  while (last > first && partStart(p, last - 1) >= old.length - suffix) last--;
+  // The old final fragment cannot become a short interior block on append.
+  if (
+    first &&
+    first === p.chunks.length &&
+    n > old.length &&
+    old.length - partStart(p, first - 1) < CHUNK_BYTES / 2
+  )
+    ends.pop();
+  const start = ends.at(-1) ?? 0;
+  let end = last === p.chunks.length ? n : partStart(p, last) + delta;
+  if (end > start && end - start < CHUNK_BYTES / 2 && end < n)
+    end = partEnd(p, last++) + delta;
+  const count = Math.ceil((end - start) / CHUNK_BYTES);
+  for (let i = 1; i <= count; i++)
+    ends.push(start + Math.floor(((end - start) * i) / count));
+  for (let i = last; i < p.chunks.length; i++) ends.push(partEnd(p, i) + delta);
+  return ends;
 }
 
 export async function freeze(
@@ -46,13 +90,17 @@ export async function freeze(
   library: string,
   base: number,
   data: SharedCatalog,
+  prior?: Frozen,
 ): Promise<Frozen> {
   validateShared(data, library);
   const bytes = encodeShared(data),
     chunks: string[] = [];
-  for (let i = 0; i * CHUNK_BYTES < bytes.length; i++)
-    chunks.push(await chunkDigest(segment(bytes, i)));
-  const proposal = {
+  const ends = prior ? layout(bytes, prior) : undefined;
+  const proposal: Proposal = {
+    ...(ends &&
+    ends.some((end, i) => end !== Math.min((i + 1) * CHUNK_BYTES, bytes.length))
+      ? { ends }
+      : {}),
     account,
     library,
     base,
@@ -60,6 +108,9 @@ export async function freeze(
     size: bytes.length,
     chunks,
   };
+  const count = ends?.length ?? Math.ceil(bytes.length / CHUNK_BYTES);
+  for (let i = 0; i < count; i++)
+    chunks.push(await chunkDigest(segment(bytes, i, proposal)));
   validateProposal(proposal, account);
   return { proposal, bytes };
 }
@@ -72,11 +123,11 @@ export async function assemble(
   for (const [i, hash] of p.chunks.entries()) {
     const block = await read(i);
     check(
-      block.length === segment(bytes, i).length &&
+      block.length === segment(bytes, i, p).length &&
         (await chunkDigest(block)) === hash,
       'Invalid catalog block.',
     );
-    bytes.set(block, i * CHUNK_BYTES);
+    bytes.set(block, partStart(p, i));
   }
   const data = decodeShared(bytes, p.library);
   if ('bytes' in p)
@@ -173,7 +224,7 @@ export async function replaceLedger(
     await blocks(db).bulkPut(
       p.chunks.map((_, i) => ({
         key: part(p, i),
-        bytes: segment(bytes, i).slice(),
+        bytes: segment(bytes, i, p).slice(),
       })),
     );
   }

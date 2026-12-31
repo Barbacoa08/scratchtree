@@ -134,7 +134,7 @@ describe('catalog identity isolation', () => {
     expect(sdk.instantiate).not.toHaveBeenCalled();
   });
 
-  it('configures issuer-specific identity storage before opening without app tables', async () => {
+  it('configures issuer-specific identity storage with only the publication metadata table', async () => {
     const first = await openCatalogIdentity(issuer + '/', signal());
     const second = await openCatalogIdentity(
       'https://other-fixture.dexie.cloud',
@@ -144,7 +144,10 @@ describe('catalog identity isolation', () => {
       const names = sdk.instantiate.mock.calls.map(([name]) => name);
       expect(names[0]).toMatch(/^scratchtree-.*catalog.*identity/);
       expect(names[0]).not.toBe(names[1]);
-      expect(sdk.stores.mock.calls).toEqual([[{}], [{}]]);
+      expect(sdk.stores.mock.calls).toEqual([
+        [{ catalogSlots: 'id' }],
+        [{ catalogSlots: 'id' }],
+      ]);
       expect(sdk.config.mock.calls[0][0]).toMatchObject({
         databaseUrl: issuer,
         requireAuth: false,
@@ -265,6 +268,28 @@ describe('catalog identity lifecycle', () => {
     }
   });
 
+  it('can renew once on a rejected bearer even while both caches appear current', async () => {
+    sdk.user.value = signedIn('fixture-user', new Date(Date.now() + 600000));
+    sdk.renew
+      .mockResolvedValueOnce(renewed('first'))
+      .mockResolvedValueOnce(renewed('second'));
+    const identity = await openCatalogIdentity(issuer, signal());
+    try {
+      expect(await identity.token('fixture-user', signal())).toBe(
+        'fixture-bearer',
+      );
+      expect(await identity.token('fixture-user', signal(), true)).toBe(
+        'first',
+      );
+      expect(await identity.token('fixture-user', signal(), true)).toBe(
+        'second',
+      );
+      expect(await identity.token('fixture-user', signal())).toBe('second');
+      expect(sdk.renew).toHaveBeenCalledTimes(2);
+    } finally {
+      identity.close();
+    }
+  });
   it('renews an expired token without changing the active login', async () => {
     sdk.user.value = signedIn('fixture-user', new Date(0));
     sdk.renew.mockResolvedValue(renewed('fresh-bearer'));

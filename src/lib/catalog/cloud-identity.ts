@@ -6,13 +6,18 @@ import { cloudConfiguration } from '../sync/configuration';
 import { awaitCatalogSignal, catalogToken } from './cloud-http';
 import { validCatalogAccount } from './cloud-protocol';
 
+import type { Slot } from './cloud-dexie';
+import { validateHead } from './cloud-protocol';
+import { libraryIdForUser } from '../sync/intents';
+
 const requestDeadline = 30_000;
 const loginDeadline = 5 * 60_000;
 
 export interface CatalogIdentity {
+  addSlot(account: string, slot: Slot, signal: AbortSignal): Promise<void>;
   login: CloudLogin;
   subject(): string | null;
-  token(account: string, signal: AbortSignal): Promise<string>;
+  token(account: string, signal: AbortSignal, force?: boolean): Promise<string>;
   logout(): Promise<void>;
   close(): void;
 }
@@ -89,10 +94,9 @@ export async function openCatalogIdentity(
 
   signal.addEventListener('abort', abort, { once: true });
   try {
-    // SDK stores hold the sign-in. Its built-in realm tables are excluded
-    // from local mutation tracking, and the app supplies no shared schema.
-    // The SDK can pull for login/logout from this dedicated issuer.
-    db.version(1).stores({});
+    // Only publication metadata shares the SDK login. Staged note data
+    // is accessed independently through account-scoped object requests.
+    db.version(1).stores({ catalogSlots: 'id' });
     cloud.configure({
       databaseUrl: issuer.origin,
       nameSuffix: false,
@@ -224,7 +228,37 @@ export async function openCatalogIdentity(
       },
     },
     subject,
-    async token(account, caller) {
+    async addSlot(account, slot, caller) {
+      const request = budget(requestDeadline, caller);
+      const current = () => {
+        request.throwIfAborted();
+        if (subject() !== account) throw inactive();
+      };
+      current();
+      validateHead(slot.head, account);
+      if (
+        slot.id !==
+        's1-' + (await libraryIdForUser(account)) + '-' + slot.head.revision
+      )
+        throw inactive();
+      const table = db.table<Slot, string>('catalogSlots');
+      await awaitCatalogSignal(request, async () => {
+        current();
+        await db.transaction('rw', table, async () => {
+          current();
+          const prior = await table.get(slot.id);
+          current();
+          if (!prior) await table.add(slot);
+          current();
+        });
+        current();
+        // Never treat this push as proof. The user-scoped slot read resolves
+        // a competing insert, or a retry after a lost reply.
+        await cloud.sync({ purpose: 'push', wait: true });
+        current();
+      });
+    },
+    async token(account, caller, force = false) {
       const request = budget(requestDeadline, caller);
       request.throwIfAborted();
       const user = cloud.currentUser.getValue();
@@ -247,11 +281,17 @@ export async function openCatalogIdentity(
       };
       checkBinding();
       const freshAfter = Date.now() + requestDeadline;
-      if (bearer && sameLogin(bearer, binding) && bearer.expiresAt > freshAfter)
+      if (
+        !force &&
+        bearer &&
+        sameLogin(bearer, binding) &&
+        bearer.expiresAt > freshAfter
+      )
         return bearer.token;
       bearer = undefined;
       const cachedToken = user.accessToken;
       if (
+        !force &&
         catalogToken(cachedToken) &&
         user.accessTokenExpiration &&
         +user.accessTokenExpiration > freshAfter

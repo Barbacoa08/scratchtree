@@ -1,0 +1,150 @@
+import type { CatalogStorage, Slot } from './cloud-dexie';
+import { cloudConfiguration } from '../sync/configuration';
+import { CHUNK_BYTES, validCatalogAccount } from './cloud-protocol';
+import {
+  readCatalogBody,
+  catalogToken,
+  awaitCatalogSignal,
+  CATALOG_HTTP_TIMEOUT,
+} from './cloud-http';
+import { check } from './transfer-validation';
+
+interface Access {
+  url: string;
+  account: string;
+  token: (force?: boolean) => Promise<string>;
+  signal: AbortSignal;
+  add: (slot: Slot) => Promise<void>;
+  request?: typeof fetch;
+}
+function base64(bytes: Uint8Array) {
+  check(bytes.length > 0 && bytes.length <= CHUNK_BYTES);
+  let text = '';
+  for (let i = 0; i < bytes.length; i += 16384)
+    text += String.fromCharCode(...bytes.subarray(i, i + 16384));
+  return btoa(text);
+}
+const part = /^p1-[a-f0-9-]{36}-[a-f0-9]{64}$/;
+const slot = /^s1-[a-f0-9]{64}-[1-9][0-9]{0,15}$/;
+export function catalogStorage(access: Access): CatalogStorage {
+  const { account, url, token, request = fetch } = access;
+  check(
+    validCatalogAccount(account) &&
+      /^https:\/\/[a-z0-9-]+\.dexie\.cloud$/.test(url) &&
+      url !== cloudConfiguration.databaseUrl,
+  );
+  async function call(
+    table: 'catalogSlots' | 'catalogParts',
+    key: string,
+    method: 'GET' | 'POST' | 'DELETE' | 'HEAD',
+    bytes?: Uint8Array,
+  ) {
+    check((table === 'catalogParts' ? part : slot).test(key));
+    const signal = AbortSignal.any([
+      access.signal,
+      AbortSignal.timeout(CATALOG_HTTP_TIMEOUT),
+    ]);
+    const endpoint =
+      url + '/my/' + table + (method === 'POST' ? '' : '/' + key);
+    async function send(force: boolean) {
+      const credential = await awaitCatalogSignal(signal, () => token(force));
+      check(catalogToken(credential));
+      return awaitCatalogSignal(signal, () =>
+        request(endpoint, {
+          method,
+          signal,
+          cache: 'no-store',
+          credentials: 'omit',
+          redirect: 'error',
+          referrerPolicy: 'no-referrer',
+          headers: {
+            Authorization: 'Bearer ' + credential,
+            ...(bytes && { 'Content-Type': 'application/json' }),
+          },
+          body: bytes
+            ? JSON.stringify([{ id: key, data: base64(bytes) }])
+            : undefined,
+        }),
+      );
+    }
+    let res = await send(false);
+    // One explicit authentication rejection can be retried within the
+    // original timeout. A denied grant or an ambiguous write cannot.
+    if (
+      res.status === 401 &&
+      !res.redirected &&
+      (!res.url || res.url === endpoint)
+    ) {
+      void res.body?.cancel().catch(() => {});
+      res = await send(true);
+    }
+    try {
+      check(!res.redirected && (!res.url || res.url === endpoint));
+      if (res.status === 404 && method !== 'POST') return null;
+      if (method === 'HEAD') {
+        if ([405, 501].includes(res.status)) return null;
+        check(res.status === 200);
+        return Number(res.headers.get('content-length'));
+      }
+      check(res.status === 200);
+      if (method !== 'GET') return null;
+      const raw = await readCatalogBody(
+        res,
+        table === 'catalogParts'
+          ? 4 * Math.ceil(CHUNK_BYTES / 3) + 8192
+          : 65536,
+        signal,
+      );
+      const row = JSON.parse(
+        new TextDecoder('utf-8', { fatal: true }).decode(raw),
+      );
+      check(
+        row &&
+          row.id === key &&
+          row.realmId === account &&
+          (!Object.hasOwn(row, 'owner') || row.owner === account),
+      );
+      const { owner, realmId, ...payload } = row;
+      return payload;
+    } finally {
+      if (res.body && !res.bodyUsed) void res.body.cancel().catch(() => {});
+    }
+  }
+  return {
+    slot: (id) => call('catalogSlots', id, 'GET'),
+    add: access.add,
+    async present(key, size) {
+      const length = await call('catalogParts', key, 'HEAD');
+      // A header without a usable size is inconclusive. Use GET instead.
+      const encoded = 4 * Math.ceil(size / 3);
+      return (
+        Number.isSafeInteger(length) &&
+        length >= encoded &&
+        length <= encoded + 8192
+      );
+    },
+    async read(key) {
+      const result = await call('catalogParts', key, 'GET');
+      if (!result) return null;
+      check(
+        typeof result.data === 'string' &&
+          result.data.length <= 4 * Math.ceil(CHUNK_BYTES / 3),
+      );
+      const value = atob(result.data);
+      check(
+        value.length > 0 &&
+          value.length <= CHUNK_BYTES &&
+          btoa(value) === result.data,
+      );
+      const bytes = new Uint8Array(value.length);
+      for (let i = 0; i < bytes.length; i++) bytes[i] = value.charCodeAt(i);
+      return bytes;
+    },
+    async put(id, data) {
+      await call('catalogParts', id, 'POST', data);
+    },
+    async remove(id) {
+      await call('catalogParts', id, 'DELETE');
+    },
+  };
+}
