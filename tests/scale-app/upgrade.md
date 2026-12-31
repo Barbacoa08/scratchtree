@@ -1,6 +1,6 @@
 # Rehearse an existing account upgrade
 
-The ordinary Scratchtree builds still use V8. Scale can rehearse a coordinated transfer with two disposable browser profiles. The test substitutes synthetic services for the account server and Dexie Cloud. It never opens the installed app. Use the isolated editor for development only.
+The ordinary Scratchtree builds still use V8. Scale rehearses a cloud-only transfer into two empty profiles. A separate paired test covers retained local profiles. The test substitutes synthetic services for the account server and Dexie Cloud. It never opens the installed app. Use the isolated editor for development only.
 
 ## Run the checks
 
@@ -15,11 +15,44 @@ Use a shell with no Scratchtree environment variables or service credentials. In
   export SCRATCHTREE_STAGING_DATABASE_URL=https://invalid-synthetic-scratchtree-database-with-a-label-longer-than-63-characters.dexie.cloud
   export SCRATCHTREE_STAGING_ACCOUNT_URL=https://catalog.invalid
   pnpm build:catalog
-  pnpm test:catalog account.pw.ts --browser=chromium --workers=1 -g 'two frozen stations|reserved transfer|unclaimed V8'
+  pnpm test:catalog account.pw.ts --browser=chromium --workers=1 -g 'cloud-only migration|two frozen stations|reserved transfer|unclaimed V8'
 )
 ```
 
-Keep the fixture addresses unchanged. Playwright intercepts the synthetic sign-in, status, and storage requests. The two browser contexts hold separate IndexedDB stores, editor locks, and credentials. Playwright forwards the challenge and the peer's answer between operator pages. The rehearsal closes and replaces operator pages after staging, preparation, publication, readiness, and activation. A restart uses the same profile, a fresh grant, the reviewed pair, and the shared fingerprint. It checks the private copy against the local transfer record. The test relay is absent from the distributed app.
+Keep the fixture addresses unchanged. Playwright intercepts the synthetic sign-in, status, and storage requests. The hosted web fixture uses Chromium because the service worker must reach the intercepted provider. The desktop frontend uses simulated native commands and can run in all three browser engines.
+
+## Cloud-only migration to clean installations
+
+Use this path for a single frozen account when device-specific state can be left behind. It never reads an installed profile. The operator runs separately from the editors, using a scoped login and an active sync grant. The rehearsal uses simulated identities and stops short of production. The tracked operator entry point runs only in the synthetic test. The configured production database is rejected. A real transfer needs separate authorization, reviewed builds, and a reviewed runner for the approved account and database. Retain the exact operator build with the review record so a retry uses the identical chunk layout.
+
+1. Resolve pending writes, conflicts, and recovery on every old client. Submit or separately save any wanted drafts. Confirm all clients show the same synced library. Export one complete personal BackupV8 outside app storage. Device-specific drafts, recovery, Undo, history, and preferences do not arrive through a fresh sign-in.
+2. Confirm sign-out on each legacy client after the final sync and export, then quit every old app and close all web sessions. Stop scheduled V8 maintenance and verify no run is still active. Keep every old writer stopped. Repeated reads detect changes but cannot prevent a later write.
+3. Capture an independent archive of private V8 application rows. Reopen both files, compare the submitted content, groups, and deletion facts, and check the archive against two fresh reads. The archive keeps purge timestamps omitted by the personal export. Preserve both files privately. Require a clean destination and record the reviewed transfer fingerprint before considering any device cleanup.
+4. After separately approved cleanup, reopen the same files and recheck the source. Insert the preparation, upload verified parts, and publish revision one. Reconstruct and compare the whole library before inserting the matching release. Fresh profiles refuse an unreleased revision. The original V8 rows stay in place.
+5. Verify the released library through normal discovery. Sign in with one fresh installation and verify the notes. Then repeat with the other. No backup import is required. Stop if a merge prompt appears unexpectedly.
+
+If an acknowledgment is lost, keep clients closed and rerun the same reviewed transfer. A different account, changed source, foreign publication, or inconsistent receipt stops the operation. Preserve the originals and investigate instead of deleting receipts or starting a new transfer. After release, a later revision can contain new work. Verify and preserve that work before any recovery decision. The paired withdrawal procedure below applies only to the paired rehearsal.
+
+To include the near-capacity fixture, set `SCRATCHTREE_SCALE_UPGRADE=1` on the Playwright command and select `-g 'cloud-only migration'`. Both sizes lose the first upload acknowledgment and resume in a clean operator session, verifying that the existing part is reused. The larger test starts with 19,999 entries and approximately 10.45 MB of shared V8 JSON. It signs in to an empty editor, adds one note, waits for obsolete blocks to retire, and signs in to a second empty editor. The smaller case also interrupts the operator, changes a purge timestamp before release, and retries after a later edit.
+
+For the desktop frontend, use the same synthetic database and account URLs from the example above, with the web flag unset.
+
+```sh
+(
+  set -e
+  unset SCRATCHTREE_CATALOG_SYNC
+  export SCRATCHTREE_NATIVE_CATALOG_SYNC=1
+  export SCRATCHTREE_STAGING_DATABASE_URL=https://invalid-synthetic-scratchtree-database-with-a-label-longer-than-63-characters.dexie.cloud
+  export SCRATCHTREE_STAGING_ACCOUNT_URL=https://catalog.invalid
+  export SCRATCHTREE_STAGING_REGISTRATION=off
+  pnpm exec vite build --mode native-catalog
+  pnpm exec playwright test -c playwright.catalog-native.config.ts --browser=all --workers=1 -g 'cloud-only migration'
+)
+```
+
+## Paired rehearsal with retained profiles
+
+The two browser contexts hold separate IndexedDB stores, editor locks, and credentials. Playwright forwards the challenge and the peer's answer between operator pages. The rehearsal closes and replaces operator pages after staging, preparation, publication, readiness, and activation. A restart uses the same profile, a fresh grant, the reviewed pair, and the shared fingerprint. It checks the private copy against the local transfer record. The test relay is absent from the distributed app.
 
 The paired rehearsal keeps each signed-out V8 cache on disk. Before activation, both stations check for extra Scratchtree stores, including recovery profiles. A compiled editor may coexist with the one named synthetic cache only alongside its original detached source and a matching local release decision. It never opens that cache. This test requires exclusive access to the profiles. A database name cannot prove the cache contents or keep an older writer offline.
 
@@ -63,7 +96,7 @@ Use Python 3 and a separate loopback port for the static frontend. The first bui
 
 Each account fixture simulates Tauri calls, a disposable Mac identity, and an exclusive profile. The tests run browser WebCrypto, IndexedDB, the Dexie SDK, and the desktop frontend. They cannot exercise the system Keychain, window activation, OS process locks, or actual file dialogs. Use the [native Scale launcher](native/README.md) for separate packaged checks. Keep the test origins above out of any real sign-in attempt.
 
-## What has to match
+## What has to match in the paired rehearsal
 
 1. Quiesce the previous writers. Let each V8 client finish saving and syncing. Verify a backup from each installation and complete sign-out on both. Quitting alone leaves an attached profile. Close the old apps and web tabs, drain pending writes, stop the scheduled cleanup job, and keep those writers offline throughout the comparison and transfer. The rehearsal runs the V8 session's sign-out path with a simulated cloud cache and logout. Read the same cloud data twice. Compare saved source, tree order, groups, permanent deletions, and epoch. Compare private drafts, recovery, and journals against each station's own copy. Stop if a profile contains unresolved work.
 2. Stage each copy in its own Catalog. Preserve the original V8 stores. Reopen the prepared copy only when the reviewed profile and account agree. The first station records preparation under `b1` and publishes the verified first revision. The peer checks the exact revision, accepts the join, and records readiness under `c1`.
@@ -85,6 +118,6 @@ An interrupted local submission or edit might already have committed. Save the r
 
 ## Release boundary
 
-The rehearsal assumes a trusted relay and exclusive access to both editors. The activation records cannot stop an old client, a browser tab with an offline queue, or the [V8 maintenance job](../../docs/TRASH-MAINTENANCE.md). Stop old browser tabs and offline clients as well as the desktop apps. Stop the V8 maintenance writer and confirm no run is in progress before the final comparison. A real upgrade requires a reviewed distribution and transfer procedure, a verified backup from each installation, a confirmed shutdown of every legacy writer, and a tested recovery plan. Keep both updated installers available before shutdown. Installing an update alone does not transfer the old profiles.
+The paired rehearsal assumes a trusted relay and exclusive access to both editors. The activation records cannot stop an old client, a browser tab with an offline queue, or the [V8 maintenance job](../../docs/TRASH-MAINTENANCE.md). Stop old browser tabs and offline clients as well as the desktop apps. Stop the V8 maintenance writer and confirm no run is in progress before the final comparison. An upgrade retaining both original profiles requires a reviewed distribution and transfer procedure, a verified backup from each installation, a confirmed shutdown of every legacy writer, and a tested recovery plan. Keep both updated installers available before shutdown. Installing an update alone does not transfer the old profiles.
 
 The app-managed sync allowance measures saved Markdown, including Trash. A user may keep writing locally after reaching it. Local timing, transfer correctness, and provider confirmation have separate acceptance checks. This rehearsal cannot establish hosted service behavior, native authentication, or packaged upgrade acceptance.

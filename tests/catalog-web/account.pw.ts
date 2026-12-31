@@ -1,5 +1,5 @@
 import { randomUUID, verify } from 'node:crypto';
-import { readFile } from 'node:fs/promises';
+import { readFile, writeFile, unlink } from 'node:fs/promises';
 import { expect, test, type Page } from '@playwright/test';
 import { installCatalogProbe } from '../fixtures/catalog-probe';
 import { catalogSyncConfig } from '../../scripts/staging-sync.mjs';
@@ -65,6 +65,7 @@ function trial(
     denied: 0,
     grants: 0,
     failNextSlot: false,
+    losePartReply: false,
     beforePublisher: undefined as (() => Promise<void>) | undefined,
     serverOffset: 0,
     serverAt: undefined as number | undefined,
@@ -218,7 +219,9 @@ function trial(
               throw Error('Wrong epoch');
             return r.fulfill({
               headers,
-              json: frozen[table as 'orders' | 'notes' | 'purges'],
+              json: frozen[table as 'orders' | 'notes' | 'purges'].map(
+                (row) => ({ ...row, realmId: account }),
+              ),
             });
           }
           if (table === 'libraries' && req.method() === 'GET') {
@@ -237,6 +240,10 @@ function trial(
             control.uploadedParts++;
             const [part] = req.postDataJSON();
             rows.set(part.id, { ...part, realmId: account });
+            if (control.losePartReply) {
+              control.losePartReply = false;
+              return r.abort();
+            }
             return r.fulfill({ headers, json: { ok: true } });
           }
           if (table === 'catalogParts' && req.method() === 'DELETE') {
@@ -2363,3 +2370,201 @@ for (const days of [89, 90, 91, 365]) {
     },
   );
 }
+
+type MigrationProbe = typeof import('../fixtures/cloud-migration');
+test('cloud-only migration admits two clean editors without local V8 state @native-account', async ({
+  page,
+  browser,
+  baseURL,
+}) => {
+  const large = process.env.SCRATCHTREE_SCALE_UPGRADE === '1';
+  test.setTimeout(large ? 1_200_000 : 180_000);
+  const timeout = large ? 100_000 : 20_000;
+  const openOperator = async () => {
+    const p = await browser.newPage({ baseURL });
+    await installCatalogProbe(p, './cloud-migration.ts');
+    await p.unrouteAll();
+    return p;
+  };
+  let operator = await openOperator();
+  const source = await operator.evaluate(
+    (large) => probe.original(large),
+    large,
+  );
+  const cloud = trial(baseURL!, source.remote);
+  const other = await browser.newPage({ baseURL });
+  const restart = async () => {
+    await operator.close();
+    operator = await openOperator();
+    await cloud.install(operator, true);
+  };
+  const confirmed = (p: Page) =>
+    expect(p.getByText('Up to date', { exact: true })).toBeVisible({ timeout });
+  try {
+    await cloud.install(operator, true);
+    const backup = await operator.evaluate(
+      (source) => probe.personalBackup(source),
+      source,
+    );
+    const archive = await operator.evaluate(
+      (backup) => (probe as unknown as MigrationProbe).capture(backup),
+      backup,
+    );
+    // Persist each synthetic export outside the disposable operator profile.
+    const persistFixture = async (name: string, text: string) => {
+      const path = test.info().outputPath(name + '.json');
+      await writeFile(path, text, { flag: 'wx', mode: 0o600 });
+      return path;
+    };
+    const personalPath = await persistFixture('personal', backup);
+    const archivePath = await persistFixture('frozen', archive);
+    await restart();
+    const files = {
+      backup: await readFile(personalPath, 'utf8'),
+      archive: await readFile(archivePath, 'utf8'),
+    };
+    await Promise.all([unlink(personalPath), unlink(archivePath)]);
+    expect(archive).not.toContain('Private draft');
+    expect(archive).not.toContain('Recovery personal');
+    const review = await operator.evaluate(
+      (files) => (probe as unknown as MigrationProbe).verify(files),
+      files,
+    );
+    expect(review).toMatchObject({
+      items: large ? 19999 : 3,
+      purges: 1,
+      groups: 1,
+    });
+    expect(cloud.controls()).toEqual([]);
+    expect(cloud.partKeys()).toEqual([]);
+    const publish = (interrupt?: 'seed' | 'release') =>
+      operator.evaluate(
+        (input) => (probe as unknown as MigrationProbe).publish(input),
+        { ...files, interrupt, review: review.review },
+      );
+    if (!large) {
+      await expect(
+        operator.evaluate(
+          (input) => (probe as unknown as MigrationProbe).publish(input),
+          { ...files, review: '0'.repeat(64) },
+        ),
+      ).rejects.toThrow(/reviewed migration/);
+      const changed = backup.replace(
+        'Private draft personal',
+        'A different private draft',
+      );
+      expect(changed).not.toBe(backup);
+      await expect(
+        operator.evaluate(
+          (input) => (probe as unknown as MigrationProbe).publish(input),
+          { ...files, backup: changed, review: review.review },
+        ),
+      ).rejects.toThrow(/reviewed migration/);
+      expect(cloud.controls()).toEqual([]);
+      expect(cloud.partKeys()).toEqual([]);
+    }
+    // Simulate storage accepting the first part and dropping the reply.
+    cloud.control.losePartReply = true;
+    await expect(publish()).rejects.toThrow();
+    expect(cloud.controls()).toEqual(['b1']);
+    expect(cloud.partKeys()).toHaveLength(1);
+    expect(cloud.history()).toHaveLength(0);
+    await restart();
+    if (!large) {
+      await expect(publish('seed')).rejects.toThrow(/Lost seed confirmation/);
+      expect(cloud.controls()).toEqual(['b1']);
+      expect(cloud.history()).toHaveLength(1);
+      await expect(
+        operator.evaluate(
+          (files) => (probe as unknown as MigrationProbe).verify(files),
+          files,
+        ),
+      ).rejects.toThrow(/Keep the original profiles/);
+      const early = await browser.newPage({ baseURL });
+      try {
+        await cloud.install(early);
+        await login(early);
+        await expect(
+          early.getByText(/This account uses the earlier sync format/).first(),
+        ).toBeVisible({ timeout });
+        await expect(saved(early, 'Shared before transfer')).toHaveCount(0);
+      } finally {
+        await early.close();
+      }
+      await restart();
+      // A purge timestamp can change without changing the personal backup.
+      cloud.control.beforePublisher = async () => {
+        source.remote.purges[0].purgedAt++;
+      };
+      await expect(publish()).rejects.toThrow();
+      expect(source.remote.purges[0].purgedAt).toBe(192);
+      expect(cloud.controls()).toEqual(['b1']);
+      source.remote.purges[0].purgedAt--;
+      await restart();
+      await expect(publish('release')).rejects.toThrow(
+        /Lost release confirmation/,
+      );
+      await restart();
+    }
+    expect(await publish()).toEqual({
+      items: review.items,
+      revision: 1,
+      shared: review.shared,
+    });
+    expect(cloud.controls()).toEqual(['b1', 'r1']);
+    expect(cloud.control.slotAttempts).toBe(3);
+    expect(cloud.control.renewedControls).toBe(2);
+    expect(cloud.history()).toHaveLength(1);
+    expect(cloud.control.uploadedParts).toBe(cloud.partKeys().length);
+    if (large) expect(cloud.partKeys().length).toBeGreaterThan(1);
+    const first = await cloud.readShared();
+    const itemsById = new Map(first.items.map((item) => [item.id, item]));
+    expect(itemsById.size).toBe(review.items);
+    expect(source.library.items.map((row) => itemsById.get(row.id))).toEqual(
+      source.library.items,
+    );
+    expect(first.groups).toEqual(source.library.groups);
+    expect(first.purges).toEqual(
+      source.remote.purges.map(({ id, purgedAt }) => ({ id, purgedAt })),
+    );
+    await operator.close();
+    const oldKeys = cloud.partKeys();
+    await cloud.install(page);
+    await login(page);
+    await confirmed(page);
+    await expect(saved(page, 'Shared before transfer')).toBeVisible();
+    await save(page, 'After fresh installation');
+    await expect.poll(() => cloud.history().length, { timeout }).toBe(2);
+    await confirmed(page);
+    await expect
+      .poll(() => oldKeys.some((key) => !cloud.partKeys().includes(key)), {
+        timeout,
+      })
+      .toBe(true);
+    await cloud.install(other);
+    await login(other);
+    await confirmed(other);
+    await expect(saved(other, 'After fresh installation')).toBeVisible({
+      timeout,
+    });
+    await expect(saved(other, 'Shared before transfer')).toBeVisible();
+    await other.reload();
+    await confirmed(other);
+    await expect(saved(other, 'After fresh installation')).toBeVisible();
+    if (!large) {
+      await restart();
+      expect(await publish()).toEqual({
+        shared: review.shared,
+        revision: 2,
+        items: review.items + 1,
+      });
+    }
+    expect(cloud.history()).toHaveLength(2);
+    expect(cloud.control.slotAttempts).toBe(4);
+    expect(cloud.unexpected).toEqual([]);
+  } finally {
+    await operator.close();
+    await other.close();
+    cloud.close();
+  }
+});

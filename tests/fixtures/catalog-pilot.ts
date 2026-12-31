@@ -312,3 +312,7 @@ export async function inspectReservation(name: string) {
     db.close();
   }
 }
+
+export function personalBackup(source: Original) {
+  return JSON.stringify(fixture(source, 'personal').backup);
+}

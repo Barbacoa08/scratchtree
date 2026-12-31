@@ -70,7 +70,7 @@ The sidebar notice is dismissible within each of the first four stages, with tra
 
 ### Moving a synced library to the new storage format
 
-**Accepted for the initial migration.** Coordinate the two installations of the existing account. Preserve the original V8 profiles, verify separate backups, and finish sync and sign-out before stopping every legacy writer, including the scheduled Trash job. Use fresh comparisons on both devices before choosing to open the new editors or withdraw. Keep both formats closed while a decision is uncertain. A later return to V8 requires separate review of all new work. Keep this [rehearsal](tests/scale-app/upgrade.md) isolated from release builds. Installation alone must never start a transfer.
+**Accepted for the initial migration.** Use a controlled cloud-only transfer for the single existing account, followed by two clean installations. Finish sync on every device, preserve wanted private work separately, export one complete personal V8 backup, and confirm sign-out and shutdown. Stop the scheduled Trash job and every other legacy writer. Verify an independent cloud archive against the export before separately authorized device cleanup. Preserve the original V8 rows, require exact readback before release, and verify the first fresh sign-in before the second. A later return to V8 requires separate review of all new work. Keep the [cloud-only and paired rehearsals](tests/scale-app/upgrade.md) isolated from release builds. Installation alone must never start a transfer.
 
 ### Long plain-text previews
 
