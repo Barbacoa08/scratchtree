@@ -35,8 +35,8 @@ vi.mock('../../src/lib/sync/session', () => ({
 
 afterEach(() => vi.unstubAllEnvs());
 
-it.each(['public-web-staging', 'public-web-sync'])(
-  'only staging limits the note bodies in the opening Session page (%s)',
+it.each(['public-web-staging', 'public-web'])(
+  'only staging limits the note bodies in the opening V8 Session page (%s)',
   async (mode) => {
     vi.stubEnv('MODE', mode);
     const workspace = await openWebWorkspace(new AbortController().signal);
@@ -56,3 +56,19 @@ it.each(['public-web-staging', 'public-web-sync'])(
     }
   },
 );
+
+it('a production sync build enters the catalog opener without a V8 fallback', async () => {
+  vi.stubEnv('MODE', 'public-web-sync');
+  const hold = new Error('profile held');
+  const openLocalCatalog = vi.fn().mockRejectedValue(hold);
+  vi.doMock('../../src/lib/catalog/local-editor', () => ({ openLocalCatalog }));
+  try {
+    const signal = new AbortController().signal;
+    await expect(openWebWorkspace(signal)).rejects.toBe(hold);
+    expect(openLocalCatalog).toHaveBeenCalledWith(signal, {
+      policy: { id: 'synthetic' },
+    });
+  } finally {
+    vi.doUnmock('../../src/lib/catalog/local-editor');
+  }
+});

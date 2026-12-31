@@ -3,6 +3,7 @@
 import { workspaceGroups } from '../domain/groups';
 import { encodeCloudBackup, validateCloudBackup } from '../sync/backup';
 import { projectLibrary } from '../sync/canonical';
+import { transferOperator } from './build-policy';
 import { cloudConfiguration } from '../sync/configuration';
 import {
   readRemoteLibrary,
@@ -32,8 +33,8 @@ async function readFrozenSource(
   check(
     validCatalogAccount(account) &&
       /^https:\/\/[a-z0-9-]+\.dexie\.cloud$/.test(databaseUrl) &&
-      databaseUrl !== cloudConfiguration.databaseUrl,
-    'Use a separate test account for the transfer.',
+      (databaseUrl === cloudConfiguration.databaseUrl) === transferOperator,
+    'The transfer issuer does not match this build.',
   );
   const exported = validateCloudBackup(backup);
   check(!('code' in exported), 'Use a valid personal BackupV8 export.');

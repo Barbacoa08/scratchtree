@@ -4,6 +4,7 @@ import { cloudConfiguration } from '../src/lib/sync/configuration.ts';
 import {
   liveAccount,
   liveCheckout,
+  liveCatalogProtocol,
   liveEditor,
 } from '../src/lib/sync/production.ts';
 
@@ -60,12 +61,31 @@ export function liveSyncConfig(env) {
     env.SCRATCHTREE_STAGING_DATABASE_URL ||
     env.SCRATCHTREE_STAGING_ACCOUNT_URL ||
     env.SCRATCHTREE_STAGING_REGISTRATION ||
-    env.SCRATCHTREE_STAGING_BUNDLE_ID
+    env.SCRATCHTREE_STAGING_BUNDLE_ID ||
+    env.SCRATCHTREE_CATALOG_SYNC ||
+    env.SCRATCHTREE_NATIVE_CATALOG_SYNC ||
+    env.SCRATCHTREE_CATALOG_SETUP
   )
     throw Error(
       'Remove staging settings before preparing the production sync profile.',
     );
-  return syncConfig(privateDatabase, liveAccount, true);
+  const policy = {
+    databaseOrigin: privateDatabase,
+    accountOrigin: liveAccount,
+    protocol: liveCatalogProtocol,
+    catalog: true,
+    setup: true,
+    billing: true,
+  };
+  return {
+    databaseUrl: privateDatabase,
+    accountUrl: liveAccount,
+    register: true,
+    policy: {
+      ...policy,
+      id: createHash('sha256').update(JSON.stringify(policy)).digest('hex'),
+    },
+  };
 }
 
 /** @param {string} databaseOrigin @param {string} accountOrigin @param {boolean} register */

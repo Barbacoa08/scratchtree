@@ -109,7 +109,9 @@
   // A pending card can be visible before IndexedDB has committed even
   // the recovery record. An asynchronous pagehide flush cannot stop a reload.
   const handoff = (operation?: string | null) =>
-    import.meta.env.MODE === 'public-web-catalog' && operation === 'restore';
+    (import.meta.env.MODE === 'public-web-catalog' ||
+      import.meta.env.MODE === 'public-web-sync') &&
+    operation === 'restore';
   function warnPendingCapture(event: BeforeUnloadEvent) {
     if (
       !controller?.state.pendingCaptures.length &&

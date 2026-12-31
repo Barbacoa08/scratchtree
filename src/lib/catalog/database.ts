@@ -1,5 +1,6 @@
-// Experimental, isolated store only. No runtime entry point, upgrades, or
-// profile fallback. A published generation is immutable outside its writer.
+import { catalogRelease, releaseLibrary } from './build-policy';
+// Keep a fixed production name across releases. A published generation
+// is immutable outside its writer.
 import Dexie, { type Table } from 'dexie';
 import {
   MAX_ENVELOPE,
@@ -288,8 +289,16 @@ export class CatalogDatabase extends Dexie {
   holds!: Table<Reservation, [string, string]>;
   recovery!: Table<Recovery, [string, string]>;
   constructor(name: string) {
-    if (!/^scratchtree-synthetic-catalog-[a-z0-9-]+$/.test(name))
-      throw Error('Disposable catalog required.');
+    if (
+      catalogRelease
+        ? name !== releaseLibrary
+        : !/^scratchtree-synthetic-catalog-[a-z0-9-]+$/.test(name)
+    )
+      throw Error(
+        catalogRelease
+          ? 'Unexpected Scratchtree library.'
+          : 'Disposable catalog required.',
+      );
     const factory = Dexie.dependencies.indexedDB;
     super(name, {
       addons: [],

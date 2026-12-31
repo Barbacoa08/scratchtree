@@ -322,7 +322,7 @@ describe('frozen V8 source archive', () => {
     options.remote.databaseUrl = cloudConfiguration.databaseUrl;
     await expect(
       captureFrozenSource(options, JSON.stringify(backup)),
-    ).rejects.toThrow(/test account/i);
+    ).rejects.toThrow(/transfer issuer/i);
     expect(reads()).toBe(0);
   });
 });

@@ -2,7 +2,7 @@ import Dexie from 'dexie';
 import dexieCloud from 'dexie-cloud-addon';
 import { renewAccountTokenWithExpiry } from '../sync/account-token';
 import type { CloudLogin } from '../sync/auth';
-import { cloudConfiguration } from '../sync/configuration';
+import { permittedIssuer } from './build-policy';
 import { awaitCatalogSignal, catalogToken } from './cloud-http';
 import { catalogIdentityName } from './cloud-publication-names';
 import {
@@ -80,7 +80,7 @@ function issuerOrigin(databaseUrl: string) {
     !url ||
     !/^https:\/\/[a-z0-9-]+\.dexie\.cloud$/.test(url.origin) ||
     (databaseUrl !== url.origin && databaseUrl !== `${url.origin}/`) ||
-    url.origin === cloudConfiguration.databaseUrl
+    !permittedIssuer(url.origin)
   )
     throw Error('Use a dedicated Dexie database for Catalog sign-in.');
   return url;

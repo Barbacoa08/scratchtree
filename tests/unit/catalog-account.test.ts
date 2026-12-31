@@ -1,3 +1,4 @@
+import { observeMacAutomaticUpdates } from '../../src/lib/platform/desktop-update-policy';
 import { afterEach, beforeEach, expect, test, vi } from 'vitest';
 import { attachCatalogAccount } from '../../src/lib/catalog/cloud-account';
 import type { CatalogIdentity } from '../../src/lib/catalog/cloud-identity';
@@ -238,6 +239,9 @@ function fixture() {
     return {
       auth,
       sync,
+      billing: workspace.billing,
+      observeUpdates: workspace.observeDesktopUpdateAccess,
+      refreshUpdates: workspace.refreshDesktopUpdateAccess,
       signIn,
       get state() {
         return state;
@@ -315,6 +319,203 @@ const setupProfile = {
   ...profile,
   policy: { id: 'fixture-setup', setup: true },
 };
+
+const billingProfile = {
+  ...profile,
+  policy: { id: 'fixture-billing', billing: true },
+};
+
+test('Catalog rehearsal profiles do not expose billing or updater access', async () => {
+  const f = fixture();
+  const editor = await f.open();
+  await editor.signIn();
+  expect(editor.billing).toBeUndefined();
+  expect(editor.observeUpdates).toBeUndefined();
+  expect(editor.refreshUpdates).toBeUndefined();
+  editor.close();
+});
+
+test('billing publishes trial and paid status and starts automatic updates after a confirmed paid grant', async () => {
+  const f = fixture();
+  const editor = await f.open(billingProfile);
+  const status = vi.fn();
+  const update = vi.fn();
+  const trialEndsAt = new Date(Date.now() + 14 * 86_400_000).toISOString();
+  const paidUntil = Date.now() + 30 * 86_400_000;
+  const requests: unknown[] = [];
+  let paid = false;
+  mocks.status.mockImplementation(async (url, options) => {
+    expect(url).toBe(profile.accountUrl + '/api/account/status');
+    requests.push(JSON.parse(String(options?.body)));
+    return paid
+      ? grant({
+          state: 'paid',
+          accessUntil: new Date(paidUntil).toISOString(),
+          canManage: true,
+        })
+      : grant({
+          state: 'trial',
+          accessUntil: trialEndsAt,
+          trialEndsAt,
+          trialTerm: '14-days',
+          automaticUpdates: false,
+        });
+  });
+  editor.billing!.subscribe(status);
+  editor.observeUpdates!(update);
+  expect(status).toHaveBeenLastCalledWith(undefined, undefined);
+  expect(update).toHaveBeenLastCalledWith(null);
+  await editor.signIn();
+  expect(status).toHaveBeenLastCalledWith(
+    expect.objectContaining({ state: 'trial', trialEndsAt }),
+    expect.any(Number),
+  );
+  expect(update).toHaveBeenLastCalledWith({
+    mode: 'billing',
+    account,
+    paidUntil: null,
+  });
+  paid = true;
+  await editor.billing!.refresh();
+  expect(status).toHaveBeenLastCalledWith(
+    expect.objectContaining({ state: 'paid', canManage: true }),
+    expect.any(Number),
+  );
+  expect(update).toHaveBeenLastCalledWith({
+    mode: 'billing',
+    account,
+    paidUntil,
+  });
+  await editor.refreshUpdates!(account);
+  expect(requests).toEqual([{}, { refreshSubscription: true }, {}]);
+  await editor.auth.signOut();
+  expect(status).toHaveBeenLastCalledWith(undefined, undefined);
+  expect(update).toHaveBeenLastCalledWith(null);
+  editor.close();
+});
+
+test('management requires the exact account and a verified portal and discards a response after sign-out', async () => {
+  const f = fixture();
+  const editor = await f.open(billingProfile);
+  const portal = 'https://sandbox-customer-portal.paddle.com/session/fixture';
+  const late = deferred<Response>();
+  const links = vi
+    .fn()
+    .mockResolvedValueOnce('https://untrusted.invalid/')
+    .mockResolvedValueOnce(portal);
+  let delayed = false;
+  mocks.status.mockImplementation(async (url, options) => {
+    expect(new Headers(options?.headers).get('Authorization')).toBe(
+      'Bearer fixture-token',
+    );
+    if (String(url).endsWith('/manage')) {
+      if (delayed) return late.promise;
+      return Response.json({ url: await links() });
+    }
+    expect(String(url).endsWith('/status')).toBe(true);
+    return grant({
+      state: 'paid',
+      accessUntil: new Date(Date.now() + 86_400_000).toISOString(),
+      canManage: true,
+    });
+  });
+  await editor.signIn();
+  await expect(editor.billing!.manage()).rejects.toThrow(
+    'payment link could not be verified',
+  );
+  await expect(editor.billing!.manage()).resolves.toBe(portal);
+  delayed = true;
+  const rejected = expect(editor.billing!.manage()).rejects.toMatchObject({
+    name: 'AbortError',
+  });
+  await advance();
+  expect(mocks.status).toHaveBeenLastCalledWith(
+    profile.accountUrl + '/api/account/manage',
+    expect.any(Object),
+  );
+  await editor.auth.signOut();
+  late.resolve(Response.json({ url: portal }));
+  await rejected;
+  await expect(editor.billing!.manage()).rejects.toThrow('Sign in');
+  editor.close();
+});
+
+test('a paused account can manage its subscription before first Catalog attachment', async () => {
+  const f = fixture();
+  const editor = await f.open(billingProfile);
+  const accountUpdates = vi.fn();
+  const portal = 'https://sandbox-customer-portal.paddle.com/session/fixture';
+  editor.observeUpdates!(accountUpdates);
+  let renewed = false;
+  mocks.status.mockImplementation(async (url) => {
+    if (String(url).endsWith('/manage')) return Response.json({ url: portal });
+    return renewed
+      ? grant({
+          state: 'paid',
+          canManage: true,
+          accessUntil: new Date(Date.now() + 86_400_000).toISOString(),
+        })
+      : grant({
+          state: 'expired',
+          canSync: false,
+          automaticUpdates: false,
+          canManage: true,
+          accessUntil: new Date(Date.now() - 1).toISOString(),
+        });
+  });
+  await editor.signIn();
+  expect(editor.authState.phase).toBe('syncing');
+  expect(accountUpdates).toHaveBeenLastCalledWith(null);
+  expect(mocks.pass).not.toHaveBeenCalled();
+  await expect(editor.billing!.manage()).resolves.toBe(portal);
+  expect(f.marker()).toMatchObject({ mode: 'cleanup', account });
+  renewed = true;
+  await editor.billing!.refresh();
+  expect(editor.authState.phase).toBe('signed-in');
+  expect(f.marker()).toMatchObject({ mode: 'attached', account });
+  expect(mocks.pass).toHaveBeenCalledTimes(1);
+  editor.close();
+});
+
+test('a checkout rejection cannot retry after the captured storage changes', async () => {
+  const f = fixture();
+  const editor = await f.open(billingProfile);
+  const late = deferred<Response>();
+  const checkout = vi.fn(async () => late.promise);
+  const trialEndsAt = new Date(Date.now() + 14 * 86_400_000).toISOString();
+  mocks.status.mockImplementation(async (url) => {
+    if (String(url).endsWith('/checkout')) return checkout();
+    return grant({
+      state: 'trial',
+      trialEndsAt,
+      accessUntil: trialEndsAt,
+      canSubscribeEarly: true,
+      automaticUpdates: false,
+    });
+  });
+  await editor.signIn();
+  const rejected = expect(
+    editor.billing!.checkout(
+      {
+        mode: 'deferred',
+        offer: 'standard-monthly',
+        dueTodayCents: 0,
+        firstChargeAt: trialEndsAt,
+        cancelBefore: new Date(
+          Date.parse(trialEndsAt) - 30 * 60_000,
+        ).toISOString(),
+      },
+      () => true,
+    ),
+  ).rejects.toThrow('Checkout is unavailable.');
+  await advance();
+  expect(checkout).toHaveBeenCalledTimes(1);
+  f.change({ bytes: 36_000_001 });
+  late.resolve(new Response(null, { status: 401 }));
+  await rejected;
+  expect(checkout).toHaveBeenCalledTimes(1);
+  editor.close();
+});
 
 function expiredSetup() {
   const end = new Date(Date.now() - 1_000).toISOString();
@@ -1270,4 +1471,59 @@ test('a stalled saved Mac session can open the same notes locally without an acc
   await advance();
   expect(resumed.state.state).toBe('up-to-date');
   resumed.close();
+});
+
+test('failed compatibility refresh cannot reopen updater admission on an unrelated save', async () => {
+  const f = fixture();
+  const editor = await f.open(billingProfile);
+  await editor.signIn();
+  const discover = vi.fn();
+  const schedule = observeMacAutomaticUpdates(
+    editor.observeUpdates!,
+    editor.refreshUpdates!,
+    discover,
+  );
+  try {
+    await advance();
+    expect(discover).toHaveBeenCalledTimes(1);
+    mocks.status.mockResolvedValueOnce(new Response(null, { status: 409 }));
+    schedule.resume();
+    await advance();
+    expect(discover.mock.calls[0][0].current()).toBe(false);
+    f.save();
+    await advance(10);
+    expect(discover).toHaveBeenCalledTimes(1);
+    await advance(400);
+    expect(discover).toHaveBeenCalledTimes(2);
+  } finally {
+    schedule.stop();
+    editor.close();
+  }
+});
+
+test('a direct sign-in retry cannot overtake an outstanding subscription refresh', async () => {
+  const f = fixture();
+  const editor = await f.open(billingProfile);
+  const closed = () =>
+    grant({
+      state: 'expired',
+      canSync: false,
+      automaticUpdates: false,
+      accessUntil: new Date(Date.now() - 1).toISOString(),
+    });
+  mocks.status.mockResolvedValueOnce(closed());
+  await editor.signIn();
+  expect(editor.authState.phase).toBe('syncing');
+  const pending = deferred<Response>();
+  mocks.status.mockImplementationOnce(() => pending.promise);
+  const refresh = editor.billing!.refresh();
+  await advance();
+  expect(mocks.status).toHaveBeenCalledTimes(2);
+  await editor.auth.retrySync();
+  expect(mocks.status).toHaveBeenCalledTimes(2);
+  pending.resolve(closed());
+  await refresh;
+  await editor.auth.retrySync();
+  expect(editor.authState.phase).toBe('signed-in');
+  editor.close();
 });

@@ -1,5 +1,6 @@
-// The isolated catalog format carries tombstone times and recovery order.
-// It is deliberately separate from the product's V8 file reader and writer.
+// Catalog backups carry tombstone times and recovery order. Test and
+// release files stay separate from one another and from V8 exports.
+import { catalogRelease } from './build-policy';
 import type { Table } from 'dexie';
 import { utf8Bytes } from '../domain/utf8';
 import { itemLabel } from '../domain/hierarchy';
@@ -24,7 +25,9 @@ import {
   type Row,
 } from './transfer-validation';
 
-const FORMAT = 'scratchtree-synthetic-catalog-v1';
+const FORMAT = catalogRelease
+  ? 'scratchtree-catalog-v1'
+  : 'scratchtree-synthetic-catalog-v1';
 const PAGE = 256 * 1024;
 const MAX_LINE = MAX_METADATA + 16384;
 const MAX_STREAM = 8 * 1024 * 1024 * 1024;

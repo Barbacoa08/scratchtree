@@ -17,6 +17,7 @@ import {
   catalogGrantService,
   CatalogSetupExpired,
 } from './cloud-account-grant';
+import { catalogBilling } from './cloud-billing';
 import { LegacyLibraryPresent } from './cloud-rest';
 import { CatalogConflict } from './cloud-pass';
 import { ALLOWANCE } from './cloud-protocol';
@@ -64,11 +65,13 @@ export async function attachCatalogAccount(
   let observed = savedRevision(binding.session.info);
   let generation = binding.session.bound.revision;
   let state = local(binding.session.info.recovery ?? 0);
+  let billing: ReturnType<typeof catalogBilling> | undefined;
   const listeners = new Set<(state: SyncState) => void>();
   function publish(patch: Partial<SyncState>) {
     if (alive.aborted) return;
     state = { ...state, ...patch, setupRestart: setupRestart() };
     for (const listener of listeners) listener(state);
+    billing?.updateEligibility();
   }
 
   const connection = await (async () => {
@@ -76,6 +79,9 @@ export async function attachCatalogAccount(
       profile.accountUrl,
       fetch,
       profile.policy.setup === true,
+      profile.policy.billing === true
+        ? (receipt) => billing?.accept(receipt)
+        : undefined,
     );
     const access = await catalogAccountAccess(db, profile, alive);
     return { access, authorize };
@@ -148,11 +154,13 @@ export async function attachCatalogAccount(
     review = undefined;
     expiredSetup = undefined;
     cleanupRequired = false;
+    billing?.clear();
     state = local(binding.session.info.recovery ?? 0);
     publish({});
   }
   function needsCleanup() {
     expiredSetup = undefined;
+    billing?.clear();
     publish({
       state: 'needs-sync',
       issue: 'syncSignIn',
@@ -216,6 +224,8 @@ export async function attachCatalogAccount(
         quiescing = true;
         clearTimeout(timer);
         active?.cancel.abort();
+        billing?.cancel();
+        billing?.changed();
         try {
           await active?.done.catch(() => {});
           if (!(await controller?.flush().catch(() => false))) {
@@ -226,14 +236,50 @@ export async function attachCatalogAccount(
           await finishCleanup();
         } finally {
           quiescing = false;
+          billing?.changed();
         }
       },
     },
     access.marker?.mode === 'attached',
   );
+  if (profile.policy.billing === true) {
+    billing = catalogBilling({
+      service: authorize.billing,
+      signal: alive,
+      account: () =>
+        !alive.aborted &&
+        !quiescing &&
+        !cleanupRequired &&
+        auth.state.authenticated &&
+        (auth.state.phase === 'signed-in' || auth.state.phase === 'syncing') &&
+        access.marker?.account === access.subject
+          ? access.subject
+          : null,
+      open: access.open,
+      activeSync: () => active?.done.catch(() => {}),
+      savedBytes: () => binding.session.info.bytes,
+      canUpdate: () =>
+        auth.state.phase === 'signed-in' &&
+        access.marker?.mode === 'attached' &&
+        verified?.saved.epoch === binding.session.bound.epoch &&
+        state.issue !== 'syncSignIn' &&
+        state.issue !== 'syncIncoming' &&
+        state.issue !== 'syncDenied',
+      syncResumed: () => {
+        if (auth.state.phase === 'syncing') return auth.retrySync();
+        if (automatic()) schedule(0);
+      },
+      async resumeSetup() {
+        if (!sync.restartSetup)
+          throw Error('Sync setup is unavailable in this build.');
+        await sync.restartSetup();
+      },
+    });
+  }
   // The generic auth controller waits for provider login before cleanup.
   // Release an abandoned OTP first, including requests still awaiting a prompt.
   const stopAuth = auth.subscribe((next) => {
+    billing?.changed();
     if (!login) return;
     if (next.authenticated) login = undefined;
     else if (next.phase === 'signed-out' || next.phase === 'email') {
@@ -262,6 +308,10 @@ export async function attachCatalogAccount(
   }
   function background(manual = false) {
     if (!automatic()) return;
+    if (billing?.busy) {
+      schedule(350);
+      return;
+    }
     if (navigator.onLine === false) {
       publish({ state: 'offline' });
       schedule(30_000);
@@ -278,6 +328,12 @@ export async function attachCatalogAccount(
     alive.throwIfAborted();
     if (quiescing || cleanupRequired) throw Error(cleanupMessage);
     if (active) return active.done;
+    // A status refresh may be waiting on a prior sync. Do not admit
+    // another grant writer until that account operation has settled.
+    if (billing?.busy)
+      return Promise.reject(
+        Error('Wait for the current account request to finish.'),
+      );
     clearTimeout(timer);
     const cancel = new AbortController();
     const caller = AbortSignal.any([alive, cancel.signal]);
@@ -417,6 +473,10 @@ export async function attachCatalogAccount(
       return null;
     } catch (error) {
       caller.throwIfAborted();
+      // Once the grant has passed, a downstream worker failure does not
+      // invalidate billing or restart the updater's hourly schedule.
+      if (!owner.grantRemaining || error instanceof CatalogAccessError)
+        billing?.invalidateUpdates();
       if (error instanceof CatalogAccountMismatch) {
         issue = 'syncSignIn';
         detail = error.message;
@@ -542,6 +602,7 @@ export async function attachCatalogAccount(
     unsubscribe?.();
     stopAuth();
     listeners.clear();
+    billing?.clear();
     access.release();
     workspace.close();
   }
@@ -550,6 +611,11 @@ export async function attachCatalogAccount(
     ...workspace,
     auth,
     sync,
+    ...(billing && {
+      billing: billing.port,
+      observeDesktopUpdateAccess: billing.observeDesktopUpdateAccess,
+      refreshDesktopUpdateAccess: billing.refreshDesktopUpdateAccess,
+    }),
     close,
     attachController(value) {
       if (controller || alive.aborted) return;

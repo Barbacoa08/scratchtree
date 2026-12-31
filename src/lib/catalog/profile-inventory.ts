@@ -1,3 +1,4 @@
+import { releaseLibrary } from './build-policy';
 import { TransferHold } from '../platform/transfer-hold';
 import {
   catalogIdentityName,
@@ -29,6 +30,12 @@ export async function catalogInventory(
         isPublicationName(other, issuer))
     )
       continue;
+    // An older or unidentified Scratchtree store must never be shadowed
+    // by a fresh, empty library. Leave the original profile untouched.
+    if (name === releaseLibrary)
+      throw new TransferHold(
+        'Scratchtree found an earlier library. Keep your app and browser data intact. Verify your backup and complete the transfer, then use a clean profile for this version.',
+      );
     if (issuer && other === pilotCache) {
       if (!names.has(name) || !names.has(pilotSource)) throw new TransferHold();
       continue;

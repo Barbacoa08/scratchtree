@@ -1,5 +1,6 @@
 import { libraryIdForUser } from '../sync/intents';
 import type { Head } from './cloud-protocol';
+import { liveServices } from './build-policy';
 import { cloudConfiguration } from '../sync/configuration';
 import { liveAccount, liveCheckout, liveEditor } from '../sync/production';
 import {
@@ -47,7 +48,7 @@ export class CatalogSetupExpired extends CatalogAccessError {
 }
 
 type AccountRequest =
-  | { action: 'status' }
+  | { action: 'status'; refreshSubscription?: boolean }
   | { action: 'setup'; canRestart: () => boolean }
   | {
       action: 'ready';
@@ -59,7 +60,24 @@ type AccountRequest =
       current: () => boolean;
     };
 
+export interface CatalogGrantReceipt {
+  grant: StagingGrant;
+  requested: number;
+  monotonic: number;
+}
+
+type AccountBinding = [
+  identity: Pick<CatalogIdentity, 'token'>,
+  account: string,
+  caller: AbortSignal,
+  check: () => void,
+];
+
 function accountOrigin(value: string) {
+  if (liveServices) {
+    if (value !== liveAccount) throw new CatalogAccessError('syncUnavailable');
+    return value;
+  }
   const url = URL.parse(value);
   if (
     !url ||
@@ -125,44 +143,55 @@ export function catalogGrantService(
   origin: string,
   send: typeof fetch = fetch,
   allowSetup = false,
+  observeStatus?: (receipt: CatalogGrantReceipt) => void,
 ) {
   const endpoint = accountOrigin(origin);
-  async function requestGrant(
-    identity: Pick<CatalogIdentity, 'token'>,
-    account: string,
-    caller: AbortSignal,
+  function accountClient(
+    budget: AbortSignal,
     check: () => void,
-    request: AccountRequest,
-    budget = AbortSignal.any([caller, AbortSignal.timeout(checkTimeout)]),
+    observeResponse?: (status: number) => void,
   ) {
-    const requested = Date.now();
-    const monotonic = performance.now();
-    let status: number | undefined;
-    const service = createStagingAccount(endpoint, async (target, init) => {
-      const signal = AbortSignal.any([budget, init?.signal ?? budget]);
-      const response = await awaitCatalogSignal(signal, () => {
-        // Each send, including a 401 retry, may follow a delayed token.
-        check();
-        if (request.action === 'ready' && !request.current())
-          throw new SupersededProof();
-        if (request.action === 'setup' && !request.canRestart())
-          throw new CatalogSetupExpired(true);
-        return send(target, { ...init, signal, referrerPolicy: 'no-referrer' });
-      });
-      try {
-        if (response.redirected || (response.url && response.url !== target))
-          throw new CatalogAccessError('syncUnavailable');
-        status = response.status;
-        if (!response.ok) return response;
-        if (status !== 200 || mediaType(response.headers) !== JSON_TYPE)
-          throw new CatalogAccessError('syncUnavailable');
-        const bytes = await readCatalogBody(response, responseLimit, signal);
-        return new Response(bytes, { headers: response.headers });
-      } finally {
-        if (response.body && !response.bodyUsed)
-          void response.body.cancel().catch(() => {});
-      }
-    });
+    return createStagingAccount(
+      endpoint,
+      async (target, init) => {
+        const signal = AbortSignal.any([budget, init?.signal ?? budget]);
+        const response = await awaitCatalogSignal(signal, () => {
+          // Each send, including a 401 retry, may follow a delayed token.
+          check();
+          return send(target, {
+            ...init,
+            signal,
+            referrerPolicy: 'no-referrer',
+          });
+        });
+        try {
+          if (response.redirected || (response.url && response.url !== target))
+            throw new CatalogAccessError('syncUnavailable');
+          observeResponse?.(response.status);
+          if (!response.ok) return response;
+          if (
+            response.status !== 200 ||
+            mediaType(response.headers) !== JSON_TYPE
+          )
+            throw new CatalogAccessError('syncUnavailable');
+          const bytes = await readCatalogBody(response, responseLimit, signal);
+          return new Response(bytes, { headers: response.headers });
+        } finally {
+          if (response.body && !response.bodyUsed)
+            void response.body.cancel().catch(() => {});
+        }
+      },
+      liveServices,
+    );
+  }
+
+  async function scopedIdentity(
+    identity: AccountBinding[0],
+    account: string,
+    budget: AbortSignal,
+    check: () => void,
+    renew?: () => void,
+  ) {
     async function token(force = false) {
       budget.throwIfAborted();
       check();
@@ -173,28 +202,64 @@ export function catalogGrantService(
       if (!catalogToken(value)) throw new CatalogAccessError('syncSignIn');
       return value;
     }
+    return {
+      subject: account,
+      token: await token(),
+      checkBinding: check,
+      ...(renew && {
+        renew: (signal: AbortSignal) => {
+          signal.throwIfAborted();
+          renew();
+          return token(true);
+        },
+      }),
+    };
+  }
+
+  async function requestGrant(
+    identity: AccountBinding[0],
+    account: string,
+    caller: AbortSignal,
+    check: () => void,
+    request: AccountRequest,
+    budget = AbortSignal.any([caller, AbortSignal.timeout(checkTimeout)]),
+  ): Promise<CatalogGrantReceipt> {
+    const requested = Date.now();
+    const monotonic = performance.now();
+    let status: number | undefined;
+    const service = accountClient(
+      budget,
+      () => {
+        check();
+        if (request.action === 'ready' && !request.current())
+          throw new SupersededProof();
+        if (request.action === 'setup' && !request.canRestart())
+          throw new CatalogSetupExpired(true);
+      },
+      (value) => {
+        status = value;
+      },
+    );
     let grant: StagingGrant;
     try {
-      const bearer = await token();
-      const scoped = {
-        subject: account,
-        token: bearer,
-        checkBinding: check,
+      const scoped = await scopedIdentity(
+        identity,
+        account,
+        budget,
+        check,
         // A setup POST belongs to one explicit click. Recheck status after
         // any failure instead of resending the action.
-        ...(request.action !== 'setup' && {
-          renew: (signal: AbortSignal) => {
-            signal.throwIfAborted();
-            status = undefined;
-            return token(true);
-          },
-        }),
-      };
+        request.action !== 'setup'
+          ? () => {
+              status = undefined;
+            }
+          : undefined,
+      );
       grant = await awaitCatalogSignal(budget, () => {
         if (request.action === 'ready')
           return service.ready(scoped, request.proof, budget);
         if (request.action === 'setup') return service.resumeSetup(scoped);
-        return service.status(scoped);
+        return service.status(scoped, request.refreshSubscription);
       });
     } catch (error) {
       caller.throwIfAborted();
@@ -215,9 +280,36 @@ export function catalogGrantService(
     check();
     if (request.action === 'setup' && grant.state !== 'setup')
       throw new CatalogAccessError('syncUnavailable');
-    return { grant, requested, monotonic };
+    const receipt = { grant, requested, monotonic };
+    observeStatus?.(receipt);
+    return receipt;
   }
-  return async function authorize(
+
+  async function payment<T>(
+    [identity, account, caller, check]: AccountBinding,
+    timeout: number,
+    request: (
+      service: ReturnType<typeof createStagingAccount>,
+      scoped: Awaited<ReturnType<typeof scopedIdentity>>,
+    ) => Promise<T>,
+  ) {
+    const budget = AbortSignal.any([caller, AbortSignal.timeout(timeout)]);
+    const service = accountClient(budget, check);
+    const scoped = await scopedIdentity(
+      identity,
+      account,
+      budget,
+      check,
+      () => {},
+    );
+    const result = await awaitCatalogSignal(budget, () =>
+      request(service, scoped),
+    );
+    check();
+    return result;
+  }
+
+  async function authorize(
     identity: Pick<CatalogIdentity, 'token'>,
     account: string,
     caller: AbortSignal,
@@ -309,5 +401,31 @@ export function catalogGrantService(
       },
       dispose: () => clearTimeout(timer),
     };
-  };
+  }
+
+  return Object.assign(authorize, {
+    billing: {
+      environment:
+        endpoint === liveAccount ? ('live' as const) : ('sandbox' as const),
+      refresh: (binding: AccountBinding, refreshSubscription: boolean) =>
+        requestGrant(...binding, { action: 'status', refreshSubscription }),
+      manage: (binding: AccountBinding) =>
+        payment(binding, checkTimeout, (service, scoped) =>
+          service.manage(scoped),
+        ),
+      checkout: (
+        binding: AccountBinding,
+        quote: Parameters<
+          ReturnType<typeof createStagingAccount>['checkout']
+        >[1],
+      ) =>
+        payment(binding, 20_000, (service, scoped) =>
+          service.checkout(scoped, quote),
+        ),
+      cancelEarly: (binding: AccountBinding, id: string) =>
+        payment(binding, checkTimeout, (service, scoped) =>
+          service.cancelEarly(scoped, id),
+        ),
+    },
+  });
 }

@@ -13,7 +13,13 @@ import type { StagingBillingPort } from '../sync/staging-account';
 import { syncProfile } from '../sync/sync-profile';
 import type { WorkspaceController } from '../workspace/controller';
 
+import type { DesktopUpdateAccess } from './desktop-update-policy';
+
 export interface WebWorkspace {
+  observeDesktopUpdateAccess?(
+    listener: (value: DesktopUpdateAccess) => void,
+  ): () => void;
+  refreshDesktopUpdateAccess?(account: string): Promise<void>;
   repository: Repository;
   auth?: AuthPort;
   billing?: StagingBillingPort;
@@ -32,7 +38,10 @@ export async function openWebWorkspace(
 }
 
 async function openProfile(signal: AbortSignal): Promise<WebWorkspace> {
-  if (import.meta.env.MODE === 'public-web-catalog') {
+  if (
+    import.meta.env.MODE === 'public-web-catalog' ||
+    import.meta.env.MODE === 'public-web-sync'
+  ) {
     const { openLocalCatalog } = await import('../catalog/local-editor');
     signal.throwIfAborted();
     return openLocalCatalog(signal, syncProfile);

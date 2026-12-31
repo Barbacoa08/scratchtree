@@ -179,7 +179,7 @@
             </p>{/if}
         </div>
       {:else if localCatalog}
-        <p>This test build saves notes only on this device.</p>
+        <p>Notes are being saved only on this device.</p>
       {:else}
         <p>
           Sign in to see cloud use. You can keep writing locally without a

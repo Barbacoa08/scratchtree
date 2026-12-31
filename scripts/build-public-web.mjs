@@ -1,3 +1,4 @@
+import { liveCatalogStorage } from '../src/lib/sync/production.ts';
 import { createHash } from 'node:crypto';
 import { readFileSync, readdirSync, unlinkSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
@@ -12,9 +13,9 @@ const output = resolve(process.argv[2] ?? 'public-web-dist');
 const version = JSON.parse(
   readFileSync(join(output, '_app/version.json'), 'utf8'),
 ).version;
-const mode = /^public-web-catalog\.[a-f0-9]{64}$/.test(version)
-  ? 'public-web-catalog'
-  : version;
+const mode =
+  /^(public-web-(?:catalog|sync))\.[a-f0-9]{64}$/.exec(version)?.[1] ?? version;
+const releaseCatalog = mode === 'public-web-sync';
 if (
   ![
     'public-web',
@@ -25,6 +26,11 @@ if (
 )
   throw new Error('Expected an editor build.');
 const catalog = mode === 'public-web-catalog';
+const storage = catalog
+  ? 'synthetic-catalog-v1'
+  : releaseCatalog
+    ? liveCatalogStorage
+    : 8;
 const workerFile = catalog ? 'catalog-worker.js' : 'offline-worker.js';
 const staging = catalog
   ? catalogSyncConfig(process.env)
@@ -35,7 +41,10 @@ if (mode === 'public-web-staging' && !staging)
   throw new Error('The staging editor requires staging service URLs.');
 const account =
   mode === 'public-web-sync' ? liveSyncConfig(process.env) : staging;
-if (catalog && version !== (account ? mode + '.' + account.policy.id : mode))
+if (
+  (catalog || releaseCatalog) &&
+  version !== (account ? mode + '.' + account.policy.id : mode)
+)
   throw Error('Catalog policy changed after compilation. Rebuild the editor.');
 const digest = (bytes) => createHash('sha256').update(bytes).digest('hex');
 const immutable = '_app/immutable';
@@ -116,7 +125,7 @@ writeFileSync(
   join(output, 'app-release.json'),
   JSON.stringify({
     release,
-    storage: mode === 'public-web-catalog' ? 'synthetic-catalog-v1' : 8,
+    storage,
     protocol: 1,
     files,
   }),
@@ -126,16 +135,17 @@ let worker = readFileSync(
   new URL('../deploy/web/offline-worker.js', import.meta.url),
   'utf8',
 );
+if (catalog || releaseCatalog) {
+  const marker = '/* SHELL_STORAGE */ 8';
+  if (!worker.includes(marker)) throw Error('Missing offline storage guard.');
+  worker = worker.replace(marker, JSON.stringify(storage));
+}
 if (catalog) {
-  const check = 'manifest?.storage !== 8';
-  if (!worker.includes(check)) throw Error('Missing offline storage guard.');
   // A browser can fetch a service worker update before any page code runs.
   // Keep the test worker off the editor's update URL and on loopback only.
   worker =
     `if (self.location.hostname !== '127.0.0.1' || self.location.pathname !== '/catalog-worker.js') throw Error('Disposable origin required.');\n` +
-    worker
-      .replace(check, "manifest?.storage !== 'synthetic-catalog-v1'")
-      .replaceAll('scratchtree-shell-', 'scratchtree-catalog-shell-');
+    worker.replaceAll('scratchtree-shell-', 'scratchtree-catalog-shell-');
 }
 if (reporting)
   worker = worker.replace(

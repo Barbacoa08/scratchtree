@@ -53,8 +53,14 @@ function timingSource() {
 
 export default defineConfig(({ mode, command }) => {
   const nativeCatalog = mode === 'native-catalog';
-  if (nativeCatalog && command !== 'build')
-    throw Error('Catalog probes require an embedded disposable build.');
+  const macRelease = mode === 'mac-sync';
+  if (mode === 'scratchtree-transfer-operator')
+    throw Error('The transfer operator is not an editor build.');
+  if (
+    (nativeCatalog || macRelease || mode === 'public-web-sync') &&
+    command !== 'build'
+  )
+    throw Error('This profile requires a compiled build.');
   const stagingWeb = mode === 'public-web-staging';
   const syncWeb = mode === 'public-web-sync';
   const catalog = mode === 'public-web-catalog';
@@ -137,13 +143,14 @@ export default defineConfig(({ mode, command }) => {
                 : 'build',
         }),
         prerender: { entries: [] },
-        ...((publicWeb || timing || nativeCatalog) && {
+        ...((publicWeb || timing || nativeCatalog || macRelease) && {
           serviceWorker: { register: false },
           version: {
-            name:
-              nativeCatalog && account
+            name: macRelease
+              ? 'native-catalog-release'
+              : nativeCatalog && account
                 ? 'native-catalog-sync'
-                : catalog && account
+                : (catalog || syncWeb) && account
                   ? mode + '.' + account.policy.id
                   : mode,
             pollInterval: 0,

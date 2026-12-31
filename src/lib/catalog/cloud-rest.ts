@@ -17,7 +17,7 @@ import {
   validateCatalogSlot,
 } from './cloud-head';
 import { validateCloudReceipt } from './cloud-release';
-import { cloudConfiguration } from '../sync/configuration';
+import { permittedIssuer } from './build-policy';
 import { CHUNK_BYTES, validCatalogAccount } from './cloud-protocol';
 import {
   readCatalogBody,
@@ -64,7 +64,7 @@ export function catalogStorage(access: Access): CatalogStorage & {
   check(
     validCatalogAccount(account) &&
       /^https:\/\/[a-z0-9-]+\.dexie\.cloud$/.test(url) &&
-      url !== cloudConfiguration.databaseUrl,
+      permittedIssuer(url),
   );
   const legacyKey = libraryIdForUser(account);
   function controlIds(namespace: string) {

@@ -1437,6 +1437,8 @@
   let billingOpen = $state(false);
   let storageOpen = $state(false);
   const catalogBuild =
+    import.meta.env.MODE === 'mac-sync' ||
+    import.meta.env.MODE === 'public-web-sync' ||
     import.meta.env.MODE === 'public-web-catalog' ||
     import.meta.env.MODE === 'native-catalog';
   const localCatalog = $derived(catalogBuild && !auth);

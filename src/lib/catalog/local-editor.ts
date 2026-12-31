@@ -11,37 +11,49 @@ import { withRetention } from './retention-scheduler';
 import { openCatalogProfile } from './workspace';
 
 import type { syncProfile } from '../sync/sync-profile';
-// Explicit disposable builds only. Never infer permission to open a release
-// profile from the presence of a sign-in or a previous database.
+import {
+  catalogRelease,
+  nativeCatalog,
+  webCatalog,
+  releaseLibrary,
+  verifyReleaseProfile,
+} from './build-policy';
+
+// Verify the build and profile under the exclusive editor lock before
+// opening a local database or resuming any saved sign-in.
 export async function openLocalCatalog(
   signal: AbortSignal,
   account: typeof syncProfile = null,
   beforeSavedSession?: (() => Promise<void | AbortSignal>) | 'local-session',
 ) {
+  if (catalogRelease) verifyReleaseProfile(account, location.origin);
   const localSession = beforeSavedSession === 'local-session';
-  if (localSession && (import.meta.env.MODE !== 'native-catalog' || !account))
+  if (localSession && (!nativeCatalog || !account))
     throw Error('Expected a native account profile.');
   let saveFile;
-  if (import.meta.env.MODE === 'native-catalog') {
+  if (nativeCatalog) {
     const { requireNativeCatalog } = await import('./native-identity');
     await requireNativeCatalog(!!account);
     const { saveNativeCatalog } = await import('./native-export');
     saveFile = saveNativeCatalog;
-  } else if (location.hostname !== '127.0.0.1')
+  } else if (!catalogRelease && location.hostname !== '127.0.0.1')
     throw Error('This build requires a disposable loopback origin.');
-  const name =
-    'scratchtree-synthetic-catalog-editor' +
-    (account ? '-' + (account.storageId ?? account.policy.id) : '');
+  const name = catalogRelease
+    ? releaseLibrary
+    : 'scratchtree-synthetic-catalog-editor' +
+      (account ? '-' + (account.storageId ?? account.policy.id) : '');
   const issuer = account ? new URL(account.databaseUrl).hostname : undefined;
   let companions: string[] = [];
   let retainedCache = false;
   // The native profile lock prevents simultaneous opens. An existing
   // detached source still needs a verified transfer before first use.
-  const nativeAccount = import.meta.env.MODE === 'native-catalog' && !!account;
-  if (nativeAccount || import.meta.env.MODE === 'public-web-catalog') {
-    const separate = nativeAccount
-      ? 'Use a separate disposable app for this test.'
-      : 'Open this test build on a separate browser origin.';
+  const nativeAccount = nativeCatalog && !!account;
+  if (nativeAccount || webCatalog) {
+    const separate = catalogRelease
+      ? 'Scratchtree could not check for earlier notes. Keep this profile intact and try again with a supported browser or app.'
+      : nativeAccount
+        ? 'Use a separate disposable app for this test.'
+        : 'Open this test build on a separate browser origin.';
     ({ companions, retainedCache } = await catalogInventory(
       name,
       issuer,

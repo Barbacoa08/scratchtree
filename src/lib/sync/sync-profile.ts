@@ -3,7 +3,13 @@ interface SyncProfile {
   accountUrl: string;
   register: boolean;
   storageId?: string;
-  policy: { id: string; setup?: boolean };
+  policy: {
+    id: string;
+    setup?: boolean;
+    billing?: boolean;
+    catalog?: boolean;
+    protocol?: number;
+  };
 }
 
 declare const SCRATCHTREE_SYNC_PROFILE: SyncProfile | null;

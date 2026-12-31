@@ -51,7 +51,8 @@
   );
   let openingController: AbortController | undefined;
   let session: PersistentSession | undefined;
-  const catalogTest = import.meta.env.MODE === 'native-catalog';
+  const catalogProbe = import.meta.env.MODE === 'native-catalog';
+  const catalogBuild = catalogProbe || import.meta.env.MODE === 'mac-sync';
   let catalog =
     $state.raw<import('../lib/platform/web-workspace').WebWorkspace>();
   let transferHold = $state.raw<TransferHold>();
@@ -95,7 +96,7 @@
   }
 
   async function saveRecovery() {
-    if (!catalogTest) return;
+    if (!catalogBuild) return;
     const signal = openingController?.signal;
     if (!interrupted || !signal || signal.aborted || recoveryStep) return;
     recoveryStep = 'saving';
@@ -121,7 +122,7 @@
   }
 
   async function archiveRecovery() {
-    if (!catalogTest) return;
+    if (!catalogBuild) return;
     const signal = openingController?.signal;
     if (!review || !confirmed || !signal || signal.aborted || recoveryStep)
       return;
@@ -221,7 +222,7 @@
             if (
               await invoke<boolean>(
                 'claim_profile',
-                catalogTest ? { catalog: true } : undefined,
+                catalogBuild ? { catalog: true } : undefined,
               )
             ) {
               acquired = true;
@@ -254,7 +255,7 @@
               controller.signal.throwIfAborted();
             }
           : undefined;
-        if (catalogTest) {
+        if (catalogBuild) {
           if (!isTauri() || !navigator.locks)
             throw Error('Missing native storage lock.');
           const { openLocalCatalog } =
@@ -280,6 +281,11 @@
           }
           catalog = current;
           auth = current.auth;
+          billing = current.billing;
+          if (mac)
+            stopUpdateAccess = current.observeDesktopUpdateAccess?.(
+              updateAccess.set,
+            );
           sync = current.sync;
           ready = (workspace) => current.attachController?.(workspace);
           repository = current.repository;
@@ -287,6 +293,10 @@
             if (catalog !== current || controller.signal.aborted) return;
             restoreCommitted = true;
             current.close();
+            stopUpdateAccess?.();
+            stopUpdateAccess = undefined;
+            updateAccess.set(null);
+            billing = undefined;
             catalog = undefined;
             auth = undefined;
             sync = undefined;
@@ -327,10 +337,10 @@
       const releasing = releaseProfile?.();
       releaseProfile = undefined;
       clearTimeout(noticeTimer);
-      if (catalogTest && error instanceof TransferHold) {
+      if (catalogBuild && error instanceof TransferHold) {
         await releasing;
         if (!controller.signal.aborted) transferHold = error;
-      } else if (catalogTest && error instanceof InterruptedWorkspace) {
+      } else if (catalogBuild && error instanceof InterruptedWorkspace) {
         // The native process still owns the profile. Release the Web Lock
         // before offering recovery so archiving can acquire it independently.
         await releasing;
@@ -339,7 +349,7 @@
           reopenLocally = useLocalRecovery;
         }
       } else if (!controller.signal.aborted) {
-        if (catalogTest && useLocalRecovery) explainKeychain = true;
+        if (catalogBuild && useLocalRecovery) explainKeychain = true;
         if (!profileBusy) incident(useLocalRecovery ? 'recovery' : 'open');
       }
       if (!controller.signal.aborted) phase = 'failed';
@@ -361,14 +371,15 @@
     }
   }
   onMount(() => {
-    if (!catalogTest && mac)
+    if (!catalogProbe && mac)
       desktopUpdates = macDesktopUpdates(
         updateAccess.subscribe,
         async (account) => {
-          await session?.refreshDesktopUpdateAccess(account);
+          if (catalog) await catalog.refreshDesktopUpdateAccess?.(account);
+          else await session?.refreshDesktopUpdateAccess(account);
         },
       );
-    else if (!catalogTest && isTauri() && !syncProfile)
+    else if (!catalogBuild && isTauri() && !syncProfile)
       desktopUpdates = { ...desktopUpdatePort, checkOnMount: true };
     void open();
     return () => {
@@ -459,9 +470,9 @@
           {#if profileBusy}
             <h1 id="startup-title">Scratchtree is already open</h1>
             <p>Quit the other copy of Scratchtree, then try again.</p>
-          {:else if catalogTest && transferHold}
+          {:else if catalogBuild && transferHold}
             <h1 id="startup-title">{transferHold.message}</h1>
-          {:else if catalogTest && interrupted}
+          {:else if catalogBuild && interrupted}
             <h1 id="startup-title">{interrupted.message}</h1>
           {:else if restoreCommitted}
             <h1 id="startup-title">
@@ -471,7 +482,7 @@
             <h1 id="startup-title">Couldn’t open your notes</h1>
             <p>Scratchtree kept your existing library in place.</p>{/if}
         </div>
-        {#if catalogTest && interrupted}
+        {#if catalogBuild && interrupted}
           <p>
             Some changes may already be saved. Save a recovery file and check
             its contents. Archiving keeps a local copy of the interrupted text
@@ -531,7 +542,7 @@
           onclick={() => void open(interrupted ? reopenLocally : false)}
           >Try again</button
         >
-        {#if !transferHold && !interrupted && !profileBusy && catalogTest && explainKeychain}
+        {#if !transferHold && !interrupted && !profileBusy && catalogBuild && explainKeychain}
           <hr />
           <p>
             You can open the notes on this Mac without syncing. Scratchtree will
@@ -543,7 +554,7 @@
             bind:this={localRecoveryButton}
             onclick={() => void open(true)}>Open local notes</button
           >
-        {:else if !profileBusy && !catalogTest}<hr />
+        {:else if !profileBusy && !catalogBuild}<hr />
           <p>
             You can open a separate set of local notes. Scratchtree will
             remember this choice for future launches, and your existing library

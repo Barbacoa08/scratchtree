@@ -1,3 +1,4 @@
+import { nativeCatalog } from './build-policy';
 import { prepareSyncNetwork } from '../platform/browser-offline';
 import type { CloudLogin } from '../sync/auth';
 import type { syncProfile } from '../sync/sync-profile';
@@ -70,7 +71,7 @@ export async function catalogAccountAccess(
     try {
       const budget = AbortSignal.any([lifetime, AbortSignal.timeout(30_000)]);
       await awaitCatalogSignal(budget, async () => {
-        if (import.meta.env.MODE === 'native-catalog') {
+        if (nativeCatalog) {
           const { requireNativeCatalog } = await import('./native-identity');
           await requireNativeCatalog(true);
         } else await prepareSyncNetwork(profile.policy.id);
