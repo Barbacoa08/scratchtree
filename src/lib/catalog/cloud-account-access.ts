@@ -18,8 +18,9 @@ const unavailable =
   'This sign-in belongs to another sync configuration. Local notes are available.';
 
 // The editor holds the profile's exclusive lease. The marker is independent of
-// the note ledger. A crash anywhere between SDK login and completed setup must
-// never authorize automatic sync. Only an explicit action may open for cleanup.
+// the note ledger. Only an explicit action may open for cleanup. Attachment
+// permits requesting a fresh grant on reopen, even if the trial hasn't started.
+// Publication and trial activation each need separate confirmation.
 export async function catalogAccountAccess(
   db: CatalogDatabase,
   profile: Profile,
@@ -73,7 +74,11 @@ export async function catalogAccountAccess(
       );
       const { openCatalogIdentity } = await import('./cloud-identity');
       lifetime.throwIfAborted();
-      const cache = await openCatalogIdentity(url, lifetime);
+      const cache = await openCatalogIdentity(
+        url,
+        lifetime,
+        profile.policy.setup === true && profile.register,
+      );
       if (lifetime.aborted) cache.close();
       lifetime.throwIfAborted();
       identity = cache;

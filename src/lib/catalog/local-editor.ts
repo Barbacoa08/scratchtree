@@ -32,7 +32,7 @@ export async function openLocalCatalog(
     throw Error('This build requires a disposable loopback origin.');
   const name =
     'scratchtree-synthetic-catalog-editor' +
-    (account ? '-' + account.policy.id : '');
+    (account ? '-' + (account.storageId ?? account.policy.id) : '');
   const issuer = account ? new URL(account.databaseUrl).hostname : undefined;
   if (
     import.meta.env.MODE === 'public-web-catalog' &&

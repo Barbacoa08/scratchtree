@@ -95,5 +95,40 @@ export function catalogSyncConfig(env) {
   if (env.SCRATCHTREE_CATALOG_SYNC !== '1') return null;
   const staging = stagingSyncConfig(env);
   if (!staging) throw Error('Catalog sync requires dedicated test origins.');
-  return syncConfig(staging.databaseUrl, staging.accountUrl, false, true);
+  const profile = syncConfig(
+    staging.databaseUrl,
+    staging.accountUrl,
+    false,
+    true,
+  );
+  // A changed network allowlist requires a new worker, but it must still
+  // open the same local notes for this exact pair of origins.
+  // Preserve the exact original namespace independently of syncConfig.
+  const storageId = createHash('sha256')
+    .update(
+      JSON.stringify({
+        databaseOrigin: staging.databaseUrl,
+        accountOrigin: staging.accountUrl,
+        protocol: 2,
+        catalog: true,
+      }),
+    )
+    .digest('hex');
+  if (env.SCRATCHTREE_CATALOG_SETUP !== '1') return { ...profile, storageId };
+  const policy = {
+    databaseOrigin: staging.databaseUrl,
+    accountOrigin: staging.accountUrl,
+    protocol: 3,
+    catalog: true,
+    setup: true,
+  };
+  return {
+    ...profile,
+    storageId,
+    register: staging.register,
+    policy: {
+      ...policy,
+      id: createHash('sha256').update(JSON.stringify(policy)).digest('hex'),
+    },
+  };
 }

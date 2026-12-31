@@ -14,7 +14,15 @@ const email = 'fixture@example.test';
 const otherEmail = 'different@example.test';
 
 const button = (p: Page, name: string) =>
-  p.getByRole('button', { name, exact: true });
+  p.getByRole('button', {
+    name:
+      name === 'Sign in' &&
+      process.env.SCRATCHTREE_CATALOG_SETUP === '1' &&
+      process.env.SCRATCHTREE_STAGING_REGISTRATION !== 'off'
+        ? 'Sign in / sign up'
+        : name,
+    exact: true,
+  });
 const saved = (p: Page, text: string) =>
   p.locator('[data-entry-id] .note-body').filter({ hasText: text });
 async function save(p: Page, text: string) {
@@ -35,6 +43,9 @@ function trial(origin: string) {
   const port = { head: async () => [...slots.values()].at(-1)?.head };
   const unexpected: string[] = [];
   const control = {
+    setup: false,
+    ready: 0,
+    lostReady: false,
     deny: false,
     denied: 0,
     grants: 0,
@@ -58,7 +69,8 @@ function trial(origin: string) {
         'Access-Control-Allow-Headers': 'authorization,content-type',
         'Access-Control-Allow-Methods': 'GET,POST,HEAD,DELETE,OPTIONS',
       };
-      if (url.href === 'https://catalog.invalid/api/account/status') {
+      const ready = url.href === 'https://catalog.invalid/api/account/ready';
+      if (url.href === 'https://catalog.invalid/api/account/status' || ready) {
         if (req.method() === 'OPTIONS')
           return r.fulfill({ status: 204, headers });
         control.grants++;
@@ -73,16 +85,47 @@ function trial(origin: string) {
           control.denied++;
           return r.fulfill({ status: 403, headers, json: {} });
         }
+        if (ready) {
+          const head = await port.head();
+          const proof = req.postDataJSON();
+          const slot = [...slots.values()].at(-1);
+          if (
+            !control.setup ||
+            !head ||
+            !slot ||
+            proof.epoch !== head.id ||
+            proof.libraryId !== slot.id.split('-')[1] ||
+            proof.catalog?.version !== 1 ||
+            proof.catalog?.library !== head.library ||
+            proof.catalog?.revision !== head.revision
+          ) {
+            unexpected.push('Incorrect readiness proof');
+            return r.fulfill({ status: 409, headers, json: {} });
+          }
+          control.ready++;
+          control.setup = false;
+          if (control.lostReady) return r.abort();
+        }
+        const accessUntil = new Date(Date.now() + 3600000).toISOString();
         return r.fulfill({
           headers,
           json: {
             subject: account,
             email,
-            state: 'lifetime',
+            state: control.setup
+              ? 'setup'
+              : control.ready
+                ? 'trial'
+                : 'lifetime',
             canSync: true,
-            accessUntil: null,
+            accessUntil: control.setup || control.ready ? accessUntil : null,
+            ...(control.setup && { setupEndsAt: accessUntil }),
+            ...(control.ready && {
+              trialEndsAt: accessUntil,
+              trialTerm: '14-days',
+            }),
             retainUntil: null,
-            automaticUpdates: true,
+            automaticUpdates: !control.setup && !control.ready,
             version: 1,
             serverTime: new Date().toISOString(),
           },
@@ -946,4 +989,117 @@ test('another device wins the first upload while the signed-out device restores'
     await peer.close();
     cloud.close();
   }
+});
+
+test.describe('test-only Catalog trial setup', () => {
+  test.skip(
+    process.env.SCRATCHTREE_CATALOG_SETUP !== '1',
+    'Requires the opt-in setup build',
+  );
+  for (const lost of [false, true])
+    test(
+      'confirm a verified publication before the trial starts' +
+        (lost ? ' after a lost readiness reply' : ''),
+      async ({ page, baseURL }) => {
+        test.setTimeout(50000);
+        const cloud = trial(baseURL!);
+        try {
+          cloud.control.setup = true;
+          cloud.control.lostReady = lost;
+          await cloud.install(page);
+          await save(page, 'Local before trial');
+          await login(page);
+          if (lost) {
+            const dialog = page.getByRole('dialog');
+            await dialog
+              .getByRole('button', { name: 'Retry sync' })
+              .click({ timeout: 15000 });
+          }
+          await expect(
+            page.getByText('Up to date', { exact: true }),
+          ).toBeVisible({ timeout: 20000 });
+          await page.reload();
+          await expect(saved(page, 'Local before trial')).toBeVisible();
+          await expect(
+            page.getByText('Up to date', { exact: true }),
+          ).toBeVisible({ timeout: 20000 });
+          expect(cloud.control.ready).toBe(1);
+          expect(cloud.control.slotAttempts).toBe(1);
+          expect(cloud.unexpected).toEqual([]);
+        } finally {
+          cloud.close();
+        }
+      },
+    );
+  test('a lost trial reply after a successful merge only offers sync retry', async ({
+    page,
+    browser,
+    baseURL,
+  }) => {
+    test.setTimeout(70000);
+    const cloud = trial(baseURL!);
+    const other = await browser.newPage({ baseURL });
+    try {
+      await cloud.install(page);
+      await save(page, 'First');
+      await login(page);
+      await expect(page.getByText('Up to date', { exact: true })).toBeVisible({
+        timeout: 20000,
+      });
+      await page.close();
+      cloud.control.setup = true;
+      cloud.control.lostReady = true;
+      await cloud.install(other);
+      await save(other, 'Second');
+      await login(other);
+      await button(other, 'Merge notes').click({ timeout: 15000 });
+      const dialog = other.getByRole('dialog');
+      await expect(
+        dialog.getByRole('button', { name: 'Retry sync' }),
+      ).toBeVisible({ timeout: 15000 });
+      await expect(button(other, 'Merge notes')).toHaveCount(0);
+      await dialog.getByRole('button', { name: 'Retry sync' }).click();
+      await expect(other.getByText('Up to date', { exact: true })).toBeVisible({
+        timeout: 20000,
+      });
+      await expect(saved(other, 'First')).toHaveCount(1);
+      await expect(saved(other, 'Second')).toHaveCount(1);
+      expect(cloud.control.ready).toBe(1);
+      expect(cloud.control.slotAttempts).toBe(2);
+      expect(cloud.unexpected).toEqual([]);
+    } finally {
+      await other.close();
+      cloud.close();
+    }
+  });
+  test('an oversized first library keeps local changes and defers trial activation', async ({
+    page,
+    baseURL,
+  }) => {
+    test.setTimeout(120000);
+    const cloud = trial(baseURL!);
+    try {
+      cloud.control.setup = true;
+      await seedAtLimit(page);
+      await cloud.install(page);
+      await save(page, '雪🌲');
+      await login(page);
+      await expect(button(page, 'Sign out')).toBeVisible({ timeout: 15000 });
+      await page.reload();
+      await expect(saved(page, '雪🌲')).toBeVisible();
+      expect(cloud.control.ready).toBe(0);
+      expect(cloud.control.slotAttempts).toBe(0);
+      await saved(page, 'Large notes').dblclick();
+      const edit = page.getByRole('textbox', { name: 'Edit Markdown' });
+      await edit.fill('Y');
+      await edit.press('Enter');
+      await expect.poll(() => cloud.control.ready, { timeout: 65000 }).toBe(1);
+      await expect(page.getByText('Up to date', { exact: true })).toBeVisible({
+        timeout: 15000,
+      });
+      expect(cloud.unexpected).toEqual([]);
+    } finally {
+      cloud.close();
+    }
+  });
 });

@@ -382,6 +382,10 @@ export class CloudAuthController implements AuthPort {
       canCancel: true,
     });
   }
+  // Activation can still fail after the merge has been acknowledged.
+  acknowledgeMerge() {
+    if (this.finishing && this.state.join) this.patch({ join: null });
+  }
   async mergeNotes() {
     if (!this.state.join || this.finishing) return;
     this.finishing = true;

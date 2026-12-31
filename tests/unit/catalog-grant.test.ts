@@ -239,3 +239,83 @@ test.each([
     );
   },
 );
+
+const setupGrant = () => {
+  const end = iso(Date.now() + 60_000);
+  return grant({
+    state: 'setup',
+    setupEndsAt: end,
+    accessUntil: end,
+    automaticUpdates: false,
+  });
+};
+test('setup grants are opt-in and bound to the same expiring window', async () => {
+  const f = fixture();
+  f.request.mockImplementation(async () => setupGrant());
+  await expect(f.authorize()).rejects.toMatchObject({ issue: 'syncDenied' });
+  const setup = catalogGrantService(origin, f.request, true);
+  const receipt = await setup(
+    { token: f.token },
+    account,
+    f.lifetime.signal,
+    check,
+  );
+  expect(receipt.setup).toBe(true);
+  expect(receipt.remaining()).toBeLessThanOrEqual(60_000);
+  receipt.dispose();
+  f.request.mockImplementationOnce(async () =>
+    grant({
+      state: 'setup',
+      setupEndsAt: iso(Date.now() + 60000),
+      accessUntil: iso(Date.now() + 120000),
+    }),
+  );
+  await expect(
+    setup({ token: f.token }, account, f.lifetime.signal, check),
+  ).rejects.toMatchObject({ issue: 'syncDenied' });
+});
+
+test.each([false, true])(
+  'a saved edit during readiness token acquisition prevents stale dispatch (401 retry %s)',
+  async (retry) => {
+    const f = fixture();
+    f.request.mockImplementationOnce(async () => setupGrant());
+    const setup = catalogGrantService(origin, f.request, true);
+    const receipt = await setup(
+      { token: f.token },
+      account,
+      f.lifetime.signal,
+      check,
+    );
+    let unchanged = true;
+    if (retry) {
+      f.request.mockResolvedValueOnce(new Response(null, { status: 401 }));
+      f.token.mockResolvedValueOnce('first-token');
+    }
+    f.token.mockImplementationOnce(async () => {
+      unchanged = false;
+      return 'delayed-token';
+    });
+    try {
+      expect(
+        await receipt.ready(
+          {
+            account,
+            id: 'publication',
+            base: 0,
+            revision: 1,
+            bytes: 3,
+            size: 3,
+            library: 'notes',
+            chunks: ['digest'],
+          },
+          () => unchanged,
+        ),
+      ).toBe(false);
+      expect(f.request).toHaveBeenCalledTimes(retry ? 2 : 1);
+      expect(f.token).toHaveBeenCalledTimes(retry ? 3 : 2);
+    } finally {
+      receipt.dispose();
+    }
+  },
+);

@@ -115,6 +115,7 @@ export function catalogStorage(access: Access): CatalogStorage {
       // A header without a usable size is inconclusive. Use GET instead.
       const encoded = 4 * Math.ceil(size / 3);
       return (
+        typeof length === 'number' &&
         Number.isSafeInteger(length) &&
         length >= encoded &&
         length <= encoded + 8192
@@ -122,7 +123,8 @@ export function catalogStorage(access: Access): CatalogStorage {
     },
     async read(key) {
       const result = await call('catalogParts', key, 'GET');
-      if (!result) return null;
+      if (result === null) return null;
+      check(typeof result === 'object');
       check(
         typeof result.data === 'string' &&
           result.data.length <= 4 * Math.ceil(CHUNK_BYTES / 3),

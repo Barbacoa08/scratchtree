@@ -64,6 +64,7 @@ const inactive = () => Error('The Catalog sign-in is no longer active.');
 export async function openCatalogIdentity(
   databaseUrl: string,
   signal: AbortSignal,
+  register = false,
 ): Promise<CatalogIdentity> {
   signal.throwIfAborted();
   const issuer = issuerOrigin(databaseUrl);
@@ -263,7 +264,7 @@ export async function openCatalogIdentity(
           /@demo\.local$/i.test(email) ||
           !hint ||
           hint.grant_type !== 'otp' ||
-          hint.intent !== 'login' ||
+          hint.intent !== (register ? 'register' : 'login') ||
           hint.userId ||
           hint.otp ||
           hint.otpId ||
@@ -288,7 +289,7 @@ export async function openCatalogIdentity(
               await cloud.login({
                 email,
                 grant_type: 'otp',
-                intent: 'login',
+                intent: register ? 'register' : 'login',
               });
             } finally {
               loginSignal.removeEventListener('abort', cancelPrompt);

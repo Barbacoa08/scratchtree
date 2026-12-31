@@ -64,7 +64,11 @@ export async function attachCatalogAccount(
   }
 
   const connection = await (async () => {
-    const authorize = catalogGrantService(profile.accountUrl);
+    const authorize = catalogGrantService(
+      profile.accountUrl,
+      fetch,
+      profile.policy.setup === true,
+    );
     const access = await catalogAccountAccess(db, profile, alive);
     return { access, authorize };
   })().catch(() => null);
@@ -154,6 +158,8 @@ export async function attachCatalogAccount(
   const auth = new CloudAuthController(
     {
       configured: true,
+      loginIntent:
+        profile.policy.setup && profile.register ? 'register' : 'login',
       prepareSignIn: async () => {
         if (!controller || quiescing)
           throw Error('Wait for the editor to finish opening.');
@@ -303,6 +309,10 @@ export async function attachCatalogAccount(
         consent,
         granted: (remaining) => {
           owner.grantRemaining = remaining;
+        },
+        merged: () => {
+          review = undefined;
+          auth.acknowledgeMerge();
         },
         transferring: () =>
           publish({

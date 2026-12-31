@@ -49,6 +49,7 @@ interface Options {
   verified?: Confirmation;
   consent?: JoinReview;
   granted(remaining: () => number): void;
+  merged(): void;
   transferring(): void;
 }
 
@@ -71,6 +72,7 @@ export async function confirmCatalogAccount({
   verified,
   consent,
   granted,
+  merged,
   transferring,
 }: Options): Promise<Outcome> {
   signal.throwIfAborted();
@@ -117,6 +119,7 @@ export async function confirmCatalogAccount({
     };
     grant.current();
     if (
+      !grant.setup &&
       verified &&
       sameContent(verified.saved, expected) &&
       ledger &&
@@ -203,6 +206,20 @@ export async function confirmCatalogAccount({
     if (result.status === 'paused' || expected.bytes > ALLOWANCE)
       return { status: 'paused' };
     if (!head) return { status: 'pending' };
+    if (consent) merged();
+    if (grant.setup) {
+      // Starting the trial is separate from publishing notes. Never start
+      // it on a merge prompt, a paused library, or a superseded receipt.
+      if (!(await controller.flush()) || !sameContent(expected, selected.info))
+        return { status: 'pending' };
+      grant.current();
+      if (
+        !(await grant.ready(head, () => sameContent(expected, selected.info)))
+      )
+        return { status: 'pending' };
+      grant.current();
+      if (!sameContent(expected, selected.info)) return { status: 'pending' };
+    }
     return {
       status: 'confirmed',
       confirmation: { saved: savedRevision(expected), head },
