@@ -40,7 +40,9 @@ The current picker offers nine fixed colors and Reset. Decide whether arbitrary 
 
 ## Trash purge
 
-**Accepted.** Notes become eligible for automatic permanent deletion after more than 180 days in Trash. Preserve each descendant’s retention window and use the saved dates after a backup restore. Local-only notes catch up when opened. A Netlify Scheduled Function runs the synced sweep directly, and a Cronitor heartbeat reports a failed or missed run. Keep manual Delete in Trash available. [Configuration and verification](docs/TRASH-MAINTENANCE.md)
+**Accepted.** When a signed-out device rejoins, an explicit permanent deletion takes priority over a competing saved edit to the same notes in Trash, including changes to text, completion, or color. Check the original identity and tree structure against the pulled library. Refuse a request when the pulled state already shows a restore, replacement, move, or changed subtree. A restore that arrives after the last check can lose to the in-flight permanent deletion. Only the originally captured IDs are purged. A new child that reaches the shared library remains available as a separate Trash root if its parent is purged, regardless of delivery order. If a signed-out device rejoins with an unpublished capture under a purged parent, retain the source in device recovery. Preserve unconfirmed input for recovery without bringing a deleted note back. A normal permanent deletion does not create a safety backup.
+
+**Accepted.** Notes become eligible for automatic permanent deletion after more than 180 days in Trash. Preserve each descendant’s retention window and use the saved dates after a backup restore. Local-only notes catch up when opened. In the catalog sync protocol, the next authorized online editor catches up after all devices have been closed. The V8 scheduled job and its heartbeat remain limited to V8 libraries. Keep manual Delete in Trash available. [Configuration and verification](docs/TRASH-MAINTENANCE.md)
 
 ## Accounts and synchronization
 
@@ -57,6 +59,22 @@ Use the approved Scratchtree domain for payments. The browser checkout at `/paym
 For a verified scheduled subscription, keep sync available while the first charge is being confirmed, for at most 10 minutes from its original due time on new trials. Older trials keep their two-hour window. A failed first charge ends this allowance immediately. The allowance never moves the trial or billing dates, extends recovery, or grants paid updates. While collection is unresolved, keep payment management available and hold duplicate purchases. Allow seven days from the first failed renewal in a billing period and 180 days to recover the cloud copy after coverage ends. Keep the sole private alpha account's lifetime grant independent of billing.
 
 Use available Dexie evaluation days for new accounts. A trusted scheduled first payment, verified paid coverage, or renewal grace qualifies for a production seat. Bridge exhausted evaluation time during eligible setup or a promised trial. Keep access through a canceled trial. Only return a seat after coverage clearly ends and Scratchtree can prove it assigned that seat. Preserve the recorded evaluation balance and independently managed accounts. [Seat operations](deploy/seats/README.md) are isolated from billing and note synchronization.
+
+### Saved text and sync storage
+
+**Accepted for the new storage architecture.** Measure the UTF-8 bytes of saved Markdown, including tree text and retained Trash. Exclude drafts, recovery, and sync metadata. One MB is 1,000,000 bytes. Sync includes 32 MB plus 4 MB at no charge without expiration. Keep technical limits separate. The existing V8 safety ceiling still applies until the replacement and recovery paths are proven.
+
+The sidebar notice is dismissible within each of the first four stages, with transitions at 28, 32, and 35 MB. Keep full (exactly 36 MB) and paused (above 36 MB) visible. A full library can be up to date. Above the allowance, preserve local editing and exports, queue outgoing work, accept safe reductions, and resume when the changes fit. Keep the warning until confirmation. Check the current local amount before starting checkout. An app check alone cannot enforce account-wide admission.
+
+**View Storage** opens a read-only dialog with local usage, the Trash share, last confirmed cloud usage when known, and the amount to free when applicable. Close is its only action. Leave backups in the sidebar. Defer cleanup tools and optional additional paid storage.
+
+### Moving a synced library to the new storage format
+
+**Accepted for the initial migration.** Use a controlled cloud-only transfer for the single existing account, followed by two clean installations. Finish sync on every device, preserve wanted private work separately, export one complete personal V8 backup, and confirm sign-out and shutdown. Stop the scheduled Trash job and every other legacy writer. Verify an independent cloud archive against the export before separately authorized device cleanup. Preserve the original V8 rows, require exact readback before release, and verify the first fresh sign-in before the second. A later return to V8 requires separate review of all new work. Keep the [cloud-only and paired rehearsals](tests/scale-app/upgrade.md) isolated from release builds. Installation alone must never start a transfer.
+
+### Long plain-text previews
+
+**Accepted for very large plain-text notes.** A collapsed card may render only its opening text. Expand the card for full browser Find, text selection, and screen reader access. Scratchtree Search, Copy Markdown, Expand, and editing use the full source.
 
 ### Agreed sync account screens
 

@@ -38,6 +38,7 @@ export function projectLibrary(
   purges: readonly PurgeRow[],
   epoch: string,
   groupRow?: unknown,
+  itemLimit = 20000,
 ): {
   items: Item[];
   purgedIds: string[];
@@ -136,8 +137,10 @@ export function projectLibrary(
     unique(orderGroups, JSON.stringify([row.epoch, key]));
     if (row.epoch === epoch) groupOrders.set(key, row);
   }
-  if (byId.size > 20000)
-    throw new LibraryCapacityError('The shared library exceeds 20,000 notes.');
+  if (byId.size > itemLimit)
+    throw new LibraryCapacityError(
+      `The shared library exceeds ${itemLimit.toLocaleString('en-US')} notes.`,
+    );
   if (
     Array.from(byId.values()).some((item) => bytes(item.markdown) > MAX_SOURCE)
   )

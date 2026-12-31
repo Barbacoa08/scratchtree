@@ -1,4 +1,4 @@
-import { enabled, type DeployContext } from '../runtime';
+import { billingEnabled, type DeployContext } from '../runtime';
 
 export const config = { schedule: '@hourly' };
 
@@ -8,7 +8,7 @@ export default async function billingHourly(
 ) {
   const secret = process.env.SCRATCHTREE_BILLING_WORKER_SECRET;
   const site = context.site?.url ?? process.env.URL;
-  if (!enabled(context) || !secret || secret.length < 32 || !site)
+  if (!billingEnabled(context) || !secret || secret.length < 32 || !site)
     return new Response(null, { status: 204 });
   const url = new URL('/.netlify/functions/billing-reconcile', site);
   if (

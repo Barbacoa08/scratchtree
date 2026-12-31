@@ -1,8 +1,15 @@
 <script lang="ts">
   import { diagnostics, incident } from '../diagnostics/runtime';
-  import type { SyncPort, SyncState } from '../sync/service-types';
+  import { OverflowReviewError } from '../sync/service-types';
+  import type {
+    OverflowInspection,
+    OverflowSelection,
+    SyncPort,
+    SyncState,
+  } from '../sync/service-types';
   import { timestampPresentation } from '../domain/timestamps';
   import Icon from './Icon.svelte';
+  import CopyRecovery from './CopyRecovery.svelte';
   import RecoveryDialog from './RecoveryDialog.svelte';
   import { tick, onDestroy, type Snippet } from 'svelte';
   let {
@@ -32,6 +39,7 @@
   let summary = $state<HTMLParagraphElement>();
   let rawReview = $state<HTMLButtonElement>();
   let retry = $state<HTMLButtonElement>();
+  let restart = $state<HTMLButtonElement>();
   let recoveryOpen = $state(false);
   let recoveryOptions = $state<HTMLButtonElement>();
   let recoveryMessage = $state('');
@@ -45,14 +53,18 @@
   const canRetry = $derived(
     value.state === 'needs-sync' && !value.readOnlyRecovery,
   );
-  let inspection = $state<Awaited<
-    ReturnType<NonNullable<SyncPort['inspectOverflow']>>
-  > | null>(null);
+  const canRestart = $derived(
+    canRetry && value.setupRestart === 'available' && !!sync.restartSetup,
+  );
+  let reviewBlocked = $state(false);
+  let inspection = $state.raw<OverflowInspection | null>(null);
   $effect(() => onactionchange(busy || !!error || !!inspection));
   $effect(() => onrecoverychange(recoveryOpen));
   $effect.pre(() => {
     if (!canRetry && retry && document.activeElement === retry)
       summary?.focus();
+    if (!canRestart && restart && document.activeElement === restart)
+      (canRetry ? retry : summary)?.focus();
     if (!hasRecovery) {
       if (
         recoveryOptions === document.activeElement ||
@@ -122,6 +134,7 @@
   function closeRecovery() {
     if (busy) return;
     inspection = null;
+    reviewBlocked = false;
     onmodalchange(false);
     error = '';
     void tick().then(() => {
@@ -130,11 +143,23 @@
       else onrestorefocus();
     });
   }
-  async function removeRaw(request: { epoch: string; ids: string[] }) {
+  async function removeRaw(request: OverflowSelection) {
     await perform(async () => {
-      if (!sync.purgeOverflow || !sync.inspectOverflow) return;
-      await sync.purgeOverflow(structuredClone(request));
-      inspection = await sync.inspectOverflow();
+      if (reviewBlocked || !sync.purgeOverflow || !sync.inspectOverflow) return;
+      try {
+        await sync.purgeOverflow(request);
+      } catch (cause) {
+        if (
+          cause instanceof OverflowReviewError &&
+          cause.reason !== 'connection'
+        )
+          reviewBlocked = true;
+        throw cause;
+      }
+      // A refresh failure after success must not resubmit the old selection.
+      reviewBlocked = true;
+      inspection = await sync.inspectOverflow(request.epoch);
+      reviewBlocked = false;
     });
   }
   const icons = {
@@ -156,12 +181,14 @@
 <div class="sync-status">
   <p
     class="sync-status-summary"
-    class:sync-warning={value.state === 'needs-sync'}
+    class:sync-warning={value.state === 'needs-sync' || value.copyConflict}
     bind:this={summary}
     tabindex="-1"
     role="status"
   >
-    {#if value.state !== 'syncing' || syncingLabel !== null}
+    {#if value.copyConflict}
+      <Icon name="warning" /> Local changes need review
+    {:else if value.state !== 'syncing' || syncingLabel !== null}
       <Icon name={icons[value.state]} />
       {value.state === 'syncing' ? syncingLabel : labels[value.state]}
     {/if}
@@ -169,6 +196,17 @@
 
   {#if value.state === 'needs-sync'}
     {#if value.detail}<p>{value.detail}</p>{/if}
+    {#if value.setupRestart === 'over-limit'}
+      <p>Reduce saved text to 36 MB or less before restarting sync setup.</p>
+    {/if}
+    {#if canRestart && sync.restartSetup}
+      <button
+        bind:this={restart}
+        aria-disabled={busy}
+        onclick={() => void perform(() => sync.restartSetup!())}
+        >Restart sync setup</button
+      >
+    {/if}
     {#if canRetry}
       <button
         bind:this={retry}
@@ -180,7 +218,13 @@
     <p>{value.detail}</p>
   {/if}
 
-  {#if activity || value.lastConfirmed !== null || hasRecovery}
+  {#if sync.prepareCopyRecovery && (value.copyConflict || value.copyResolved)}
+    {#key value.scope}
+      <CopyRecovery {sync} {value} browser={browserBackup} {busy} {perform} />
+    {/key}
+  {/if}
+
+  {#if activity || value.lastConfirmed !== null || hasRecovery || value.hasCopyArchives}
     <details
       class="sync-confirmation"
       ontoggle={(event) => {
@@ -237,6 +281,18 @@
                 >
               </p>
             {/if}
+            {#if value.hasCopyArchives && sync.exportCopyArchives}
+              {#key value.scope}
+                <CopyRecovery
+                  {sync}
+                  {value}
+                  browser={browserBackup}
+                  archives
+                  {busy}
+                  {perform}
+                />
+              {/key}
+            {/if}
             {@render activity?.()}
           {/if}
         </div>
@@ -249,7 +305,8 @@
       <h3>Raw library recovery</h3>
       <button
         aria-disabled={busy}
-        onclick={() => void perform(() => sync.exportOverflow())}
+        onclick={() =>
+          void perform(() => sync.exportOverflow(value.overflow?.epoch))}
         >Export full raw library</button
       >
       {#if value.overflow.correctable !== false && sync.inspectOverflow && sync.purgeOverflow}
@@ -258,7 +315,7 @@
           aria-disabled={busy}
           onclick={() =>
             void perform(async () => {
-              const result = await sync.inspectOverflow!();
+              const result = await sync.inspectOverflow!(value.overflow?.epoch);
               if (!alive) return;
               onmodalchange(true);
               inspection = result;
@@ -271,6 +328,7 @@
 
   {#if inspection}<RecoveryDialog
       {inspection}
+      {reviewBlocked}
       pending={busy}
       {error}
       onremove={(request) => void removeRaw(request)}

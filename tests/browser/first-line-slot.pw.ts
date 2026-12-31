@@ -206,6 +206,36 @@ test('returning to the first virtualized edit line refreshes its scaled anchor',
   await page.addStyleTag({ content: ':root { font-size: 24px !important; }' });
   await editor.press('ControlOrMeta+Home');
   await expect(editor.locator('.cm-heading-1').first()).toBeVisible();
+  await expect(editor.locator('.cm-heading-1').first()).toBeInViewport();
+  await expect
+    .poll(() =>
+      page.locator('.note-card').evaluate((card) => {
+        const text = card
+          .querySelector('.cm-heading-1')!
+          .getBoundingClientRect();
+        const slot = card.querySelector('.item-slot')!.getBoundingClientRect();
+        const scroll = card.querySelector('.cm-scroller')!.scrollTop;
+        return Math.abs(
+          slot.top + slot.height / 2 - text.top - text.height / 2 - scroll,
+        );
+      }),
+    )
+    .toBeLessThanOrEqual(1.25);
+  // CodeMirror may keep a small scroll margin when revealing the caret.
+  // Verify the visible alignment as well after returning to the true top.
+  await editor.evaluate((node) => {
+    node.closest('.cm-editor')!.querySelector('.cm-scroller')!.scrollTop = 0;
+  });
+  await expect
+    .poll(() =>
+      editor.evaluate(
+        (node) =>
+          node.closest('.cm-editor')!.querySelector('.cm-scroller')!.scrollTop,
+      ),
+    )
+    .toBe(0);
+  await expect(editor.locator('.cm-heading-1').first()).toBeVisible();
+  await expect(editor.locator('.cm-heading-1').first()).toBeInViewport();
   await expect
     .poll(() =>
       page.locator('.note-card').evaluate((card) => {

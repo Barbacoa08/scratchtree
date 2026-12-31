@@ -1,23 +1,59 @@
 import { liveQuery } from 'dexie';
+import { LOCAL_INPUT_PREFIX } from './local-capture';
+import { countPeerBuffers, readPeerBuffers } from './peer-recovery';
+import {
+  archiveChunks,
+  copyArchives,
+  countCopyArchives,
+  exportCopies,
+  inspectCopies,
+} from './copy-recovery';
+import { recoveryChunks } from './recovery';
 import { hasGroupData } from './group-metadata';
 import type { BackupFiles } from '../platform/backup-files';
 import type { DesktopUpdateAccess } from '../platform/desktop-update-policy';
-import type { RemoteBuffer, Repository } from '../platform/workspace';
+import {
+  RefreshRebound,
+  type RemoteBuffer,
+  type Repository,
+} from '../platform/workspace';
 import type { WorkspaceController } from '../workspace/controller';
 import { CloudAuthController, type AuthHost } from './auth';
 import { createAccountPreflight } from './account-preflight';
 import { refreshCredentials, renewAccountToken } from './account-token';
 import { ScratchtreeDatabase, type DatabaseOptions } from './database-core';
 import { DexieRepository } from './repository';
-import { SyncEngine } from './engine';
-import type { SyncPort, SyncState, AuthState } from './service-types';
+import { MetadataAttempts } from './metadata-attempts';
 import {
-  detach,
+  bindSessionRepository,
+  inactiveSession as inactive,
+  sessionWriteQueue,
+} from './repository-facade';
+import { SyncEngine } from './engine';
+import {
+  OverflowReviewError,
+  type SyncPort,
+  type SyncState,
+  type AuthState,
+} from './service-types';
+import {
+  CacheChanged,
+  cacheCleanupKey,
+  bindCandidate,
+  copyAccount,
+  cacheSource,
+  inspectCache,
+  cacheTables,
+  cleanupReceipt,
+  type CacheCleanup,
+  LocalCopyConflict,
   readActivation,
   setActivation,
   type Activation,
 } from './detached';
 import { digest, libraryIdForUser } from './intents';
+import { pendingHandoff, settleHandoff, type Handoff } from './handoff';
+import { checkStagingSeed } from './staging-seed';
 import { reconcileTransfer } from './rejoin';
 import {
   createStagingAccount,
@@ -26,6 +62,9 @@ import {
   type StagingGrant,
 } from './staging-account';
 interface Options {
+  guardStagingSeed?: boolean;
+  /** Optional read model over the same Session command and recovery boundary. */
+  present?: (authority: Repository, owner: () => object | null) => Repository;
   files: BackupFiles;
   databaseUrl: string;
   accountCheckUrl?: string;
@@ -45,14 +84,6 @@ type Controller = Pick<
   WorkspaceController,
   'flush' | 'refreshFromRepository' | 'state'
 >;
-function queue() {
-  let tail: Promise<unknown> = Promise.resolve();
-  return <T>(work: () => Promise<T>) => {
-    const run = tail.then(work);
-    tail = run.catch(() => {});
-    return run;
-  };
-}
 const firstPaymentInterval = 10_000;
 const firstPaymentWindow = 120_000;
 const slowCheckInterval = 60_000;
@@ -83,19 +114,43 @@ class SyncPaused extends Error {
 }
 const cacheWaitMessage =
   'The local sync storage is still opening. Finish any permission prompt, then retry.';
-const inactive = () =>
-  new Error('The active notes changed. Retry from the current view.');
+// Startup may recover a signed-out SDK cache under a verified device binding.
+// A logged-in SDK must match the account, including after asynchronous reads.
+async function cacheIdentity(
+  db: ScratchtreeDatabase,
+  account: string,
+  requireLogin = false,
+) {
+  const { isLoggedIn, userId } = db.cloud.currentUser.getValue();
+  if (requireLogin && !isLoggedIn) throw inactive();
+  if (isLoggedIn && (!userId || (await libraryIdForUser(userId)) !== account))
+    throw inactive();
+  const check = () => {
+    const current = db.cloud.currentUser.getValue();
+    if (
+      !db.isOpen() ||
+      current.isLoggedIn !== isLoggedIn ||
+      current.userId !== userId
+    )
+      throw inactive();
+  };
+  check();
+  return check;
+}
 /** One local activation record decides which durable database is allowed to serve notes. */
 export class PersistentSession {
   readonly repository: Repository;
   readonly auth: CloudAuthController;
   readonly sync: SyncPort;
   readonly billing?: StagingBillingPort;
-  private readonly lifecycle = queue();
-  private readonly writes = queue();
+  private readonly lifecycle = sessionWriteQueue();
+  private readonly writes = sessionWriteQueue();
   private controller?: Controller;
   private repo!: DexieRepository;
+  private readonly metadataAttempts = new MetadataAttempts();
   private engine!: SyncEngine;
+  private stopPeerRecovery?: () => void;
+  private peerRecoveries = 0;
   private candidate?: ScratchtreeDatabase;
   private opening?: {
     db: ScratchtreeDatabase;
@@ -114,6 +169,10 @@ export class PersistentSession {
   private paused = false;
   private transportError: string | null = null;
   private expiredRecovery = false;
+  private copyConflict = false;
+  private copyResolved = false;
+  private hasCopyArchives = false;
+  private review?: object;
   private accountService?: ReturnType<typeof createStagingAccount>;
   private grant?: StagingGrant;
   private grantRequestedAtMonotonic?: number;
@@ -125,6 +184,7 @@ export class PersistentSession {
   private paymentTimer?: ReturnType<typeof setTimeout>;
   private pausedCheckStart?: number;
   private statusEpoch?: string;
+  private statusAccount?: string;
   private statusScope = {};
   private receiptState: SyncState = {
     state: 'local-only',
@@ -144,8 +204,9 @@ export class PersistentSession {
     private options: Options,
     private plain: ScratchtreeDatabase,
     private activation: Activation,
+    private readonly joining?: Handoff,
   ) {
-    if (options.accountUrl) {
+    if (options.accountUrl && !joining) {
       const service = createStagingAccount(options.accountUrl, options.fetch);
       this.accountService = service;
       this.billing = {
@@ -177,9 +238,13 @@ export class PersistentSession {
               throw inactive();
             await this.refreshGrant(true);
           }),
-        checkout: (quote) =>
-          this.paymentLink('checkout', (identity) =>
-            service.checkout(identity, quote),
+        checkout: (quote, stillEligible) =>
+          this.paymentLink(
+            'checkout',
+            (identity) => service.checkout(identity, quote),
+            () => {
+              if (!stillEligible()) throw inactive();
+            },
           ),
         manage: () =>
           this.paymentLink('manage', (identity) => service.manage(identity)),
@@ -199,6 +264,7 @@ export class PersistentSession {
         return user.isLoggedIn ? user.email : undefined;
       },
       configured:
+        !joining &&
         !!options.databaseUrl &&
         !!(options.accountUrl || options.accountCheckUrl),
       accountExists: options.accountCheckUrl
@@ -215,7 +281,10 @@ export class PersistentSession {
       mergeNotes: () => this.finish(true),
       signOut: () => this.signOut(),
     };
-    this.auth = new CloudAuthController(host, activation.mode === 'attached');
+    this.auth = new CloudAuthController(
+      host,
+      !joining && activation.mode === 'attached',
+    );
     this.stopAuth = this.auth.subscribe(() => this.presentStatus());
     this.sync = {
       subscribe: (fn) => {
@@ -260,12 +329,23 @@ export class PersistentSession {
             : this.engine;
         await engine?.retry();
       },
-      exportRecovery: async () =>
-        (await this.recoveryEngine()).exportRecovery(),
-      exportOverflow: async () =>
-        (await this.recoveryEngine()).exportOverflow(),
-      inspectOverflow: async () =>
-        (await this.recoveryEngine()).inspectOverflow(),
+      prepareCopyRecovery: (browser) => this.prepareCopyRecovery(browser),
+      exportCopyArchives: (browser) => this.exportCopyArchives(browser),
+      exportRecovery: () =>
+        this.readRecovery((engine, epoch) =>
+          engine.writeRecoveryInTurn(false, epoch),
+        ),
+      exportOverflow: async (displayed) => {
+        await this.readRecovery(
+          (engine, epoch) => engine.writeRecoveryInTurn(true, epoch),
+          displayed ?? this.receiptState.overflow?.epoch,
+        );
+      },
+      inspectOverflow: (displayed) =>
+        this.readRecovery(
+          (engine, epoch) => engine.inspectOverflowInTurn(epoch),
+          displayed ?? this.receiptState.overflow?.epoch,
+        ),
       purgeOverflow: (r) =>
         this.expiredRecovery
           ? Promise.reject(
@@ -275,75 +355,29 @@ export class PersistentSession {
             )
           : this.engine.purgeOverflow(r),
     };
-    const call = <K extends keyof DexieRepository>(
-      method: K,
-      ...args: DexieRepository[K] extends (...a: infer A) => unknown ? A : never
-    ) => {
-      if (this.expiredRecovery)
-        return Promise.reject(
-          Error(
-            'This saved account cache is available for recovery export only.',
-          ),
-        );
-      const repo = this.repo,
-        epoch = repo.viewEpoch,
-        captured = structuredClone(args);
-      type Result = DexieRepository[K] extends (
-        ...a: never[]
-      ) => Promise<infer R>
-        ? R
-        : never;
-      return this.writes(async () => {
-        if (
-          this.closed ||
-          repo !== this.repo ||
-          (epoch !== null && epoch !== repo.viewEpoch) ||
-          (this.controller &&
-            (this.priorEpoch !== null ||
-              this.preservingSwitch?.generation ===
-                this.controller.state.cacheGeneration) &&
-            method !== 'loadWorkspace')
-        )
-          throw inactive();
-        return await (
-          repo[method] as (...args: unknown[]) => Promise<Result>
-        ).apply(repo, captured);
-      });
-    };
-    const session = this;
-    this.repository = {
-      get cleanupFailed() {
-        return session.repo.cleanupFailed;
-      },
-      get viewEpoch() {
-        return session.repo.viewEpoch;
-      },
-      loadWorkspace: () => call('loadWorkspace'),
-      readBoundWorkspace: (epoch) => call('readBoundWorkspace', epoch),
-      checkpointDraft: (...a) => call('checkpointDraft', ...a),
-      discardDraft: (...a) => call('discardDraft', ...a),
-      saveItemSource: (...a) => call('saveItemSource', ...a),
-      protectCapture: (request) => call('protectCapture', request),
-      captureItem: (...a) => call('captureItem', ...a),
-      createChildTree: (...a) => call('createChildTree', ...a),
-      promoteItem: (...a) => call('promoteItem', ...a),
-      deleteItem: (...a) => call('deleteItem', ...a),
-      purgeItem: (...a) => call('purgeItem', ...a),
-      transitionLocation: (...a) => call('transitionLocation', ...a),
-      moveItems: (...a) => call('moveItems', ...a),
-      restoreItem: (...a) => call('restoreItem', ...a),
-      undoDelete: (...a) => call('undoDelete', ...a),
-      applyHistory: (...a) => call('applyHistory', ...a),
-      setItemDone: (...a) => call('setItemDone', ...a),
-      setItemsDone: (...a) => call('setItemsDone', ...a),
-      changeGroups: (...a) => call('changeGroups', ...a),
-      setItemColor: (...a) => call('setItemColor', ...a),
-      reorderItem: (...a) => call('reorderItem', ...a),
-      exportBackup: () => call('exportBackup'),
-      previewRestore: () => call('previewRestore'),
-      confirmRestore: (...a) => call('confirmRestore', ...a),
-      refreshFromRemote: (buffers) => this.refresh(buffers),
-    };
+    const authority = bindSessionRepository({
+      current: () => this.repo,
+      writes: (work) =>
+        this.writes(async () => {
+          const result = await work();
+          this.checkStorageEpoch();
+          return result;
+        }),
+      closed: () => this.closed,
+      recoveryOnly: () => this.expiredRecovery,
+      preservingInput: () =>
+        !!this.controller &&
+        (this.priorEpoch !== null ||
+          this.preservingSwitch?.generation ===
+            this.controller.state.cacheGeneration),
+      plainLocal: () => this.activation.mode === 'local',
+      load: () => this.engine.loadWorkspace(),
+      refresh: (buffers) => this.refresh(buffers),
+    });
+    this.repository =
+      options.present?.(authority, () =>
+        this.closed || this.expiredRecovery ? null : this.repo,
+      ) ?? authority;
   }
   static async open(options: Options) {
     const make =
@@ -377,6 +411,50 @@ export class PersistentSession {
         plain = make({ name: localName });
         await plain.open();
       }
+      const pending = await pendingHandoff(plain);
+      if (pending) {
+        await options.beforeOpenCloudCache?.();
+        options.signal?.throwIfAborted();
+        const createCache =
+          options.createDatabase ??
+          ((opts: DatabaseOptions) => new Cache(opts));
+        const Cache = options.createDatabase
+          ? ScratchtreeDatabase
+          : (await import('./database')).ScratchtreeDatabase;
+        const cache = createCache({
+          name: options.cloudName ?? 'scratchtree-cloud-v8',
+          databaseUrl: options.databaseUrl,
+          automaticSync: false,
+          cacheOnly: true,
+        });
+        try {
+          await cache.open();
+          const check = await cacheIdentity(cache, pending.account);
+          await settleHandoff(plain, cache, pending, check);
+        } catch (error) {
+          if (!(error instanceof LocalCopyConflict)) throw error;
+          options.signal?.throwIfAborted();
+          // Keep the durable joining fence intact. This instance can only
+          // inspect the verified cache, never serve an editor or start sync.
+          s = new PersistentSession(
+            options,
+            plain,
+            {
+              version: 1,
+              mode: 'attached',
+              account: pending.account,
+              cleanupNeeded: false,
+              baseline: null,
+            },
+            pending,
+          );
+          return s.openCopyRecovery(
+            new DexieRepository(cache, options.files, pending.account),
+          );
+        } finally {
+          if (!s?.repo || s.repo.db !== cache) cache.close();
+        }
+      }
       const a = await readActivation(plain);
       options.signal?.throwIfAborted();
       s = new PersistentSession(options, plain, a);
@@ -386,7 +464,7 @@ export class PersistentSession {
         const db = await s.cloud('startup');
         const cached = new DexieRepository(db, options.files, a.account!);
         const user = db.cloud.currentUser.getValue();
-        if (user.isLoggedIn) await s.requireUser(db, a.account);
+        const check = await cacheIdentity(db, a.account!);
         const expired =
           user.accessTokenExpiration !== undefined &&
           !(+user.accessTokenExpiration > Date.now());
@@ -421,6 +499,7 @@ export class PersistentSession {
                   : 'Sign-in expired and these notes exceed local capacity. Export the full raw library for repair before signing in again.',
               overflow: {
                 ...(assessment.kind === 'invalid-shared' && { invalid: true }),
+                epoch: assessment.shared.epoch,
                 items: assessment.shared.notes.length,
                 correctable: false,
               },
@@ -430,8 +509,14 @@ export class PersistentSession {
           // A still-logged-in account can use the SDK's normal refresh path
           // once we know its cache fits. A signed-out SDK needs a detached copy.
           if (!user.isLoggedIn) {
-            const t = await cached.readTransfer();
-            const detached = await detach(plain, t, a.account!);
+            const t = await cached.readTransfer(true);
+            let detached: Activation;
+            try {
+              detached = await cached.detachCache(plain, t, a, check);
+            } catch (error) {
+              if (!(error instanceof LocalCopyConflict)) throw error;
+              return s.openCopyRecovery(cached);
+            }
             db.close();
             s.stopAuth();
             s.check();
@@ -558,6 +643,15 @@ export class PersistentSession {
   }
   private async cloud(mode: 'startup' | 'manual' | 'automatic' | 'cache') {
     this.check();
+    if (this.activation.mode !== 'attached') {
+      const active = await readActivation(this.plain);
+      if (
+        active.mode !== this.activation.mode ||
+        active.account !== this.activation.account
+      )
+        throw inactive();
+      this.check();
+    }
     const automaticSync = mode === 'automatic';
     const cacheOnly =
       mode === 'cache' || (mode === 'startup' && !!this.accountService);
@@ -685,11 +779,13 @@ export class PersistentSession {
     request: (
       identity: ReturnType<PersistentSession['identity']>,
     ) => Promise<string>,
+    checkAction?: () => void,
   ) {
     const grant = this.grant;
     return this.lifecycle(async () => {
       await this.restorePausedCache();
-      const identity = this.identity(this.billingDatabase());
+      // Recheck the storage sample on dispatch, including after token renewal.
+      const identity = this.identity(this.billingDatabase(), checkAction);
       const current = this.grant;
       // A background status check may have returned an equivalent reservation
       // while Manage waited in the queue. Checkout still needs the exact quote.
@@ -857,10 +953,208 @@ export class PersistentSession {
     this.transportError = null;
     this.presentStatus();
   }
-  private async recoveryEngine() {
-    if (this.needsCacheReopen)
-      await this.lifecycle(() => this.restorePausedCache());
-    return this.engine;
+  private openCopyRecovery(repo: DexieRepository) {
+    this.check();
+    this.expiredRecovery = true;
+    this.copyConflict = true;
+    this.candidate = undefined;
+    this.bind(repo);
+    this.publish({
+      state: 'needs-sync',
+      lastConfirmed: null,
+      recoveries: 0,
+      readOnlyRecovery: true,
+      detail: null,
+    });
+    return this;
+  }
+
+  // Bind both reads and the later explicit decision to this exact account
+  // and repository. A signed-out SDK cache is readable only through the
+  // existing read-only startup recovery path.
+  private async copyBinding() {
+    const activation = this.activation;
+    const account = await copyAccount(this.plain, activation);
+    const repo = this.repo;
+    const cache = repo.db;
+    const attached = activation.mode === 'attached';
+    if (
+      !account ||
+      this.needsCacheReopen ||
+      this.closed ||
+      (attached &&
+        (repo.libraryId !== account ||
+          (!cache.cloud.currentUser.getValue().isLoggedIn &&
+            !this.expiredRecovery)))
+    )
+      throw inactive();
+    const verifyIdentity = attached
+      ? await cacheIdentity(cache, account)
+      : undefined;
+    const check = () => {
+      verifyIdentity?.();
+      if (
+        this.closed ||
+        !cache.isOpen() ||
+        this.repo !== repo ||
+        this.activation !== activation ||
+        (!attached && this.auth.state.phase !== 'signed-out')
+      )
+        throw inactive();
+    };
+    check();
+    return { plain: this.plain, cache, account, joining: this.joining, check };
+  }
+
+  private async prepareCopyRecovery(browser: boolean) {
+    if (!this.copyConflict) throw inactive();
+    const review = {};
+    this.review = review;
+    const binding = await this.copyBinding();
+    if (!this.expiredRecovery) await this.flush();
+    const check = () => {
+      binding.check();
+      if (this.review !== review || !this.copyConflict) throw inactive();
+    };
+    const active = this.activation;
+    const inspect = (proof?: Parameters<typeof inspectCopies>[1]) =>
+      this.lifecycle(() =>
+        this.writes(async () => {
+          check();
+          if (active.mode === 'attached')
+            return inspectCopies({ ...binding, check }, proof);
+          if (!active.cleanupNeeded) throw inactive();
+          // Only a user-requested export or archive can open the retained cache
+          // while signed out. Never construct transport or reuse this connection.
+          const cache = await this.cloud('cache');
+          try {
+            const identity = await cacheIdentity(cache, binding.account);
+            return await inspectCopies(
+              {
+                ...binding,
+                cache,
+                detached: active,
+                check() {
+                  check();
+                  identity();
+                },
+              },
+              proof,
+            );
+          } finally {
+            cache.close();
+            if (this.candidate === cache) this.candidate = undefined;
+          }
+        }),
+      );
+    const { copy, proof } = await inspect();
+    check();
+    const result = await exportCopies(
+      this.options.files,
+      browser,
+      recoveryChunks(copy),
+      check,
+    );
+    if (!result) return null;
+    check();
+    return {
+      ...result,
+      archive: async () => {
+        check();
+        if (!this.expiredRecovery) await this.flush();
+        await inspect(proof);
+        check();
+        this.review = undefined;
+        this.copyConflict = false;
+        this.copyResolved = true;
+        this.hasCopyArchives = !this.joining;
+        this.presentStatus();
+      },
+    };
+  }
+
+  private async exportCopyArchives(browser: boolean) {
+    const { check } = await this.copyBinding();
+    const activation = this.activation;
+    const keys = await copyArchives(this.plain, activation);
+    check();
+    return exportCopies(
+      this.options.files,
+      browser,
+      archiveChunks(this.plain, activation, keys),
+      check,
+    );
+  }
+
+  private readRecovery<T>(
+    read: (engine: SyncEngine, epoch: string) => Promise<T>,
+    displayed?: string,
+  ) {
+    const activation = this.activation;
+    const { libraryId, viewEpoch } = this.repo;
+    // A displayed overflow may describe a view that the editor cannot adopt.
+    // Otherwise bind the request to the durable pointer before entering the queue.
+    const pointer =
+      displayed !== undefined
+        ? Promise.resolve(displayed)
+        : this.needsCacheReopen
+          ? undefined
+          : this.repo.db.libraries.get(libraryId).then(
+              (row) => row?.epoch,
+              () => undefined,
+            );
+    return this.lifecycle(async () => {
+      const epoch = await pointer;
+      if (pointer && !epoch)
+        throw Error('The library is unavailable. Retry recovery.');
+      if (
+        this.closed ||
+        this.activation !== activation ||
+        this.repo.libraryId !== libraryId ||
+        (viewEpoch !== null && this.repo.viewEpoch !== viewEpoch)
+      )
+        throw inactive();
+      if (!this.needsCacheReopen) {
+        if (!epoch) throw inactive();
+        return read(this.engine, epoch);
+      }
+
+      // Recovery must remain available when a paused cache cannot pass normal
+      // adoption. Never start observers, publish this binding, or enable sync.
+      const { account, mode } = activation;
+      if (mode !== 'attached' || account !== libraryId) throw inactive();
+      const db = await this.cloud('cache');
+      let reader: SyncEngine | undefined;
+      try {
+        await this.requireUser(db, account);
+        this.check();
+        reader = new SyncEngine({
+          db,
+          repository: new DexieRepository(db, this.options.files, account),
+          files: this.options.files,
+          serialize: this.lifecycle,
+          onInvalidation: () => {},
+          confirmServer: false,
+          peerBuffers: async () => {
+            const buffers = await readPeerBuffers(this.plain, account, mode);
+            this.check();
+            return buffers;
+          },
+        });
+        // Without a displayed result or an open cache the first durable
+        // observation is here. The recovery read rechecks it transactionally.
+        const observed = epoch ?? (await db.libraries.get(libraryId))?.epoch;
+        if (!observed)
+          throw Error('The library is unavailable. Retry recovery.');
+        const result = await read(reader, observed);
+        this.check();
+        return result;
+      } finally {
+        reader?.close();
+        if (this.candidate === db) this.candidate = undefined;
+        db.close();
+      }
+    });
   }
   private async requestGrant(
     db: ScratchtreeDatabase,
@@ -971,7 +1265,7 @@ export class PersistentSession {
   }
   private async mark(next: Activation) {
     this.check();
-    await setActivation(this.plain, next);
+    await setActivation(this.plain, next, this.activation);
     this.activation = next;
   }
   private async prepare() {
@@ -1019,28 +1313,82 @@ export class PersistentSession {
       throw Error('Finish the previous sign-out before signing in.');
     return db.cloud;
   }
-  private async logoutCache(db: ScratchtreeDatabase) {
+  private async logoutCache(
+    db: ScratchtreeDatabase,
+    receipt: CacheCleanup | null,
+  ) {
     const timeout =
       'Previous sign-out still needs cleanup. Retry when connected.';
+    const account =
+      receipt?.account ?? (await copyAccount(this.plain, this.activation));
+    const verify = account ? await cacheIdentity(db, account) : undefined;
+    const tables = cacheTables(db);
+    // The pinned addon's public logout starts a nested read/write transaction
+    // on Dexie's vip connection. Keep the comparison and clear in that same
+    // transaction. Await the anonymous login observer only after it commits.
+    const { done } = await db.vip.transaction('rw', db.tables, async (tx) => {
+      const counts = await Promise.all(
+        tables.map((table) => tx.table(table.name).count()),
+      );
+      const empty = counts.every((count) => count === 0);
+      const signedIn = !!db.cloud.currentUser.getValue().isLoggedIn;
+      if (empty && !signedIn) return { done: Promise.resolve() };
+      // Login itself can trigger a pull before the application gets control.
+      // Never infer ownership from the current SDK identity alone.
+      if (!empty && !account) throw new CacheChanged();
+      if (receipt) {
+        if (
+          receipt.signedIn !== signedIn ||
+          receipt.epoch !==
+            ((await tx.table(db.libraries.name).get(receipt.account))?.epoch ??
+              null) ||
+          receipt.source !== (await cacheSource(db, tx, receipt.account))
+        )
+          throw new CacheChanged();
+      } else if (
+        !empty &&
+        (this.activation.mode === 'detached' ||
+          (await tx.table(db.drafts.name).count()) ||
+          (await tx.table(db.pending.name).count()) ||
+          (await tx.table(db.recovery.name).count()) ||
+          (await tx
+            .table(db.device.name)
+            .where('key')
+            .startsWith(LOCAL_INPUT_PREFIX)
+            .count()) ||
+          (await tx
+            .table(db.device.name)
+            .where('key')
+            .startsWith('draft-recovery:[')
+            .count()) ||
+          (await tx
+            .table(db.device.name)
+            .where('key')
+            .startsWith('raw-buffer:')
+            .count()))
+      ) {
+        // Earlier builds could leave an interrupted sign-out without a proof.
+        throw new CacheChanged();
+      }
+      if (!receipt && account && !empty) {
+        // A partial first pull has no active library to compare against.
+        // Require the reviewed archive before clearing these shared rows.
+        const copy = await inspectCache(db, tx, account);
+        if (copy.partialPull) throw new CacheChanged();
+      }
+      this.check();
+      verify?.();
+      const done = db.cloud.logout({ force: true });
+      // An abort can reject both the outer transaction and the SDK promise.
+      void done.catch(() => {});
+      return { done };
+    });
     if (db.cloud.options?.databaseUrl) {
-      await this.bound(db.cloud.logout({ force: true }), timeout);
+      await this.bound(done, timeout);
       return;
     }
-    // The pinned SDK clears its credentials and cache atomically, then waits
-    // for an anonymous pull. Observe the committed local logout without
-    // opening a URL that could replay writes from a paused account.
-    const tables = [
-      db.libraries,
-      db.notes,
-      db.orders,
-      db.purges,
-      db.witnesses,
-      db.drafts,
-      db.undo,
-      db.pending,
-      db.recovery,
-      db.device,
-    ];
+    // A cache-only logout can clear successfully and then wait for a pull.
+    // Observe its durable result without opening transport.
     let stop = () => {};
     const cleared = new Promise<void>((resolve, reject) => {
       let anonymous = !db.cloud.currentUser.getValue().isLoggedIn,
@@ -1069,7 +1417,7 @@ export class PersistentSession {
       };
     });
     try {
-      const logout = db.cloud.logout({ force: true }).then(() => cleared);
+      const logout = done.then(() => cleared);
       await this.bound(Promise.race([logout, cleared]), timeout);
     } finally {
       stop();
@@ -1086,10 +1434,59 @@ export class PersistentSession {
       ? this.candidate
       : await this.cloud(this.accountService ? 'cache' : 'manual');
     try {
-      await this.logoutCache(db);
+      const active = this.activation;
+      const receipt = await cleanupReceipt(this.plain, active);
+      if (
+        active.mode === 'local' &&
+        !receipt &&
+        !(await copyAccount(this.plain, active)) &&
+        db.cloud.currentUser.getValue().isLoggedIn
+      ) {
+        // A process may have stopped after the first SDK pull and before
+        // finishSignIn. Recover only a verified private library binding.
+        const account = await this.requireUser(db, null);
+        const check = await cacheIdentity(db, account, true);
+        const matched = await db.transaction(
+          'r',
+          cacheTables(db),
+          async (tx) => (await inspectCache(db, tx, account)).verifiedCandidate,
+        );
+        check();
+        this.check();
+        if (matched) await bindCandidate(this.plain, account);
+        check();
+      }
+      this.check();
+      await this.logoutCache(db, receipt);
       if (db.cloud.currentUser.getValue().isLoggedIn)
         throw Error('Sign-out has not finished.');
-      await this.mark({ ...this.activation, cleanupNeeded: false });
+      const next = { ...active, cleanupNeeded: false };
+      await this.plain.transaction('rw', this.plain.device, async () => {
+        this.check();
+        if (
+          this.activation !== active ||
+          JSON.stringify(await cleanupReceipt(this.plain, active)) !==
+            JSON.stringify(receipt)
+        )
+          throw inactive();
+        await setActivation(this.plain, next, active);
+        if (receipt) await this.plain.device.delete(cacheCleanupKey);
+      });
+      this.activation = next;
+      if (next.mode === 'local') this.hasCopyArchives = false;
+      this.copyConflict = false;
+      this.copyResolved = false;
+      this.presentStatus();
+    } catch (error) {
+      if (
+        error instanceof CacheChanged &&
+        (await copyAccount(this.plain, this.activation))
+      ) {
+        this.copyConflict = true;
+        this.copyResolved = false;
+        this.presentStatus();
+      }
+      throw error;
     } finally {
       db.close();
       this.candidate = undefined;
@@ -1128,8 +1525,29 @@ export class PersistentSession {
       if (this.activation.mode === 'attached') {
         await this.writes(async () => {
           if (this.repo !== leaving) throw inactive();
-          const t = await leaving.readTransfer();
-          const a = await detach(this.plain, t, this.activation.account!);
+          const check = await cacheIdentity(
+            leaving.db,
+            this.activation.account!,
+          );
+          const t = await leaving.readTransfer(true);
+          let a: Activation;
+          try {
+            a = await leaving.detachCache(
+              this.plain,
+              t,
+              this.activation,
+              check,
+            );
+          } catch (error) {
+            if (error instanceof LocalCopyConflict) {
+              this.copyConflict = true;
+              this.copyResolved = false;
+              this.presentStatus();
+            }
+            throw error;
+          }
+          this.copyConflict = false;
+          this.copyResolved = false;
           this.activation = a;
           this.automatic = false;
           this.candidate = leaving.db;
@@ -1150,7 +1568,7 @@ export class PersistentSession {
     // The durable detached marker is authoritative even if a later view refresh needs retry.
     void this.refreshController().catch(() =>
       this.publish({
-        ...this.syncState,
+        ...this.receiptState,
         detail: 'Refresh your local notes to continue.',
       }),
     );
@@ -1169,6 +1587,11 @@ export class PersistentSession {
       if (!db?.isOpen())
         db = await this.cloud(this.accountService ? 'cache' : 'manual');
       const account = await this.requireUser(db, this.activation.account);
+      if (this.activation.mode === 'local') {
+        const check = await cacheIdentity(db, account, true);
+        await bindCandidate(this.plain, account);
+        check();
+      }
       await this.checkAccess(db, account);
       // Reopen after the first authenticated sync. Fresh services learn public primary-key
       // metadata on a real subsequent write; a no-change sync cannot register that schema.
@@ -1176,6 +1599,11 @@ export class PersistentSession {
       this.candidate = undefined;
       db = await this.cloud('manual');
       await this.requireUser(db, account);
+      const identity = await cacheIdentity(db, account, true);
+      const check = () => {
+        this.check();
+        identity();
+      };
       await this.bound(
         db.cloud.sync({ purpose: 'pull', wait: true }),
         'Could not retrieve synced notes. Retry when connected.',
@@ -1183,6 +1611,7 @@ export class PersistentSession {
       const localRepo = this.repo;
       const outcome = await this.writes(async () => {
         this.check();
+        check();
         if (this.repo !== localRepo) throw inactive();
         const local = await localRepo.readTransfer(),
           pointer = await db.libraries.get(account);
@@ -1190,8 +1619,39 @@ export class PersistentSession {
         let remote = null;
         if (pointer) {
           await repo.loadWorkspace();
-          remote = await repo.readTransfer();
+          remote = await repo.readTransfer(true);
         }
+        const expectedCache =
+          remote?.cacheSource ??
+          (await db.transaction('r', cacheTables(db), async (tx) => {
+            if (await db.libraries.get(account)) throw new CacheChanged();
+            // A first pull can bring shared rows before their active pointer.
+            // Keep the original library until a retry can identify the peer's
+            // library and request merge consent, or recovery archives the copy.
+            const copy = await inspectCache(db, tx, account);
+            if (copy.partialPull)
+              throw Error(
+                'The synced library is incomplete. Your local notes are unchanged. Retry sync in a moment.',
+              );
+            return copy.source;
+          }));
+        // A newly pulled account should contain shared data only. Never
+        // overwrite a previously active editor's unresolved local branches.
+        if (
+          (await db.drafts.count()) ||
+          (await db.pending.count()) ||
+          (await db.recovery.count()) ||
+          (await db.device
+            .where('key')
+            .startsWith(LOCAL_INPUT_PREFIX)
+            .count()) ||
+          (await db.device
+            .where('key')
+            .startsWith('draft-recovery:[')
+            .count()) ||
+          (await db.device.where('key').startsWith('raw-buffer:').count())
+        )
+          throw new CacheChanged();
         const preview = {
           localNotes: local.backup.library.items.length,
           cloudNotes: remote?.backup.library.items.length ?? 0,
@@ -1215,35 +1675,55 @@ export class PersistentSession {
             remote.epoch,
             remote.backup.library,
           ]);
+          check();
           if (!consented || signature !== this.join) {
             this.join = signature;
             return { preview };
           }
           await this.options.files.writeSafety(JSON.stringify(local.backup));
         }
-        const { transfer, admitted } = reconcileTransfer(
+        check();
+        const { transfer, admitted, seeded } = reconcileTransfer(
           local,
           remote,
           this.activation.baseline,
           account,
         );
-        await repo.adoptTransfer(
-          remote
-            ? { epoch: remote.epoch, library: remote.backup.library }
-            : null,
-          transfer,
-          // Fresh seeding writes the complete captured snapshot. Any remaining
-          // never-bound intents lacked a proven local completion at startup.
-          this.activation.mode === 'local' ? [] : admitted,
-        );
-        // Both stores are durable here. Only the final plain marker permits future attached opens.
-        await this.mark({
+        if (seeded && this.options.guardStagingSeed)
+          checkStagingSeed(account, transfer);
+        const installCache = (handoff?: Handoff) =>
+          repo.adoptTransfer(
+            remote
+              ? { epoch: remote.epoch, library: remote.backup.library }
+              : null,
+            transfer,
+            // Fresh seeding writes the complete captured snapshot. Any remaining
+            // never-bound intents lacked a proven local completion at startup.
+            this.activation.mode === 'local' ? [] : admitted,
+            handoff,
+            check,
+            expectedCache,
+          );
+        // Only the final plain marker permits future attached opens.
+        this.check();
+        const attached: Activation = {
           version: 1,
           mode: 'attached',
           cleanupNeeded: false,
           account,
           baseline: null,
-        });
+        };
+        await localRepo.finishTransfer(
+          local,
+          attached,
+          db,
+          transfer.epoch,
+          installCache,
+          check,
+          this.activation,
+        );
+        this.activation = attached;
+        check();
         this.candidate = undefined;
         this.adoptView(repo, local.epoch);
         this.join = null;
@@ -1311,6 +1791,11 @@ export class PersistentSession {
         this.candidate = undefined;
         old.close();
       });
+      // A cold cache may already be visible when automatic transport opens.
+      // Refresh its page against the new binding even if no rows changed.
+      // A sign-in adoption has its own awaited refresh outside the lifecycle.
+      if (this.options.present && !this.priorEpoch && this.controller)
+        void this.refreshController().catch(() => this.presentStatus());
     } catch (error) {
       db.close();
       this.candidate = undefined;
@@ -1360,22 +1845,73 @@ export class PersistentSession {
   // Reopening transport serves the same view, including any unfinished controller preservation.
   private bind(repo: DexieRepository) {
     this.engine?.close();
+    repo.bindMetadataAttempts(this.metadataAttempts);
     this.repo = repo;
     if (this.automatic || this.activation.mode !== 'attached') {
       this.paused = false;
       this.transportError = null;
     }
-    const account = this.activation.account;
+    const { account, mode } = this.activation;
     const subject = this.automatic
       ? repo.db.cloud.currentUser.getValue().userId
       : undefined;
+    this.stopPeerRecovery?.();
+    this.peerRecoveries = 0;
+    this.hasCopyArchives = false;
+    const peerRecovery = liveQuery(() =>
+      Promise.all([
+        countPeerBuffers(this.plain, account),
+        copyAccount(this.plain, this.activation).then((owner) =>
+          countCopyArchives(this.plain, owner),
+        ),
+      ]),
+    ).subscribe({
+      next: ([count, archives]) => {
+        if (
+          this.closed ||
+          this.repo !== repo ||
+          (count === this.peerRecoveries && this.hasCopyArchives === !!archives)
+        )
+          return;
+        this.peerRecoveries = count;
+        this.hasCopyArchives = !!archives;
+        this.presentStatus();
+      },
+      error: () => {
+        if (!this.closed && this.repo === repo)
+          this.publish({
+            ...this.receiptState,
+            state: 'needs-sync',
+            detail: 'Reopen Scratchtree to check local recovery.',
+          });
+      },
+    });
+    this.stopPeerRecovery = () => peerRecovery.unsubscribe();
     this.engine = new SyncEngine({
       repository: repo,
+      peerBuffers: () => readPeerBuffers(this.plain, account, mode),
       db: repo.db,
       files: this.options.files,
       fetch: this.options.fetch,
       serialize: this.lifecycle,
       confirmServer: this.automatic,
+      // A cold oversized cache cannot complete a transport rebind. Allow
+      // user-scoped recovery reads only while this binding still has access.
+      overflowDatabaseUrl: () => {
+        if (
+          this.closed ||
+          this.repo !== repo ||
+          this.expiredRecovery ||
+          this.activation.mode !== 'attached' ||
+          this.activation.account !== repo.libraryId ||
+          this.auth.state.phase !== 'signed-in' ||
+          !this.auth.state.authenticated ||
+          (this.accountService && !this.grant?.canSync) ||
+          (this.grantDeadline !== undefined && Date.now() >= this.grantDeadline)
+        )
+          throw new OverflowReviewError('access');
+        return this.options.databaseUrl;
+      },
       pullOnResume:
         this.automatic && account && subject
           ? async () => {
@@ -1401,23 +1937,60 @@ export class PersistentSession {
               ? this.confirmAccess(repo, epoch, signal)
               : undefined
         : undefined,
+      refreshLocal:
+        this.activation.mode === 'local'
+          ? async () => {
+              if (!this.controller || this.repo !== repo || this.closed)
+                return false;
+              return this.controller.refreshFromRepository();
+            }
+          : undefined,
       onInvalidation: () => {
         if (this.repo === repo && !this.closed)
           void this.refreshController().catch(() => {});
       },
     });
-    this.engine.subscribe((s) => this.publish(s));
+    this.engine.subscribe((s) => {
+      if (this.repo === repo && !this.closed) this.publish(s);
+    });
     if (!this.expiredRecovery) this.engine.start();
+  }
+  // A replacement can reach the controller before the next confirmation turn.
+  private checkStorageEpoch() {
+    if (
+      this.receiptState.confirmedStorage &&
+      this.repo.viewEpoch !== this.receiptState.confirmedStorage.epoch
+    )
+      this.publish(this.receiptState);
   }
   private publish(s: SyncState) {
     // A transport-only rebind can reopen the same library. Rotate the
     // observer scope only when the validated library actually changes.
     const epoch = this.repo.viewEpoch;
-    if (epoch && epoch !== this.statusEpoch) {
+    const account =
+      this.activation.mode === 'attached'
+        ? (this.activation.account ?? undefined)
+        : undefined;
+    const sameOwner =
+      !!account && account === this.statusAccount && epoch === this.statusEpoch;
+    if (
+      (epoch && epoch !== this.statusEpoch) ||
+      account !== this.statusAccount
+    ) {
+      this.statusAccount = account;
       this.statusScope = {};
-      this.statusEpoch = epoch;
+      this.statusEpoch = epoch ?? undefined;
     }
-    this.receiptState = { ...s, scope: this.statusScope };
+    this.receiptState = {
+      ...s,
+      scope: this.statusScope,
+      confirmedStorage:
+        account && s.confirmedStorage?.epoch === epoch
+          ? s.confirmedStorage
+          : sameOwner
+            ? this.receiptState.confirmedStorage
+            : undefined,
+    };
     this.presentStatus();
   }
   private presentStatus() {
@@ -1462,6 +2035,20 @@ export class PersistentSession {
               detail: this.transportError,
             }
           : this.receiptState;
+    if (this.peerRecoveries)
+      this.syncState = {
+        ...this.syncState,
+        recoveries: this.receiptState.recoveries + this.peerRecoveries,
+      };
+    if (this.hasCopyArchives && !this.joining)
+      this.syncState = { ...this.syncState, hasCopyArchives: true };
+    if (this.copyConflict || this.copyResolved)
+      this.syncState = {
+        ...this.syncState,
+        copyConflict: this.copyConflict,
+        copyResolved: this.copyResolved,
+        detachedCopy: this.activation.mode !== 'attached',
+      };
     for (const f of this.listeners) f(this.syncState);
   }
   private async refreshController() {
@@ -1475,8 +2062,22 @@ export class PersistentSession {
   private refresh(buffers: RemoteBuffer[]) {
     if (this.expiredRecovery) return Promise.reject(inactive());
     const repo = this.repo;
+    const activation = this.activation;
     return this.writes(async () => {
-      if (this.repo !== repo || this.closed) throw inactive();
+      if (this.closed) throw inactive();
+      if (this.repo !== repo) {
+        if (
+          this.options.present &&
+          activation === this.activation &&
+          activation.mode === 'attached' &&
+          !this.priorEpoch &&
+          repo.viewEpoch &&
+          this.repo.viewEpoch === repo.viewEpoch &&
+          this.repo.libraryId === repo.libraryId
+        )
+          throw new RefreshRebound('Transport changed before refresh.');
+        throw inactive();
+      }
       const generation = this.controller?.state.cacheGeneration;
       if (this.preservingSwitch?.generation !== generation)
         this.preservingSwitch = undefined;
@@ -1497,6 +2098,7 @@ export class PersistentSession {
         await repo.archiveSwitchedBuffers(retired, old);
       // Repository handles ordinary origin labels and cross-epoch remote changes.
       const result = await repo.refreshFromRemote(remaining);
+      this.checkStorageEpoch();
       if (switched) {
         result.replaced = true;
         result.originEpoch = switched;
@@ -1510,7 +2112,9 @@ export class PersistentSession {
   close() {
     if (this.closed) return;
     this.closed = true;
+    if (this.options.present) this.repository.workspaceIndex?.dispose();
     this.stopAuth();
+    this.stopPeerRecovery?.();
     clearTimeout(this.grantTimer);
     clearTimeout(this.paymentTimer);
     this.grantListeners.clear();

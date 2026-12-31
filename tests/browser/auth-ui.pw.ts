@@ -207,13 +207,14 @@ test('footer order, themes, focus trap, and screenshots', async ({ page }) => {
     'Restore backup',
     'Undo',
     'Redo',
+    'View Storage',
     'Sign in / sign up',
   ];
   await expect(footerButtons).toHaveCount(names.length);
   for (const [index, name] of names.entries()) {
     await expect(footerButtons.nth(index)).toHaveAccessibleName(name);
   }
-  await expect(nav.locator('.auth-footer')).toHaveCSS(
+  await expect(nav.locator('.auth-footer').last()).toHaveCSS(
     'border-top-width',
     '1px',
   );
@@ -648,9 +649,14 @@ test('raw recovery inspects exact matching-prefix sources before removing the ch
     .click();
   expect(
     await page.evaluate(() => (window as any).authUiFixture.lastPurge()),
-  ).toEqual({
+  ).toMatchObject({
     epoch: 'captured-epoch',
-    ids: ['00000000-0000-4000-8000-000000000002'],
+    rows: [
+      {
+        id: '00000000-0000-4000-8000-000000000002',
+        markdown: '# Same heading\n' + 'x'.repeat(180) + '\nSecond unique body',
+      },
+    ],
   });
 });
 
@@ -917,6 +923,34 @@ test('staging verifies email before announcing that sync setup is complete', asy
   ).toBeVisible();
 });
 
+test('a refused staging upload announces the error and offers retry or cancellation', async ({
+  page,
+}) => {
+  await page.goto('/?fixture&authFixture=staging');
+  await page.getByRole('button', { name: 'Sign in', exact: true }).click();
+  await page.evaluate(() => {
+    (window as any).authUiFixture.setAuth({
+      phase: 'syncing',
+      authenticated: true,
+      open: true,
+      canCancel: true,
+      error:
+        'This first upload is too large for staging. Your notes are still on this device. Choose Cancel sync setup to keep working locally.',
+    });
+  });
+  const dialog = page.getByRole('dialog');
+  await expect(dialog.getByRole('alert')).toContainText('first upload');
+  await expect(
+    dialog.getByRole('button', { name: 'Retry sync' }),
+  ).toBeFocused();
+  await expect(
+    dialog.getByRole('button', { name: 'Cancel sync setup' }),
+  ).toBeEnabled();
+  await expect(dialog.getByRole('status')).toHaveText(
+    'Email verified. Sync setup is paused.',
+  );
+});
+
 test('a paused staged account keeps billing reachable', async ({ page }) => {
   await page.goto('/?fixture&authFixture=staging');
   await page.getByRole('button', { name: 'Sign in', exact: true }).waitFor();
@@ -1065,6 +1099,134 @@ async function accountDialog(
   await page.getByRole('button', { name: 'Sync account' }).click();
   return page.getByRole('dialog', { name: 'Sync account' });
 }
+
+test('purchase preflight explains the shared storage allowance', async ({
+  page,
+}) => {
+  const dialog = await accountDialog(page, { offer: 'standard-monthly' });
+  await expect(dialog.getByText(/32 MB of storage/)).toContainText(
+    'plus 4 MB free with no expiry',
+  );
+  await expect(dialog.getByText(/Markdown in Trash counts/)).toBeVisible();
+});
+
+test('purchase preflight blocks excess saved Markdown in Trash and allows the exact limit', async ({
+  page,
+}) => {
+  const dialog = await accountDialog(page, { offer: 'generous-annual' });
+  const checkout = dialog.getByRole('button', {
+    name: 'Checkout · US$20/year',
+  });
+  await page.evaluate(() =>
+    (window as any).authUiFixture.setStorageUsage(36_000_002, 2),
+  );
+  await expect(dialog.getByText(/Free at least 2 bytes/)).toBeVisible();
+  await expect(dialog.getByText(/keep writing locally/)).toBeVisible();
+  await expect(checkout).toBeDisabled();
+  await expect(
+    dialog.getByRole('button', { name: 'Manage billing' }),
+  ).toBeEnabled();
+  await expect(
+    dialog.getByRole('button', { name: 'Open checkout in browser' }),
+  ).toHaveCount(0);
+  await dialog.getByRole('button', { name: 'Close', exact: true }).click();
+  const composer = page.getByRole('textbox', { name: 'New note Markdown' });
+  await composer.fill('I can keep working locally.');
+  await expect(composer).toHaveText('I can keep working locally.');
+
+  await page.evaluate(() =>
+    (window as any).authUiFixture.setStorageUsage(36_000_000),
+  );
+  await page.getByRole('button', { name: 'Sync account' }).click();
+  await expect(dialog.getByText(/Free at least/)).toHaveCount(0);
+  await expect(checkout).toBeEnabled();
+  await checkout.click();
+  await page.evaluate(() => {
+    window.open = (url) => {
+      document.body.dataset.openedCheckout = String(url);
+      return null;
+    };
+  });
+  await dialog
+    .getByRole('button', { name: 'Open checkout in browser' })
+    .click();
+  await expect(page.locator('body')).toHaveAttribute(
+    'data-opened-checkout',
+    'https://account.example.invalid/payments/#synthetic',
+  );
+});
+
+test('purchase preflight blocks early checkout while usage is unavailable', async ({
+  page,
+}) => {
+  const end = '2027-01-02T12:00:00Z';
+  const dialog = await accountDialog(page, {
+    state: 'trial',
+    canSync: true,
+    trialEndsAt: end,
+    accessUntil: end,
+    canManage: false,
+    canCheckout: false,
+    canSubscribeEarly: true,
+    offer: null,
+  });
+  await dialog.getByText('Sync plans and pricing').click();
+  await dialog.getByRole('radio', { name: 'Generous, US$20 annually' }).check();
+  const checkout = dialog.getByRole('button', { name: /Subscribe early/ });
+  await expect(checkout).toBeEnabled();
+  await page.evaluate(() =>
+    (window as any).authUiFixture.setStorageUsage(undefined),
+  );
+  await expect(
+    dialog.getByText(/can’t check your saved Markdown/),
+  ).toBeVisible();
+  await expect(checkout).toBeDisabled();
+  await expect(
+    dialog.getByRole('button', { name: 'Open checkout in browser' }),
+  ).toHaveCount(0);
+});
+
+test('purchase preflight discards delayed and prepared checkout links when storage changes', async ({
+  page,
+}) => {
+  const dialog = await accountDialog(page, { offer: 'generous-annual' });
+  const checkout = dialog.getByRole('button', {
+    name: 'Checkout · US$20/year',
+  });
+  const open = dialog.getByRole('button', { name: 'Open checkout in browser' });
+  await page.evaluate(() =>
+    (window as any).authUiFixture.setStorageUsage(36_000_000),
+  );
+  await page.evaluate(() => (window as any).authUiFixture.delayBilling());
+  await checkout.click();
+  await expect(dialog.getByRole('status')).toContainText('Preparing');
+  await page.evaluate(() =>
+    (window as any).authUiFixture.setStorageUsage(36_000_002),
+  );
+  await expect(dialog.getByText(/Free at least 2 bytes/)).toBeVisible();
+  await page.evaluate(() =>
+    (window as any).authUiFixture.setStorageUsage(36_000_000),
+  );
+  await expect(dialog.getByText(/Free at least/)).toHaveCount(0);
+  await page.evaluate(() => (window as any).authUiFixture.finishBilling());
+  await expect(checkout).toBeEnabled();
+  await expect(open).toHaveCount(0);
+
+  await checkout.click();
+  await expect(open).toBeFocused();
+  await page.evaluate(() =>
+    (window as any).authUiFixture.setStorageUsage(36_000_002),
+  );
+  await expect(open).toHaveCount(0);
+  await expect(checkout).toBeDisabled();
+  await expect(
+    dialog.getByRole('heading', { name: 'Sync account' }),
+  ).toBeFocused();
+  await expect(
+    dialog.getByRole('button', { name: 'Manage billing' }),
+  ).toBeEnabled();
+});
+
 test('a card-free trial shows prices without authorizing an immediate payment', async ({
   page,
 }) => {

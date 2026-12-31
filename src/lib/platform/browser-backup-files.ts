@@ -1,27 +1,51 @@
 import { MAX_ENVELOPE } from '../domain/notes';
 import type { ScratchtreeDatabase } from '../sync/database';
+import type { BackupExport } from './workspace';
 import type { BackupFiles } from './backup-files';
 
 const safetyKey = 'browser-restore-safety';
 
 interface PreparedDownload {
-  kind: 'backup' | 'previous' | 'recovery';
+  kind: BackupExport | 'oldest' | 'recovery';
   filename: string;
   url: string;
 }
 
 export interface BrowserBackupState {
   download: PreparedDownload | null;
+  overflowRecovery?: PreparedDownload;
+  retryInterruptedCheck?: () => Promise<void>;
+  exportInterrupted?: () => Promise<string | null>;
   hasPreviousNotes: boolean;
+  cleanupPending?: boolean;
+  replacement?: { conflict: boolean; dismiss(): Promise<void> };
+  oldest?: {
+    token: string;
+    items: number;
+    retiredAt: number;
+    export(): Promise<string | null>;
+    remove(saved: File): Promise<void>;
+  };
 }
 
-export interface BrowserBackupFiles extends BackupFiles {
+export interface BrowserBackupControls extends BackupFiles {
+  readonly accept?: string;
+  readonly writesDirectly?: boolean;
+  /** Discard any prior portable result before the new export's save checkpoint. */
+  beginV8Export?(): void;
   stageRestoreFile(file: File): Promise<void>;
   discardRestoreFile(): void;
-  preparePreviousNotesDownload(): Promise<void>;
   subscribe(listener: (state: BrowserBackupState) => void): () => void;
   dispose(): void;
 }
+
+// Small safety files can be prepared on open. Streaming profiles only
+// discover availability here and export through the repository on request.
+export type BrowserBackupFiles = BrowserBackupControls &
+  (
+    | { preparePreviousNotesDownload(): Promise<void> }
+    | { discoverPreviousNotes(): Promise<void> }
+  );
 
 export function createBrowserBackupFiles(
   db: ScratchtreeDatabase,
@@ -35,11 +59,19 @@ export function createBrowserBackupFiles(
   function publish(next: BrowserBackupState) {
     if (state.download && state.download !== next.download)
       URL.revokeObjectURL(state.download.url);
+    if (
+      state.overflowRecovery &&
+      next.overflowRecovery !== state.overflowRecovery
+    )
+      URL.revokeObjectURL(state.overflowRecovery.url);
     state = next;
     for (const listener of listeners) listener(state);
   }
 
-  function prepare(parts: BlobPart[], kind: PreparedDownload['kind']) {
+  function prepare(
+    parts: BlobPart[],
+    kind: 'backup' | 'previous' | 'recovery',
+  ) {
     const filename = {
       backup: 'scratchtree-backup.json',
       previous: 'scratchtree-previous-notes.json',
@@ -77,7 +109,31 @@ export function createBrowserBackupFiles(
       if (disposed) return null;
       downloadRequest++;
       const download = prepare([text], 'backup');
-      publish({ ...state, download });
+      publish({ hasPreviousNotes: state.hasPreviousNotes, download });
+      return download.filename;
+    },
+    async chooseBackupAndRecovery(text, chunks) {
+      if (disposed) return null;
+      const request = ++downloadRequest;
+      const parts: string[] = [];
+      for await (const chunk of chunks) {
+        if (disposed || request !== downloadRequest) return null;
+        parts.push(chunk);
+      }
+      if (disposed || request !== downloadRequest) return null;
+      const download = prepare([text], 'backup');
+      let overflowRecovery: PreparedDownload;
+      try {
+        overflowRecovery = prepare(parts, 'recovery');
+      } catch (error) {
+        URL.revokeObjectURL(download.url);
+        throw error;
+      }
+      publish({
+        hasPreviousNotes: state.hasPreviousNotes,
+        download,
+        overflowRecovery,
+      });
       return download.filename;
     },
     async chooseRecoveryWrite(chunks) {
@@ -90,7 +146,7 @@ export function createBrowserBackupFiles(
       }
       if (disposed || request !== downloadRequest) return null;
       const download = prepare(parts, 'recovery');
-      publish({ ...state, download });
+      publish({ hasPreviousNotes: state.hasPreviousNotes, download });
       return download.filename;
     },
     async writeSafety(text) {

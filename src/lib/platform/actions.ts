@@ -15,11 +15,14 @@ export async function openExternal(source: string): Promise<void> {
   else window.open(url, '_blank', 'noopener,noreferrer');
 }
 
-/** Export only the rejected paste, independently of library backup limits. */
-export async function saveMarkdown(text: string): Promise<boolean> {
+/** Export a single source independently of library backup limits. */
+export async function saveMarkdown(
+  text: string,
+  purpose: 'paste' | 'recovery' = 'paste',
+): Promise<boolean> {
   if (isTauri()) return invoke<boolean>('save_markdown', { text });
   const link = document.createElement('a');
-  link.download = 'scratchtree-paste.md';
+  link.download = 'scratchtree-' + purpose + '.md';
   const url = URL.createObjectURL(
     new Blob([text], { type: 'text/markdown;charset=utf-8' }),
   );

@@ -14,7 +14,21 @@ const code = ts.transpileModule(
   },
 ).outputText;
 for (const scenario of [
+  'window-first-seed-lost',
+  'window-first-seed-purged',
+  'window-unpublished-retry',
+  'window-unpublished-cancel',
+  'window-large-seed',
+  'window-large-seed-empty',
+  'window-capture',
+  'window-rejoin',
+  'window-rebind',
   'cold',
+  'local-observer',
+  'local-stalled-writer',
+  'local-peer-recovery',
+  'peer-late-source',
+  'peer-cancelled-join',
   'staging-access',
   'foreground-focus',
   'foreground-visible',
@@ -56,9 +70,12 @@ for (const scenario of [
   'local-recovery-preference-failure',
   'transport-replacement',
   'local-journal-cap',
+  'expired-retired-purge',
   'expired-overflow',
   'expired-token-overflow',
   'ordinary-export',
+  'queued-recovery-export',
+  'paused-raw-recovery',
   'queued-retry-complete',
   'queued-retry-interrupted',
   'switch-preservation',
@@ -67,9 +84,28 @@ for (const scenario of [
   'ordinary-refresh-capacity',
   'detach',
   'rejoin',
+  'rejoin-late-draft',
+  'rejoin-no-marker',
+  'rejoin-interrupted',
   'barrier',
   'join',
   'changed-join',
+  'join-peer',
+  'join-foreign-safety',
+  'join-cache-draft',
+  'join-cache-no-pointer',
+  'login-interrupted-account',
+  'login-interrupted-tagged',
+  'login-interrupted-ambiguous',
+  'join-interrupted',
+  'join-older-writer',
+  'join-older-favorites',
+  'join-late-draft',
+  'join-late-expired',
+  'join-cancelled',
+  'join-cancelled-cleanup',
+  'join-missing',
+  'stale-prepare',
   'join-conflicts',
   'join-purge-conflict',
   'epoch',
@@ -88,6 +124,13 @@ for (const scenario of [
   'transport-retry',
   'creation',
   'expired-cold',
+  'cache-race-live',
+  'cache-race-expired',
+  'cache-race-before-logout',
+  'cache-race-cleanup',
+  'cache-race-cleanup-account',
+  'cache-race-new-epoch',
+  'cache-race-expired-cleanup',
   'purge-times',
   'stale-purge',
   'late-buffer',
@@ -137,10 +180,25 @@ test('managed disposable persistent Session lifecycle', async ({
     'Explicit disposable session gate',
   );
   test.setTimeout(180000);
+  const trace = test.info().project.use.trace;
+  if (trace && trace !== 'off')
+    throw Error('Disable tracing for the disposable hosted fixture.');
   const config = JSON.parse(
     readFileSync(process.env.SCRATCHTREE_SESSION_CONFIG!, 'utf8'),
   );
-  const { databaseUrl, demoEmail } = config;
+  const { databaseUrl, demoEmail, attachedConflict = false } = config;
+  // Reserve the empty identity for this runner alone. A separately supplied
+  // identity guards against accidentally loading another account's config.
+  // Keep account values out of failure messages.
+  if (
+    demoEmail !== process.env.SCRATCHTREE_SESSION_DEMO ||
+    typeof attachedConflict !== 'boolean' ||
+    test.info().retry !== 0 ||
+    test.info().project.repeatEach !== 1
+  )
+    throw Error(
+      'Supply the authorized disposable Session identity for one run.',
+    );
   if (
     databaseUrl !== 'https://zjf0aymuw.dexie.cloud' ||
     typeof demoEmail !== 'string' ||
@@ -170,7 +228,7 @@ test('managed disposable persistent Session lifecycle', async ({
     });
   }).toPass();
   const result = await page.evaluate(
-    async ({ src, databaseUrl, demoEmail }) => {
+    async ({ src, databaseUrl, demoEmail, attachedConflict }) => {
       const url = URL.createObjectURL(
         new Blob([src.replaceAll('../../src/', location.origin + '/src/')], {
           type: 'text/javascript',
@@ -179,12 +237,13 @@ test('managed disposable persistent Session lifecycle', async ({
       try {
         return await (
           await import(/* @vite-ignore */ url)
-        ).run({ databaseUrl, demoEmail });
+        ).run({ databaseUrl, demoEmail, attachedConflict });
       } finally {
         URL.revokeObjectURL(url);
       }
     },
-    { src, databaseUrl, demoEmail },
+    { src, databaseUrl, demoEmail, attachedConflict },
   );
   expect(result.twoClients && result.itemsRemoved).toBe(true);
+  expect(result.attachedConflict).toBe(attachedConflict);
 });

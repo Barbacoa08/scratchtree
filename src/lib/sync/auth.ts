@@ -331,17 +331,28 @@ export class CloudAuthController implements AuthPort {
     attempt.prompt.onSubmit({ otp: code.trim() });
     await ready;
   }
-  private async finish(attempt?: Attempt) {
+  private async finish(attempt?: Attempt, restart?: AuthHost['finishSignIn']) {
     if (this.finishing) return;
     this.finishing = true;
     try {
-      const join = await this.host.finishSignIn();
-      if (attempt && !this.current(attempt)) return;
+      const join = await (restart ? restart() : this.host.finishSignIn());
+      if (
+        (restart && !this.state.restartingSetup) ||
+        (attempt && !this.current(attempt))
+      )
+        return;
       if (join)
-        this.patch({ join, phase: 'syncing', error: null, canCancel: true });
+        this.patch({
+          join,
+          phase: 'syncing',
+          error: null,
+          canCancel: true,
+          restartingSetup: false,
+        });
       else
         this.patch({
           join: null,
+          restartingSetup: false,
           phase: 'signed-in',
           authenticated: true,
           open: false,
@@ -349,9 +360,13 @@ export class CloudAuthController implements AuthPort {
           canCancel: true,
         });
     } catch (error) {
-      if (!attempt || this.current(attempt))
+      if (
+        (!restart || this.state.restartingSetup) &&
+        (!attempt || this.current(attempt))
+      )
         this.patch({
           phase: 'syncing',
+          restartingSetup: false,
           error: message(error),
           canCancel: true,
         });
@@ -359,7 +374,7 @@ export class CloudAuthController implements AuthPort {
       this.finishing = false;
     }
   }
-  async retrySync() {
+  private async continueSync(restartSetup?: AuthHost['finishSignIn']) {
     if (
       !this.state.authenticated ||
       this.finishing ||
@@ -367,9 +382,34 @@ export class CloudAuthController implements AuthPort {
       this.state.join
     )
       return;
-    this.beginRecoveryWait(this.attempt);
-    this.patch({ error: null });
-    await this.finish(this.attempt);
+    if (restartSetup)
+      this.patch({ error: null, restartingSetup: true, canCancel: true });
+    else {
+      this.beginRecoveryWait(this.attempt);
+      this.patch({ error: null });
+    }
+    await this.finish(this.attempt, restartSetup);
+  }
+  retrySync() {
+    return this.continueSync();
+  }
+  restartSetup(restart: AuthHost['finishSignIn']) {
+    return this.continueSync(restart);
+  }
+  // A first upload paused by storage limits may reach review after sign-in.
+  requestJoin(join: Join) {
+    if (this.state.phase !== 'signed-in') return;
+    this.patch({
+      phase: 'syncing',
+      open: true,
+      join,
+      error: null,
+      canCancel: true,
+    });
+  }
+  // A completed merge or an expired setup invalidates the old review.
+  clearJoinReview() {
+    if (this.finishing && this.state.join) this.patch({ join: null });
   }
   async mergeNotes() {
     if (!this.state.join || this.finishing) return;
@@ -405,11 +445,17 @@ export class CloudAuthController implements AuthPort {
       !this.state.authenticated ||
       this.state.phase === 'signing-out' ||
       !this.state.canCancel ||
-      this.finishing
+      (this.finishing && !this.state.restartingSetup)
     )
       return;
-    const previous = this.state;
-    this.patch({ phase: 'signing-out', error: null, canCancel: false });
+    const previous = { ...this.state, restartingSetup: false };
+    // Discard a late restart result even if logout itself needs a retry.
+    this.patch({
+      phase: 'signing-out',
+      error: null,
+      canCancel: false,
+      restartingSetup: false,
+    });
     try {
       await this.host.signOut();
       this.generation++;

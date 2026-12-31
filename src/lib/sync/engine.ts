@@ -1,9 +1,19 @@
 import {
+  checkOverflowRows,
+  checkOverflowView,
+  preflightOverflow,
+  priorCorrections,
+  retirePriorCorrections,
+} from './overflow';
+import { sameProjection, sameSharedView } from './shared-view';
+import { LOCAL_INPUT_PREFIX } from './local-capture';
+import {
   groupHistorySuccessors,
   groupOutcomeMatches,
   membershipSuccessors,
 } from './group-metadata';
 import { uuid } from '../domain/validation';
+import { utf8Bytes } from '../domain/utf8';
 import {
   canonicalJson,
   digest,
@@ -25,7 +35,12 @@ import type { ScratchtreeDatabase } from './database';
 import type { DexieRepository } from './repository';
 import { LibraryCapacityError } from './backup';
 import type { BackupFiles } from '../platform/backup-files';
-import type { SyncPort, SyncState } from './service-types';
+import {
+  OverflowReviewError,
+  type OverflowSelection,
+  type SyncPort,
+  type SyncState,
+} from './service-types';
 import {
   classifyOutcome,
   ConfirmationInterrupted,
@@ -36,7 +51,6 @@ import {
   readRemoteEpochRows,
   readRemoteLibrary,
   readRemoteEpoch,
-  sharedKey,
   type SharedEnvelope,
   type RemoteLibrary,
 } from './confirmation';
@@ -47,6 +61,7 @@ import {
   resolveIntent,
   cleanupResolvedWitness,
   recoveryChunks,
+  type RawBuffer,
 } from './recovery';
 type Publish = (value: Partial<SyncState>) => void;
 type Trigger = 'automatic' | 'retry' | 'setup';
@@ -116,11 +131,15 @@ function structuralSuccessors(
 }
 
 export interface SyncEngineOptions {
+  overflowDatabaseUrl?: () => string;
   db: ScratchtreeDatabase;
   repository: DexieRepository;
   files: BackupFiles;
+  peerBuffers?: () => Promise<RawBuffer[]>;
   serialize: <T>(work: () => Promise<T>) => Promise<T>;
   onInvalidation: () => void | Promise<void>;
+  /** True only after the local controller adopted a fully validated view. */
+  refreshLocal?: () => Promise<boolean>;
   confirmServer?: boolean;
   pullOnResume?: () => Promise<void>;
   beforeUpToDate?: (
@@ -153,7 +172,9 @@ export class SyncEngine implements SyncPort {
   private receiptTimer?: ReturnType<typeof setTimeout>;
   private deliveryTimer?: ReturnType<typeof setTimeout>;
   private started = false;
-  private baseline: { shared: SharedEnvelope; key: string } | null = null;
+  // These rows are owned by the engine. Proof updates replace rows without
+  // mutating the last confirmed view.
+  private baseline: SharedEnvelope | null = null;
   private active: AbortController | null = null;
   private generation = 0;
   private scanAfter = 0;
@@ -206,25 +227,32 @@ export class SyncEngine implements SyncPort {
   start() {
     if (this.started || this.closed) return;
     this.started = true;
+    const local =
+      !this.options.db.cloudEnabled && this.options.refreshLocal
+        ? this.localObserver(this.options.refreshLocal)
+        : null;
     this.subscriptions.push(
       this.options.repository.subscribeInvalidation(() => {
+        if (local) return local(true);
         this.invalidate();
         this.schedule();
       }),
     );
+    // Observe primary key ranges without copying draft bodies or journal
+    // payloads. A write to an existing key must invalidate even at equal size.
     const changes = liveQuery(() =>
       Promise.all([
-        this.options.db.pending.toArray(),
-        this.options.db.recovery.toArray(),
-        this.options.db.drafts.toArray(),
-        this.options.db.undo.toArray(),
+        this.options.db.pending.count(),
+        this.options.db.recovery.count(),
+        this.options.db.drafts.count(),
+        this.options.db.undo.count(),
         this.options.db.device
           .where('key')
           .startsWith(RAW_BUFFER_PREFIX)
-          .toArray(),
+          .count(),
       ]),
     ).subscribe({
-      next: () => this.schedule(),
+      next: () => (local ? local(false) : this.schedule()),
       error: () =>
         this.patch({
           state: 'needs-sync',
@@ -348,7 +376,134 @@ export class SyncEngine implements SyncPort {
         () => c.unsubscribe(),
       );
     }
-    this.schedule();
+    if (local) this.observeLocalInputs();
+    else this.schedule();
+  }
+  // A peer may stop after reserving its input, without changing any note.
+  // Keep ordinary in-flight saves quiet. A recovery count change alone must
+  // never mark a failed adoption healthy or enqueue another full read.
+  private observeLocalInputs() {
+    const { db } = this.options;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const observer = liveQuery(() =>
+      db.transaction('r', [db.recovery, db.device], async () => {
+        const held = await db.device
+          .where('key')
+          .startsWith(LOCAL_INPUT_PREFIX)
+          .count();
+        return { held, total: held + (await db.recovery.count()) };
+      }),
+    ).subscribe({
+      next: ({ held, total }) => {
+        clearTimeout(timer);
+        const show = () => {
+          if (!this.closed && this.state.recoveries !== total) {
+            this.state = { ...this.state, recoveries: total };
+            for (const listener of this.listeners) listener(this.state);
+          }
+        };
+        if (held) timer = setTimeout(show, 500);
+        else show();
+      },
+      error: () =>
+        this.patch({
+          state: 'needs-sync',
+          detail: 'Local sync state needs retry.',
+        }),
+    });
+    this.subscriptions.push(() => {
+      clearTimeout(timer);
+      observer.unsubscribe();
+    });
+  }
+  // The plain local controller validates the entire envelope when it
+  // refreshes. Both subscriptions can fire for the same commit. Combine them
+  // into one refresh and keep changes during that read for the next turn.
+  // Device-only changes or a failed refresh still need the full assessment.
+  private beforeFirstRead?: () => Promise<void>;
+  async loadWorkspace() {
+    const setup = this.beforeFirstRead;
+    this.beforeFirstRead = undefined;
+    if (!setup) return this.options.repository.loadWorkspace();
+    await setup();
+    try {
+      const snapshot = await this.options.repository.loadWorkspace();
+      void this.publishLocalCount().catch(() => this.schedule());
+      return snapshot;
+    } catch (error) {
+      this.schedule();
+      throw error;
+    }
+  }
+  private async publishLocalCount() {
+    const { db } = this.options;
+    const recoveries =
+      (await db.recovery.count()) +
+      (await db.device.where('key').startsWith(LOCAL_INPUT_PREFIX).count());
+    if (!this.closed)
+      this.patch({
+        state: 'local-only',
+        recoveries,
+        detail: null,
+        overflow: undefined,
+      });
+  }
+  private localObserver(refresh: () => Promise<boolean>) {
+    let sawDevice = false,
+      sawShared = false;
+    let ready!: () => void;
+    const observed = new Promise<void>((resolve) => (ready = resolve));
+    // Establish observation before the first full read. Only notifications
+    // already seen at the start of that read are covered by its validation.
+    // A slow or failed subscription cannot keep the library from opening.
+    this.beforeFirstRead = async () => {
+      let fallback: ReturnType<typeof setTimeout> | undefined;
+      await Promise.race([
+        observed,
+        new Promise<void>((resolve) => {
+          fallback = setTimeout(resolve, 100);
+        }),
+      ]);
+      clearTimeout(fallback);
+      clearTimeout(timer);
+      timer = undefined;
+      requested = shared = false;
+    };
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    let active = false,
+      requested = false,
+      shared = false;
+    const flush = async () => {
+      timer = undefined;
+      if (this.closed) return;
+      const adopt = shared;
+      shared = requested = false;
+      active = true;
+      try {
+        if (!adopt || !(await refresh())) {
+          this.schedule();
+          return;
+        }
+        await this.publishLocalCount();
+      } catch {
+        this.schedule();
+      } finally {
+        active = false;
+        if (requested) notify(false);
+      }
+    };
+    const notify = (library: boolean) => {
+      if (this.closed) return;
+      if (library) sawShared = true;
+      else sawDevice = true;
+      if (sawDevice && sawShared) ready();
+      requested = true;
+      shared ||= library;
+      if (!active && timer === undefined)
+        timer = setTimeout(() => void flush(), 16);
+    };
+    this.subscriptions.push(() => clearTimeout(timer));
+    return notify;
   }
   // A library epoch survives ordinary edits on other devices. After an
   // interruption, require a fresh shared view even if no writes are queued.
@@ -486,7 +641,11 @@ export class SyncEngine implements SyncPort {
     const wasOffline = this.state.state === 'offline';
     const { db, repository } = this.options;
     if (this.closed) return;
-    const recoveries = await db.recovery.count();
+    const recoveries =
+      (await db.recovery.count()) +
+      (db.cloudEnabled
+        ? 0
+        : await db.device.where('key').startsWith(LOCAL_INPUT_PREFIX).count());
     const local = await this.confirmableView(publish);
     if (!local) return false;
     if (this.closed || signal.aborted) return false;
@@ -517,7 +676,7 @@ export class SyncEngine implements SyncPort {
       return 'handled' as const;
     }
     const currentEpoch = await repository.readCurrentEpoch();
-    if (this.baseline?.shared.epoch !== currentEpoch) this.baseline = null;
+    if (this.baseline?.epoch !== currentEpoch) this.baseline = null;
     const user = db.cloud.currentUser.getValue(),
       databaseUrl = db.cloud.options?.databaseUrl;
     const now = this.options.now?.() ?? Date.now();
@@ -587,7 +746,8 @@ export class SyncEngine implements SyncPort {
       this.state.state === 'up-to-date' &&
       local.pendingCount === 0 &&
       local.shared.epoch === currentEpoch &&
-      this.baseline?.key === sharedKey(local.shared);
+      this.baseline !== null &&
+      sameSharedView(this.baseline, local.shared);
     const idle =
       trigger === 'automatic' &&
       !local.pendingCount &&
@@ -606,7 +766,7 @@ export class SyncEngine implements SyncPort {
         this.baseline = null;
         announceSync();
       }
-      let proof = this.baseline?.shared ?? null;
+      let proof = this.baseline;
       let serverView: RemoteLibrary | null = null;
       const ordered = orderedIntents(await db.pending.toArray()).filter(
         (p) => p.localApplied,
@@ -891,14 +1051,11 @@ export class SyncEngine implements SyncPort {
         : '';
       let final = await this.confirmableView(publish);
       if (!final) return false;
-      let finalKey = sharedKey(final.shared);
-      const baseline = this.baseline;
       let evidenced = !!(
-        baseline &&
+        this.baseline &&
         proof &&
-        baseline.shared.epoch === final.shared.epoch &&
-        (proof === baseline.shared ? baseline.key : sharedKey(proof)) ===
-          finalKey
+        this.baseline.epoch === final.shared.epoch &&
+        sameSharedView(proof, final.shared)
       );
       if (!evidenced) {
         if (!wasOffline || !idle) announceSync();
@@ -910,13 +1067,11 @@ export class SyncEngine implements SyncPort {
           }));
         final = await this.confirmableView(publish);
         if (!final) return false;
-        finalKey = sharedKey(final.shared);
         evidenced = !!(
           remote.shared &&
           remote.epoch === final.shared.epoch &&
-          sharedKey(remote.shared) === finalKey &&
-          canonicalJson(remote.items) === canonicalJson(final.items) &&
-          canonicalJson(remote.purgedIds) === canonicalJson(final.purgedIds)
+          sameSharedView(remote.shared, final.shared) &&
+          sameProjection(remote, final)
         );
       }
       const ready =
@@ -928,7 +1083,7 @@ export class SyncEngine implements SyncPort {
         if (this.closed || signal.aborted) return false;
         const current = await this.confirmableView(publish);
         if (!current) return false;
-        evidenced = sharedKey(current.shared) === finalKey;
+        evidenced = sameSharedView(current.shared, final.shared);
         final = current;
       }
       if (
@@ -941,9 +1096,7 @@ export class SyncEngine implements SyncPort {
       // current turn may consume the reconnect and its delivery grace.
       const reconnecting = this.reconnecting;
       this.reconnecting = false;
-      this.baseline = evidenced
-        ? { shared: final.shared, key: finalKey }
-        : null;
+      this.baseline = evidenced ? final.shared : null;
       const remaining = final.pendingCount;
       // The server may already have an edit that the SDK is still applying.
       // Give delivery one bounded window before offering a manual pull.
@@ -1026,6 +1179,17 @@ export class SyncEngine implements SyncPort {
               ? 'Alternative input is retained in recovery.'
               : null,
         recoveries: final.recoveries,
+        ...(!remaining && this.baseline
+          ? {
+              confirmedStorage: {
+                epoch: final.shared.epoch,
+                bytes: final.items.reduce(
+                  (total, row) => total + utf8Bytes(row.markdown),
+                  0,
+                ),
+              },
+            }
+          : {}),
         ...(!remaining &&
         this.baseline &&
         (this.state.state === 'syncing' || wasOffline)
@@ -1176,63 +1340,97 @@ export class SyncEngine implements SyncPort {
           ? undefined
           : {
               ...(assessment.kind === 'invalid-shared' && { invalid: true }),
+              epoch: assessment.shared.epoch,
               items: assessment.shared.notes.length,
               correctable: shared,
             },
     });
     return null;
   }
-  async inspectOverflow() {
-    return this.options.serialize(async () => {
-      const assessment = await this.options.repository.assessView();
-      const raw = assessment.shared;
-      const overflow = assessment.kind === 'shared-capacity';
-      return {
-        epoch: raw.epoch,
-        overflow,
-        rows: raw.notes.flatMap((value) => {
-          if (!value || typeof value !== 'object') return [];
-          const row = value as { id?: unknown; markdown?: unknown };
-          return uuid(row.id) && typeof row.markdown === 'string'
-            ? [{ id: row.id, markdown: row.markdown }]
-            : [];
-        }),
-      };
-    });
+  inspectOverflow() {
+    return this.options.serialize(() => this.inspectOverflowInTurn());
   }
-  async purgeOverflow(request: { epoch: string; ids: string[] }) {
+  // Session already owns the lifecycle queue when resolving a recovery read.
+  async inspectOverflowInTurn(expectedEpoch?: string) {
+    const assessment = await this.options.repository.assessView(expectedEpoch);
+    const raw = assessment.shared;
+    const overflow = assessment.kind === 'shared-capacity';
+    return {
+      libraryId: this.options.repository.libraryId,
+      epoch: raw.epoch,
+      overflow,
+      rows: raw.notes.filter(
+        (row) => uuid(row?.id) && typeof row.markdown === 'string',
+      ),
+    };
+  }
+  private async checkOverflowSelection(selection: OverflowSelection) {
+    const { repository } = this.options;
+    if (this.closed || selection.libraryId !== repository.libraryId)
+      throw new OverflowReviewError('access');
+    const assessment = await repository.assessView();
+    if (assessment.kind !== 'shared-capacity')
+      throw new OverflowReviewError('stale');
+    checkOverflowRows(selection, assessment.shared);
+    return assessment.shared;
+  }
+  private async checkOverflowServer(
+    cached: SharedEnvelope,
+    prior: PendingIntent[],
+  ) {
+    if (!this.options.db.cloudEnabled) return;
+    const controller = new AbortController();
+    this.active = controller;
+    const timer = setTimeout(
+      () => controller.abort(),
+      Math.min(10000, Math.max(1, this.options.turnTimeoutMs ?? 10000)),
+    );
+    try {
+      return await preflightOverflow(
+        cached,
+        prior,
+        this.options,
+        controller.signal,
+      );
+    } catch (error) {
+      if (error instanceof OverflowReviewError) throw error;
+      if (
+        error instanceof ConfirmationResponseError &&
+        (error.issue === 'syncSignIn' || error.issue === 'syncDenied')
+      )
+        throw new OverflowReviewError('access');
+      throw new OverflowReviewError('connection');
+    } finally {
+      clearTimeout(timer);
+      controller.abort();
+      if (this.active === controller) this.active = null;
+    }
+  }
+  async purgeOverflow(request: OverflowSelection) {
     const captured = structuredClone(request);
     await this.options.serialize(async () => {
       const { db, repository } = this.options;
-      if (this.closed) throw new Error('Sync is closed.');
-      const assessment = await repository.assessView();
-      if (assessment.kind !== 'shared-capacity')
-        throw new Error(
-          'The shared notes are within their limits. Use normal deletion.',
-        );
+      if (this.closed) throw new OverflowReviewError('access');
+      const ids = captured.rows.map((row) => row.id);
       if (
-        !captured.ids.length ||
-        captured.ids.some((id) => !uuid(id)) ||
-        new Set(captured.ids).size !== captured.ids.length
+        !ids.length ||
+        ids.some((id) => !uuid(id)) ||
+        new Set(ids).size !== ids.length
       )
         throw new Error('Select exact recovery notes.');
-      const available = new Set(assessment.shared.notes.map((row) => row.id));
-      if (
-        assessment.shared.epoch !== captured.epoch ||
-        captured.ids.some((id) => !available.has(id))
-      )
-        throw new Error('The recovery selection changed.');
+      const cached = await this.checkOverflowSelection(captured);
+      const prior = await priorCorrections(db, captured.epoch, ids);
+      // Keep reviewed source in memory only. The journal must still fit when
+      // the selected notes themselves exceed the recovery capacity.
       const command = {
         kind: 'correctivePurge' as const,
         epoch: captured.epoch,
-        ids: captured.ids,
+        ids,
+        reviewDigest: await digest(captured),
       };
-      const expected = { items: [], orders: [], purgedIds: captured.ids };
+      const expected = { items: [], orders: [], purgedIds: ids };
       const fingerprint = await digest({ epoch: captured.epoch, command });
-      const existing = (
-        await db.pending.where('fingerprint').equals(fingerprint).toArray()
-      )[0];
-      const intent: PendingIntent = existing ?? {
+      const intent: PendingIntent = {
         id: crypto.randomUUID(),
         epoch: captured.epoch,
         fingerprint,
@@ -1240,26 +1438,24 @@ export class SyncEngine implements SyncPort {
         recordedAt: Date.now(),
         command,
         expected,
-        localApplied: false,
+        localApplied: true,
         sequence: 0,
       };
-      // Preservation is committed separately before any replicated mutation.
-      await preservePendingIntent(db, intent);
+      if (this.closed) throw new OverflowReviewError('access');
+      const server = await this.checkOverflowServer(cached, prior);
       await db.transaction('rw', db.tables, async () => {
-        if (
-          (await db.libraries.get(repository.libraryId))?.epoch !==
-          captured.epoch
-        )
-          throw new Error('The library was replaced.');
-        if ((await repository.assessView()).kind !== 'shared-capacity')
-          throw new Error(
-            'The shared notes are within their limits. Use normal deletion.',
-          );
-        for (const id of captured.ids) {
-          if (!(await db.notes.get([captured.epoch, id])))
-            throw new Error('The recovery selection changed.');
+        const current = await this.checkOverflowSelection(captured);
+        if (server) {
+          server.check();
+          checkOverflowView(cached, current);
         }
-        for (const id of captured.ids) {
+        // Corrections have no incoming source to checkpoint. Admit the journal
+        // row with its mutation so a rejected selection cannot strand a receipt.
+        if (await db.pending.where('fingerprint').equals(fingerprint).first())
+          throw new OverflowReviewError('stale');
+        await retirePriorCorrections(db, server?.eligible ?? prior);
+        await preservePendingIntent(db, intent);
+        for (const id of ids) {
           await db.notes.delete([captured.epoch, id]);
           await db.purges.put({
             id,
@@ -1273,38 +1469,55 @@ export class SyncEngine implements SyncPort {
           digest: intent.digest,
           recordedAt: intent.recordedAt,
         });
-        await db.pending.update(intent.id, { localApplied: true });
         await repository.settleLocalWrites();
+        server?.check();
+        if (this.closed) throw new OverflowReviewError('access');
       });
     });
     this.invalidate();
     this.schedule();
   }
   exportRecovery() {
-    return this.writeRecovery(false);
+    return this.options.serialize(() => this.writeRecoveryInTurn(false));
   }
   async exportOverflow() {
-    await this.writeRecovery(true);
+    await this.options.serialize(() => this.writeRecoveryInTurn(true));
   }
-  private writeRecovery(full: boolean) {
-    return this.options.serialize(async () => {
-      if (this.closed) return null;
-      const raw = full
-        ? await rawRecovery(this.options.db, this.options.repository.libraryId)
-        : await ordinaryRecovery(this.options.db);
-      if (this.options.files.chooseRecoveryWrite)
-        return this.options.files.chooseRecoveryWrite(recoveryChunks(raw));
-      let text = '';
-      let bytes = 0;
-      for await (const chunk of recoveryChunks(raw)) {
-        bytes += new TextEncoder().encode(chunk).length;
-        if (bytes > 10 * 1024 * 1024)
-          throw new Error(
-            'This raw recovery needs the dedicated recovery file writer. Your rows are retained.',
-          );
-        text += chunk;
-      }
-      return this.options.files.chooseWrite(text);
-    });
+  // Called only inside a lifecycle turn, including the Session's cache reopen.
+  async writeRecoveryInTurn(full: boolean, expectedEpoch?: string) {
+    if (this.closed)
+      throw Error('The connection changed. Retry the recovery export.');
+    const raw = full
+      ? await rawRecovery(
+          this.options.db,
+          this.options.repository.libraryId,
+          expectedEpoch,
+        )
+      : await ordinaryRecovery(
+          this.options.db,
+          expectedEpoch === undefined
+            ? undefined
+            : {
+                libraryId: this.options.repository.libraryId,
+                epoch: expectedEpoch,
+              },
+        );
+    if (this.options.peerBuffers)
+      raw.buffers.push(...(await this.options.peerBuffers()));
+    if (this.closed)
+      throw Error('The connection changed. Retry the recovery export.');
+    if (this.options.files.chooseRecoveryWrite)
+      return this.options.files.chooseRecoveryWrite(recoveryChunks(raw));
+    let text = '';
+    let bytes = 0;
+    for await (const chunk of recoveryChunks(raw)) {
+      bytes += new TextEncoder().encode(chunk).length;
+      if (bytes > 10 * 1024 * 1024)
+        throw new Error(
+          'This raw recovery needs the dedicated recovery file writer. Your rows are retained.',
+        );
+      text += chunk;
+    }
+    return this.options.files.chooseWrite(text);
   }
 }

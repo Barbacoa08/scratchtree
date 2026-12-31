@@ -1,10 +1,14 @@
 import { libraryIdForUser } from '../../src/lib/sync/intents';
 import { record, type Identity } from './service';
+import { cloudConfiguration } from '../../src/lib/sync/configuration';
+import { catalogReadyVerification } from './catalog-ready';
+import type { BillingEnvironment } from './environment';
 
 interface DexieOptions {
   databaseUrl: string;
   now?: () => number;
   fetch?: typeof fetch;
+  catalogReady?: BillingEnvironment;
 }
 
 export function createDexieVerification(options: DexieOptions) {
@@ -12,13 +16,17 @@ export function createDexieVerification(options: DexieOptions) {
   const now = options.now ?? Date.now;
   const database = new URL(options.databaseUrl);
   const databaseId = database.hostname.split('.')[0];
-  async function read(url: URL, token: string, exactRow = false) {
-    const response = await send(url, {
+  const environment =
+    database.origin === cloudConfiguration.databaseUrl ? 'live' : 'sandbox';
+  const request = (url: URL, token: string, signal: AbortSignal) =>
+    send(url, {
       headers: { Authorization: `Bearer ${token}` },
       cache: 'no-store',
       redirect: 'error',
-      signal: AbortSignal.timeout(4500),
+      signal,
     });
+  async function read(url: URL, token: string, exactRow = false) {
+    const response = await request(url, token, AbortSignal.timeout(4500));
     if (
       response.status === 401 ||
       response.status === 403 ||
@@ -89,6 +97,12 @@ export function createDexieVerification(options: DexieOptions) {
     },
 
     readLibraryPointer,
+    verifyCatalogReady:
+      options.catalogReady === environment &&
+      /^https:\/\/[a-z0-9-]+\.dexie\.cloud$/.test(database.origin) &&
+      database.href === database.origin + '/'
+        ? catalogReadyVerification(database, request)
+        : undefined,
     async verifyReady(
       token: string,
       identity: Identity,

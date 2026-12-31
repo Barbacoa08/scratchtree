@@ -88,7 +88,9 @@
   // CodeMirror deletes a multiline selection before the IME supplies its
   // replacement. Treat that whole composition as one checkpoint.
   let composition: { state: EditorState; discard: boolean } | undefined;
+  let nativeComposition = false;
   function beginComposition() {
+    nativeComposition = true;
     if (
       view &&
       !view.state.readOnly &&
@@ -97,6 +99,7 @@
       composition = { state: view.state, discard: false };
   }
   function endComposition() {
+    nativeComposition = false;
     // Let the browser and CodeMirror settle the final DOM selection first.
     const ending = composition;
     queueMicrotask(() => {
@@ -246,6 +249,7 @@
           onfocus?.();
         },
         blur: (event) => {
+          nativeComposition = false;
           finishComposition();
           if (
             !(event.relatedTarget instanceof Node) ||
@@ -257,6 +261,8 @@
       EditorView.contentAttributes.of({
         'aria-label': label,
         'aria-multiline': 'true',
+        // Keep an active editor focusable across a transient read-only handoff.
+        tabindex: '0',
         spellcheck: 'false',
       }),
       EditorView.updateListener.of((update) => {
@@ -296,12 +302,19 @@
     // ends that composition internally shortly after the next input.
     let settlement: number | undefined;
     function checkComposition() {
-      if (!composition) return;
+      if (!composition && !nativeComposition) return;
       clearTimeout(settlement);
       const pending = composition;
       settlement = window.setTimeout(() => {
-        if (composition === pending && view && !view.compositionStarted)
+        if (composition === pending && view && !view.compositionStarted) {
           finishComposition();
+          if (nativeComposition) {
+            nativeComposition = false;
+            host.dispatchEvent(
+              new Event('scratchtree-composition-settled', { bubbles: true }),
+            );
+          }
+        }
       }, 50);
     }
     host.addEventListener('input', checkComposition, true);

@@ -11,6 +11,9 @@ export class LocationSelection {
   remember(location: Location | string | null, entry: string) {
     if (entry) this.entries.set(this.key(location), entry);
   }
+  remembered(location: Location) {
+    return this.entries.get(this.key(location));
+  }
   open(
     location: Location | string | null,
     valid: string[],

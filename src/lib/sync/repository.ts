@@ -1,3 +1,15 @@
+import {
+  assertLocalActivation,
+  PeerSwitch,
+  retainPeerBuffers,
+} from './peer-recovery';
+import {
+  hasLocalInput,
+  LocalInputCapacity,
+  localInputs,
+  reserveInput,
+  releaseInput,
+} from './local-capture';
 import { rememberBackupSize } from '../diagnostics/size';
 import {
   applyGroupWrite,
@@ -14,12 +26,18 @@ import {
 } from './group-metadata';
 import {
   readArchive,
+  cacheSource,
+  CacheChanged,
+  detach,
   readActivation,
+  type Activation,
   installDevice,
   snapshotOf,
   type Transfer,
 } from './detached';
 import {
+  ordinaryRecovery,
+  recoveryChunks,
   retainRawBuffers,
   readRawBuffers,
   rawBufferKey,
@@ -31,7 +49,16 @@ import {
   orderRows as orders,
   orderGroupId,
 } from './representation';
-import { liveQuery } from 'dexie';
+import Dexie, { liveQuery } from 'dexie';
+import {
+  commitHandoff,
+  discardWaiting,
+  fenceLocalTransfer,
+  newHandoff,
+  settleHandoff,
+  stageHandoff,
+  type Handoff,
+} from './handoff';
 import type {
   ColorToken,
   Draft,
@@ -68,8 +95,15 @@ import { ScratchtreeDatabase } from './database';
 import type { DeviceRow, UndoRow } from './database';
 import { projectLibrary } from './canonical';
 import {
+  MetadataAttempts,
+  readMetadata,
+  sameMetadataIntent,
+  witnessedMetadata,
+} from './metadata-attempts';
+import {
   encodeCloudBackup,
   LibraryCapacityError,
+  measureCloudBackup,
   serializeCloudBackup,
   validateCloudBackup,
   validateIndexedBackup,
@@ -225,9 +259,29 @@ const stale = () =>
     ),
     { code: 'structure_changed' },
   );
+class InvalidRetiredLibrary extends Error {}
+
+// Only synchronous data validation belongs here. Keep storage failures and
+// capacity errors distinct from an unreadable previous library.
+function validateRetired<T>(validate: () => T): T {
+  try {
+    return validate();
+  } catch (error) {
+    if (error instanceof LibraryCapacityError) throw error;
+    throw new InvalidRetiredLibrary(
+      'The previous shared library needs recovery.',
+      { cause: error },
+    );
+  }
+}
+
 /** Local acknowledgment is IndexedDB durability only, never server acceptance. */
 export class DexieRepository implements Repository {
   private lastHistoryWrite: string | undefined;
+  private metadataAttempts = new MetadataAttempts();
+  bindMetadataAttempts(attempts: MetadataAttempts) {
+    this.metadataAttempts = attempts;
+  }
   private queue: Promise<unknown> = Promise.resolve();
   private staged: { token: string; backup: BackupV8; epoch: string } | null =
     null;
@@ -286,7 +340,7 @@ export class DexieRepository implements Repository {
    * The activation, transaction witness, and applied flag must still agree in this transaction. */
   async settleLocalWrites() {
     if (!this.neverBound) return;
-    await this.db.transaction(
+    return this.db.transaction(
       'rw',
       [this.db.device, this.db.pending, this.db.witnesses, this.db.recovery],
       async () => {
@@ -337,7 +391,9 @@ export class DexieRepository implements Repository {
                 .get(sourceHeadKey(r.originEpoch, r.itemId))
                 ?.has(r.markdown),
           );
-          await this.db.recovery.bulkDelete(removable.map((r) => r.id));
+          const recoveryIds = removable.map((r) => r.id);
+          await this.db.recovery.bulkDelete(recoveryIds);
+          return recoveryIds;
         }
       },
     );
@@ -357,9 +413,18 @@ export class DexieRepository implements Repository {
   }
   private async sharedRows(epoch: string) {
     const [notes, orders, purges, groupRow] = await Promise.all([
-      this.db.notes.where('epoch').equals(epoch).toArray(),
-      this.db.orders.where('epoch').equals(epoch).toArray(),
-      this.db.purges.where('epoch').equals(epoch).toArray(),
+      this.db.notes
+        .where(':id')
+        .between([epoch], [epoch + '\0'])
+        .toArray(),
+      this.db.orders
+        .where(':id')
+        .between([epoch], [epoch + '\0'])
+        .toArray(),
+      this.db.purges
+        .where(':id')
+        .between([epoch], [epoch + '\0'])
+        .toArray(),
       this.db.libraries.get(groupRowId(epoch)),
     ]);
     return {
@@ -383,13 +448,14 @@ export class DexieRepository implements Repository {
     const library = await this.db.libraries.get(this.libraryId);
     if (!library) throw stale();
     const epoch = capturedEpoch ?? library.epoch;
-    const [drafts, undo, recovery] = await Promise.all([
+    const [drafts, undo, recovery, rows] = await Promise.all([
       this.db.drafts.where('epoch').equals(epoch).toArray(),
       this.db.undo.get(epoch),
       this.db.recovery.toArray(),
+      projection ? undefined : this.sharedRows(epoch),
     ]);
-    if (!projection) {
-      const shared = await this.sharedRows(epoch);
+    if (rows) {
+      const shared = rows;
       projection = projectLibrary(
         shared.notes,
         shared.orders,
@@ -398,6 +464,7 @@ export class DexieRepository implements Repository {
         shared.groupRow,
       );
     }
+    if (!projection) throw stale();
     const projected = projection;
     const snapshot: WorkspaceSnapshot = {
       items: projected.items,
@@ -459,9 +526,13 @@ export class DexieRepository implements Repository {
       recovery,
       undo,
     };
-    const { byteLength: backupBytes } = serializeCloudBackup(
-      this.backupOf(state),
-    );
+    // Group membership and other references are checked on the complete
+    // envelope, after projection and checkpoint reconciliation.
+    const backup = this.backupOf(state);
+    const backupBytes =
+      epoch === library.epoch
+        ? measureCloudBackup(backup)
+        : validateRetired(() => measureCloudBackup(backup));
     rememberBackupSize(snapshot, backupBytes);
     return { ...state, backupBytes };
   }
@@ -531,31 +602,83 @@ export class DexieRepository implements Repository {
       });
   }
   /** Compute the complete prospective view without consuming checkpoints or advancing the marker. */
-  private async prepareAdoption(current: State, rawInputs: RawBuffer[]) {
-    const markers: DeviceRow[] = [];
-    const marker = (await this.db.device.get(this.viewKey()))?.value as
+  private async viewMarker() {
+    return (await this.db.device.get(this.viewKey()))?.value as
       { epoch: string; snapshot: WorkspaceSnapshot } | undefined;
+  }
+  private async prepareRetiredSnapshot(
+    epoch: string,
+    lastValid: WorkspaceSnapshot,
+    current: State,
+  ) {
+    const rows = await this.sharedRows(epoch);
+    // A competing first upload can roll back every shared row in this epoch.
+    // The device view survives that rollback, even when no intent was pending.
+    if (
+      !rows.notes.length &&
+      !rows.orders.length &&
+      !rows.purges.length &&
+      !rows.groupRow
+    )
+      return lastValid;
+    const projection = validateRetired(() =>
+      projectLibrary(
+        rows.notes,
+        rows.orders,
+        rows.purges,
+        epoch,
+        rows.groupRow,
+      ),
+    );
+    // Projection tolerates dangling order entries. Do not retire the last
+    // device view until every saved note has a row or an exact purge fact.
+    const accounted = new Set(projection.purgedIds);
+    for (const item of projection.items) accounted.add(item.id);
+    if (lastValid.items.some((item) => !accounted.has(item.id)))
+      throw new InvalidRetiredLibrary(
+        'The previous shared library is incomplete.',
+      );
+    const retired = await this.read(epoch, true, projection);
+    // read() moves checkpoints for missing owners into device recovery.
+    // Keep those drafts alongside any created while reading the new epoch.
+    const recovery = new Map(current.recovery.map((row) => [row.id, row]));
+    for (const row of retired.recovery)
+      if (
+        row.kind === 'draft' &&
+        row.reason === 'purged' &&
+        row.originEpoch === epoch
+      )
+        recovery.set(row.id, row);
+    current.recovery = [...recovery.values()];
+    return retired.snapshot;
+  }
+  private async prepareAdoption(
+    current: State,
+    rawInputs: RawBuffer[],
+    marker: Awaited<ReturnType<DexieRepository['viewMarker']>>,
+  ) {
+    const markers: DeviceRow[] = [];
     // read() already validated this view before any adoption work.
     if (!rawInputs.length && (!marker || marker.epoch === current.epoch))
       return markers;
-    if (
-      marker &&
-      marker.epoch !== current.epoch &&
-      !current.recovery.some(
-        (x) => x.kind === 'library' && x.originEpoch === marker.epoch,
-      )
-    ) {
-      let retired: WorkspaceSnapshot;
-      try {
-        retired = (await this.read(marker.epoch, true)).snapshot;
-      } catch {
-        retired = marker.snapshot;
-      }
+    if (marker && marker.epoch !== current.epoch) {
+      const retired = await this.prepareRetiredSnapshot(
+        marker.epoch,
+        marker.snapshot,
+        current,
+      );
+      const archived = current.recovery.some(
+        (row) =>
+          row.kind === 'library' &&
+          row.originEpoch === marker.epoch &&
+          equal(row.snapshot, retired),
+      );
       if (
-        retired.items.length ||
-        retired.drafts.length ||
-        hasGroupData(retired) ||
-        (await this.db.pending.where('epoch').equals(marker.epoch).count())
+        !archived &&
+        (retired.items.length ||
+          retired.drafts.length ||
+          hasGroupData(retired) ||
+          (await this.db.pending.where('epoch').equals(marker.epoch).count()))
       )
         current.recovery.push({
           id: crypto.randomUUID(),
@@ -602,10 +725,12 @@ export class DexieRepository implements Repository {
     this.encode(current);
     return markers;
   }
-  assessView() {
+  assessView(expectedEpoch?: string) {
     return this.db.transaction('r', this.tables(), async () => {
       const pointer = await this.db.libraries.get(this.libraryId);
       if (!pointer) throw stale();
+      if (expectedEpoch !== undefined && expectedEpoch !== pointer.epoch)
+        throw Error('The library changed. Retry recovery.');
       const shared = await this.sharedRows(pointer.epoch);
       let view: ReturnType<typeof projectLibrary>;
       try {
@@ -636,9 +761,8 @@ export class DexieRepository implements Repository {
       try {
         const current = await this.read(shared.epoch, true, view);
         const buffers = await readRawBuffers(this.db);
-        await this.prepareAdoption(current, buffers);
-        const marker = (await this.db.device.get(this.viewKey()))?.value as
-          { epoch: string } | undefined;
+        const marker = await this.viewMarker();
+        await this.prepareAdoption(current, buffers, marker);
         return {
           kind:
             buffers.length || (marker && marker.epoch !== shared.epoch)
@@ -650,14 +774,44 @@ export class DexieRepository implements Repository {
           pendingCount: await this.db.pending.count(),
         };
       } catch (error) {
+        // The shared rows are invalid in the previous epoch. Keep the current
+        // pointer for raw export, and never offer deletion as a correction.
+        if (error instanceof InvalidRetiredLibrary)
+          return { kind: 'invalid-shared' as const, shared };
         if (!(error instanceof LibraryCapacityError)) throw error;
         return { kind: 'device-capacity' as const, shared };
       }
     });
   }
+  // A submission can be in flight in another tab. Preserve its entire
+  // request until it commits. Only exports and handoffs need a V8 projection.
+  // Even when that export would overflow, the saved library must still open.
+  private async includeLocalInputs(state: CheckedState) {
+    if (!this.plainLocalProfile) return [];
+    await this.assertLocalBinding(state.epoch);
+    const entries = await localInputs(this.db);
+    const used = new Set(state.recovery.map((row) => row.id.toLowerCase()));
+    for (const { request, epoch, recordedAt } of entries) {
+      if (epoch !== state.epoch || used.has(request.id.toLowerCase()))
+        throw stale();
+      used.add(request.id.toLowerCase());
+      state.recovery.push({
+        id: request.id,
+        kind: 'source',
+        itemId: request.id,
+        markdown: request.markdown,
+        originEpoch: epoch,
+        recordedAt,
+        reason: 'unknown',
+      });
+    }
+    return entries;
+  }
+
   private async adoptRemote(buffers: RemoteBuffer[] = []) {
     await this.initialize();
     const state = await this.db.transaction('rw', this.tables(), async () => {
+      if (this.plainLocalProfile) await assertLocalActivation(this.db);
       let current = await this.read(undefined, true);
       const rawInputs = await readRawBuffers(this.db);
       const ids = new Set(current.snapshot.items.map((item) => item.id));
@@ -674,12 +828,13 @@ export class DexieRepository implements Repository {
         await this.persistRecovery(retired);
         current = await this.read(undefined, true);
       }
-      const markers = await this.prepareAdoption(current, rawInputs);
+      const marker = await this.viewMarker();
+      const markers = await this.prepareAdoption(current, rawInputs, marker);
       for (const marker of markers) await this.db.device.put(marker);
       await this.local(current);
       for (const input of rawInputs)
         await this.db.device.delete(rawBufferKey(input));
-      return current;
+      return { ...current, marker };
     });
     this.boundEpoch = state.epoch;
     return state;
@@ -688,7 +843,13 @@ export class DexieRepository implements Repository {
     return this.serial(async () => {
       const checkRetention = this.neverBound && this.boundEpoch === null;
       const current = await this.adoptRemote();
-      if (!checkRetention) return current.snapshot;
+      // Cleanup still rechecks the active library in its own transaction.
+      // Do not materialize every source again when there is no expired root.
+      if (
+        !checkRetention ||
+        !expiredTrashIds(current.snapshot.items, Date.now()).length
+      )
+        return current.snapshot;
       try {
         return (
           (await this.purgeExpiredLocal(current.epoch)) ?? current.snapshot
@@ -730,6 +891,10 @@ export class DexieRepository implements Repository {
           ({ key }) => composeOwner(key)?.ownerId ?? key,
         ),
       );
+      for (const input of await localInputs(this.db)) {
+        const owner = input.request.location.itemId;
+        if (input.epoch === epoch && owner !== null) draftOwners.add(owner);
+      }
       const ids = expiredTrashIds(before.snapshot.items, now, draftOwners);
       if (!ids.length) return;
       const afterView = projectLibrary(
@@ -747,6 +912,7 @@ export class DexieRepository implements Repository {
   readBoundWorkspace(epoch: string) {
     return this.serial(() =>
       this.db.transaction('r', this.tables(), async () => {
+        if (this.plainLocalProfile) await assertLocalActivation(this.db);
         if (
           this.boundEpoch !== epoch ||
           (await this.db.libraries.get(this.libraryId))?.epoch !== epoch
@@ -761,18 +927,18 @@ export class DexieRepository implements Repository {
     return this.serial(async () => {
       const originEpoch =
         this.boundEpoch ?? (await this.readCurrentEpochUnqueued());
-      const marker = (await this.db.device.get(this.viewKey()))?.value as
-        { epoch: string; snapshot: WorkspaceSnapshot } | undefined;
-      let state: State;
+      let state: Awaited<ReturnType<DexieRepository['adoptRemote']>>;
       try {
         state = await this.adoptRemote(captured);
       } catch (error) {
-        await retainRawBuffers(this.db, captured, originEpoch);
+        if (error instanceof PeerSwitch)
+          await retainPeerBuffers(this.db, error, captured, originEpoch);
+        else await retainRawBuffers(this.db, captured, originEpoch);
         throw error;
       }
       const currentIds = new Set(state.snapshot.items.map((item) => item.id));
       const removed = new Set(
-        (marker?.snapshot.items ?? [])
+        (state.marker?.snapshot.items ?? [])
           .filter((item) => !currentIds.has(item.id))
           .map((item) => item.id),
       );
@@ -795,27 +961,128 @@ export class DexieRepository implements Repository {
     return row.epoch;
   }
   /** Protected local transfer; does not adopt a newer remote epoch or touch dialogs. */
-  readTransfer() {
-    return this.serial(async () =>
-      this.db.transaction('rw', this.tables(), async () => {
-        const epoch = this.requireEpoch();
-        if ((await this.db.libraries.get(this.libraryId))?.epoch !== epoch)
-          throw replaced();
-        const state = await this.read(epoch);
-        const checked = validateCloudBackup(this.encode(state));
-        if ('code' in checked) throw new Error(checked.message);
+  readTransfer(protectCache = false) {
+    return this.serial(() =>
+      this.db.transaction('r', this.tables(), async (tx) => {
+        const transfer = await this.transferInTransaction();
         return {
-          epoch,
-          backup: checked,
-          purges: (
-            await this.db.purges.where('epoch').equals(epoch).toArray()
-          ).map(providerFields),
-          pending: orderedIntents(await this.db.pending.toArray()),
-          journal: await readJournalMetadata(this.db),
-          archived: await readArchive(this.db),
+          ...transfer,
+          ...(protectCache && {
+            cacheSource: await cacheSource(this.db, tx, this.libraryId),
+          }),
         };
       }),
     );
+  }
+  // Freeze the exact cache read through the separate plain-store commit.
+  // The durable receipt guards the later destructive logout, including Retry.
+  detachCache(
+    plain: ScratchtreeDatabase,
+    transfer: Transfer,
+    activation: Activation,
+    check: () => void,
+  ) {
+    return this.serial(() =>
+      this.db.transaction('r', this.tables(), async (lock) => {
+        const source = transfer.cacheSource;
+        if (
+          !source ||
+          activation.account !== this.libraryId ||
+          transfer.epoch !== this.requireEpoch() ||
+          source !== (await cacheSource(this.db, lock, this.libraryId))
+        )
+          throw new CacheChanged();
+        check();
+        const receipt = {
+          account: this.libraryId,
+          epoch: transfer.epoch,
+          signedIn: !!this.db.cloud.currentUser.getValue().isLoggedIn,
+          source,
+        };
+        return Dexie.waitFor(
+          Dexie.ignoreTransaction(() =>
+            detach(plain, transfer, this.libraryId, {
+              activation,
+              receipt,
+              check() {
+                if (!lock.active) throw new CacheChanged();
+                check();
+              },
+            }),
+          ),
+        );
+      }),
+    );
+  }
+  private async transferInTransaction(exportedAt?: string) {
+    const epoch = this.requireEpoch();
+    if ((await this.db.libraries.get(this.libraryId))?.epoch !== epoch)
+      throw replaced();
+    const state = await this.read(epoch);
+    await this.includeLocalInputs(state);
+    const checked = validateCloudBackup(
+      encodeCloudBackup(this.backupOf(state), exportedAt),
+    );
+    if ('code' in checked) throw new Error(checked.message);
+    return {
+      epoch,
+      backup: checked,
+      purges: (await this.db.purges.where('epoch').equals(epoch).toArray()).map(
+        providerFields,
+      ),
+      pending: orderedIntents(await this.db.pending.toArray()),
+      journal: await readJournalMetadata(this.db),
+      archived: await readArchive(this.db),
+    };
+  }
+  // The local store can change in a peer tab after the transfer is read.
+  // Compare the complete handoff again and retire input only on activation.
+  finishTransfer(
+    expected: Transfer,
+    next: Activation,
+    cache: ScratchtreeDatabase,
+    epoch: string,
+    installCache: (h: Handoff) => Promise<void>,
+    check?: () => void,
+    previous?: Activation,
+  ) {
+    return this.serial(async () => {
+      check?.();
+      const h = newHandoff(next, epoch);
+      await stageHandoff(cache, h);
+      await this.db
+        .transaction('rw', this.tables(), async () => {
+          const current = await readActivation(this.db);
+          if (
+            this.db.cloudEnabled ||
+            this.libraryId !== 'local' ||
+            (previous && !equal(previous, current)) ||
+            (current.mode === 'local'
+              ? !this.plainLocalProfile
+              : !previous ||
+                current.mode !== 'detached' ||
+                current.account !== next.account) ||
+            !equal(
+              expected,
+              await this.transferInTransaction(expected.backup.exportedAt),
+            )
+          )
+            throw stale();
+          await fenceLocalTransfer(this.db, h);
+          check?.();
+        })
+        .catch(async (error) => {
+          await discardWaiting(cache, h).catch(() => {});
+          throw error;
+        });
+      try {
+        await installCache(h);
+      } catch (error) {
+        await settleHandoff(this.db, cache, h, check);
+        throw error;
+      }
+      if (!(await settleHandoff(this.db, cache, h, check))) throw stale();
+    });
   }
   /** Install a reconciled branch only while the pulled shared library is still exactly current.
    * The transaction writes field deltas, original witnesses, and protected local facts together. */
@@ -823,9 +1090,21 @@ export class DexieRepository implements Repository {
     expected: { epoch: string; library: BackupV8['library'] } | null,
     t: Transfer,
     admitted: PendingIntent[],
+    handoff?: Handoff,
+    check?: () => void,
+    expectedCache?: string,
   ) {
     return this.serial(async () => {
-      await this.db.transaction('rw', this.tables(), async () => {
+      await this.db.transaction('rw', this.tables(), async (tx) => {
+        check?.();
+        if (
+          expectedCache !== undefined &&
+          expectedCache !==
+            (await cacheSource(this.db, tx, this.libraryId, handoff?.id))
+        )
+          throw new CacheChanged();
+        if (handoff)
+          await commitHandoff(this.db, handoff, this.libraryId, t.epoch);
         const pointer = await this.db.libraries.get(this.libraryId);
         if ((pointer?.epoch ?? null) !== (expected?.epoch ?? null))
           throw stale();
@@ -899,6 +1178,7 @@ export class DexieRepository implements Repository {
             digest: p.digest,
             recordedAt: p.recordedAt,
           });
+        check?.();
       });
       this.boundEpoch = t.epoch;
     });
@@ -933,11 +1213,18 @@ export class DexieRepository implements Repository {
     const subscription = liveQuery(async () => {
       const pointer = await this.db.libraries.get(this.libraryId);
       if (!pointer) return null;
+      // Observe the [epoch, id] primary keys. A same-key edit can leave the
+      // secondary epoch index unchanged. The counts are never used as versions.
+      const from = [pointer.epoch],
+        until = [pointer.epoch + '\0'];
       return Promise.all([
-        this.db.notes.where('epoch').equals(pointer.epoch).toArray(),
-        this.db.orders.where('epoch').equals(pointer.epoch).toArray(),
-        this.db.purges.where('epoch').equals(pointer.epoch).toArray(),
-        this.db.libraries.get(groupRowId(pointer.epoch)),
+        this.db.notes.where(':id').between(from, until).count(),
+        this.db.orders.where(':id').between(from, until).count(),
+        this.db.purges.where(':id').between(from, until).count(),
+        this.db.libraries
+          .where(':id')
+          .equals(groupRowId(pointer.epoch))
+          .count(),
         pointer,
       ]);
     }).subscribe({ next: () => listener() });
@@ -1037,6 +1324,11 @@ export class DexieRepository implements Repository {
     recordedAt: number,
     markers?: DeviceRow[],
   ) {
+    if (
+      this.plainLocalProfile &&
+      (await hasLocalInput(this.db, state.epoch, input))
+    )
+      return;
     // A queued capture may already have a durable source from before the
     // refresh. Keep that record instead of archiving its Markdown twice.
     if (
@@ -1115,6 +1407,7 @@ export class DexieRepository implements Repository {
       };
       try {
         result = await this.db.transaction('rw', this.tables(), async () => {
+          if (this.plainLocalProfile) await assertLocalActivation(this.db);
           const pointer = await this.db.libraries.get(this.libraryId),
             changed = pointer?.epoch !== commandEpoch;
           if (changed && !preserveCheckpoint) throw replaced();
@@ -1162,11 +1455,24 @@ export class DexieRepository implements Repository {
                   recordedAt: Date.now(),
                 });
             }
-          this.encode(state);
+          rememberBackupSize(
+            state.snapshot,
+            measureCloudBackup(this.backupOf(state)),
+          );
           await this.local(state, !changed);
           return { snapshot: state.snapshot, changed, unavailable: false };
         });
       } catch (error) {
+        if (error instanceof PeerSwitch) {
+          if (preserveCheckpoint)
+            await retainPeerBuffers(
+              this.db,
+              error,
+              [preserveCheckpoint],
+              commandEpoch,
+            );
+          throw error;
+        }
         let exceptional = false;
         try {
           exceptional = (await this.assessView()).kind !== 'ready';
@@ -1272,6 +1578,7 @@ export class DexieRepository implements Repository {
   private async discardRejectedIntent(
     intent: PendingIntent | undefined,
     error: unknown,
+    metadataRejected = false,
   ) {
     const rejected =
       error instanceof ChangedHistory ||
@@ -1287,6 +1594,7 @@ export class DexieRepository implements Repository {
       !intent ||
       intent.localApplied ||
       (!exactTransition &&
+        !metadataRejected &&
         intent.command.kind !== 'changeGroups' &&
         !historyOperationId(intent.command)) ||
       !rejected
@@ -1301,6 +1609,7 @@ export class DexieRepository implements Repository {
           current &&
           !current.localApplied &&
           current.digest === intent.digest &&
+          (!metadataRejected || equal(current, intent)) &&
           !(await this.db.witnesses.get(intent.id))
         )
           await this.db.pending.delete(intent.id);
@@ -1468,15 +1777,30 @@ export class DexieRepository implements Repository {
           changes[property] = to[property];
       if (Object.keys(changes).length) await this.db.notes.update(key, changes);
     }
-    for (const id of after.purgedIds)
-      if (!before.purgedIds.includes(id)) {
-        await this.db.notes.delete([after.epoch, id]);
-        await this.db.purges.put({
-          id,
-          epoch: after.epoch,
-          purgedAt: purgeTimes?.get(id) ?? capturedAt,
-        });
+    const priorPurges = new Set(before.purgedIds);
+    const added = after.purgedIds.filter((id) => !priorPurges.has(id));
+    const marker = (id: string) => ({
+      id,
+      epoch: after.epoch,
+      purgedAt: purgeTimes?.get(id) ?? capturedAt,
+    });
+    if (this.plainLocalProfile && added.length > 1) {
+      // Queue bounded requests inside the caller's transaction. A failed
+      // batch must also roll back every earlier batch and its deletion facts.
+      const batchSize = 256;
+      for (let i = 0; i < added.length; i += batchSize) {
+        const batch = added.slice(i, i + batchSize);
+        await this.db.notes.bulkDelete(
+          batch.map((id) => [after.epoch, id] as [string, string]),
+        );
+        await this.db.purges.bulkPut(batch.map(marker));
       }
+    } else {
+      for (const id of added) {
+        await this.db.notes.delete([after.epoch, id]);
+        await this.db.purges.put(marker(id));
+      }
+    }
     const oldOrders = new Map(
         orders(before.snapshot, before.epoch, indexed?.orderGroups).map((x) => [
           x.id,
@@ -1498,20 +1822,191 @@ export class DexieRepository implements Repository {
     }
     await this.local(after);
   }
+  private get plainLocalProfile() {
+    return (
+      this.neverBound && !this.db.cloudEnabled && this.libraryId === 'local'
+    );
+  }
+
+  // A peer may bind the device or replace the library between transactions.
+  private async assertLocalBinding(epoch: string) {
+    await assertLocalActivation(this.db);
+    if ((await this.db.libraries.get(this.libraryId))?.epoch !== epoch)
+      throw replaced();
+  }
+
+  // Only for captured structural actions on an independent local library.
+  // An abort leaves the complete prior state intact. Source submissions keep
+  // their separate preservation transaction, even on this device.
+  private commitLocalStructure(
+    command: Extract<IntentCommand, { kind: 'transitionLocation' }>,
+    epoch: string,
+  ): Promise<WorkspaceSnapshot | null>;
+  private commitLocalStructure(
+    command: Extract<
+      IntentCommand,
+      { kind: 'moveItems' | 'deleteItem' | 'reorderItem' | 'applyHistory' }
+    >,
+    epoch: string,
+    fingerprint: string,
+  ): Promise<WorkspaceSnapshot | null>;
+  private commitLocalStructure(
+    command: Extract<
+      IntentCommand,
+      {
+        kind:
+          | 'moveItems'
+          | 'deleteItem'
+          | 'reorderItem'
+          | 'applyHistory'
+          | 'transitionLocation';
+      }
+    >,
+    epoch: string,
+    fingerprint?: string,
+  ) {
+    return this.db.transaction('rw', this.tables(), async () => {
+      await this.assertLocalBinding(epoch);
+      if (await this.db.pending.count()) return null;
+      const before = await this.read();
+      if (fingerprint !== undefined && fingerprint === this.lastHistoryWrite) {
+        this.apply(before.snapshot, command, true);
+        return before.snapshot;
+      }
+      // Navigation changes only kind and time, including leaving an empty tree.
+      // It has no workspace history entry and must never consume a replay.
+      const indexed =
+        command.kind === 'transitionLocation' ||
+        canIndex(command, before.snapshot);
+      const after = copyMutation(before, indexed);
+      this.apply(after.snapshot, command);
+      const changes = indexed
+        ? indexedChanges(before.snapshot, after.snapshot)
+        : undefined;
+      this.checkMutation(before, after, changes);
+      await this.persist(before, after, Date.now(), undefined, changes);
+      return after.snapshot;
+    });
+  }
+
+  private async commitLocalCapture(epoch: string, request: CaptureItem) {
+    if (this.boundEpoch !== epoch) throw replaced();
+    try {
+      await this.reserveCapture(request);
+    } catch (error) {
+      // Full emergency storage cannot evict an earlier submission or prevent
+      // the ordinary durable journal from protecting and applying this one.
+      if (error instanceof LocalInputCapacity) return null;
+      throw error;
+    }
+    return this.applyLocalCapture(epoch, request);
+  }
+
+  private applyLocalCapture(
+    epoch: string,
+    request: CaptureItem,
+    requireDurableDraft = false,
+  ) {
+    return this.db.transaction('rw', this.tables(), async () => {
+      await this.assertLocalBinding(epoch);
+      if (await this.db.pending.count()) return null;
+      const before = await this.read();
+      if (
+        requireDurableDraft &&
+        !before.snapshot.drafts.some(
+          (draft) =>
+            draft.key === request.draft.key &&
+            draft.revision === request.draft.revision &&
+            draft.markdown === request.markdown,
+        )
+      )
+        return null;
+      if (before.purgedIds.includes(request.id)) throw stale();
+      const after = copyMutation(before, true);
+      rules.captureItem(after.snapshot, request);
+      const changes = indexedChanges(before.snapshot, after.snapshot);
+      this.checkMutation(before, after, changes);
+      await this.persist(before, after, Date.now(), undefined, changes);
+      await releaseInput(this.db, epoch, request);
+      return after.snapshot;
+    });
+  }
+
   private mutate(
     command: IntentCommand,
+    operationId?: string,
   ): Promise<{ workspace: WorkspaceSnapshot; removedIds: string[] }> {
     command = structuredClone(command);
     const capturedEpoch = this.boundEpoch;
-    return this.serial(async () => {
+    const mutation = this.serial(async () => {
       await this.initialize();
       const commandEpoch = capturedEpoch ?? this.requireEpoch();
       const capturedAt = Date.now();
-      const before = await this.db.transaction('r', this.tables(), () =>
-        this.read(commandEpoch),
-      );
-      const fingerprint = await digest({ epoch: before.epoch, command });
+      const localCapture =
+        this.plainLocalProfile && command.kind === 'captureItem'
+          ? command.request
+          : null;
+      if (localCapture) {
+        const workspace = await this.commitLocalCapture(
+          commandEpoch,
+          localCapture,
+        );
+        if (workspace) return { workspace, removedIds: [] };
+      }
+      if (this.plainLocalProfile && command.kind === 'transitionLocation') {
+        const workspace = await this.commitLocalStructure(
+          command,
+          commandEpoch,
+        );
+        if (workspace) return { workspace, removedIds: [] };
+      }
       const structureTracked = !!historyOperationId(command);
+      const fingerprint = await digest({ epoch: commandEpoch, command });
+      const metadata =
+        command.kind === 'setItemDone' ||
+        command.kind === 'setItemsDone' ||
+        command.kind === 'setItemColor'
+          ? command
+          : undefined;
+      const attempt =
+        metadata && operationId !== undefined
+          ? this.metadataAttempts.capture(
+              operationId,
+              this.libraryId,
+              fingerprint,
+              metadata,
+            )
+          : undefined;
+      const localHistory =
+        this.plainLocalProfile &&
+        structureTracked &&
+        (command.kind === 'moveItems' ||
+          command.kind === 'deleteItem' ||
+          command.kind === 'reorderItem' ||
+          command.kind === 'applyHistory')
+          ? command
+          : null;
+      if (localHistory) {
+        const workspace = await this.commitLocalStructure(
+          localHistory,
+          commandEpoch,
+          fingerprint,
+        );
+        if (workspace) {
+          this.lastHistoryWrite = fingerprint;
+          return { workspace, removedIds: [] };
+        }
+      }
+      const before = await this.db.transaction('r', this.tables(), async () => {
+        if (this.plainLocalProfile) await this.assertLocalBinding(commandEpoch);
+        else if (
+          attempt &&
+          (await this.db.libraries.get(this.libraryId))?.epoch !== commandEpoch
+        )
+          throw replaced();
+        return this.read(commandEpoch);
+      });
+
       const tracked =
         structureTracked ||
         (command.kind === 'changeGroups' && !!command.attempt);
@@ -1524,6 +2019,8 @@ export class DexieRepository implements Repository {
         !before.snapshot.items.some((item) => item.id === command.id)
       ) {
         await this.db.transaction('rw', this.tables(), async () => {
+          if (this.plainLocalProfile)
+            await this.assertLocalBinding(commandEpoch);
           const rejected = await this.read(commandEpoch);
           await this.retainRejectedSource(rejected, command, capturedAt);
           await this.persistRecovery(rejected);
@@ -1534,12 +2031,49 @@ export class DexieRepository implements Repository {
           throw replaced();
         throw unavailable();
       }
-      const candidates = (
-        await this.db.pending.where('fingerprint').equals(fingerprint).toArray()
-      ).sort((a, b) => b.recordedAt - a.recordedAt);
+      // A new operation may intentionally repeat an older desired value.
+      // Fingerprint lookup is only for callers without an operation ID.
+      const candidates = attempt
+        ? []
+        : (
+            await this.db.pending
+              .where('fingerprint')
+              .equals(fingerprint)
+              .toArray()
+          ).sort((a, b) => b.recordedAt - a.recordedAt);
       let pending = tracked
         ? candidates[0]
         : candidates.find((x) => !x.localApplied);
+      if (metadata && attempt) {
+        const owned = readMetadata(before.snapshot, metadata);
+        if (attempt.state === 'committed') {
+          if (!owned.matches) throw stale();
+          return { workspace: before.snapshot, removedIds: [] };
+        }
+        if (attempt.journal) {
+          pending = await this.db.pending.get(attempt.journal.id);
+          if (
+            !pending ||
+            !(await sameMetadataIntent(
+              pending,
+              attempt.journal,
+              fingerprint,
+              commandEpoch,
+            ))
+          )
+            throw stale();
+        }
+        attempt.before ??= owned.value;
+        if (
+          attempt.state === 'rejected' ||
+          (!pending?.localApplied && owned.value !== attempt.before)
+        ) {
+          attempt.state = 'rejected';
+          const error = stale();
+          await this.discardRejectedIntent(pending, error, true);
+          throw error;
+        }
+      }
       const useIndex = !candidates.length && canIndex(command, before.snapshot);
       const after = copyMutation(before, useIndex);
       let removedIds: string[];
@@ -1610,47 +2144,116 @@ export class DexieRepository implements Repository {
         };
       }
       const intent = pending;
-      await this.db.transaction(
-        'rw',
-        this.db.pending,
-        this.db.recovery,
-        this.db.device,
-        async () => {
-          const current = await this.db.pending.toArray();
-          if (
-            (!current.some((x) => x.id === intent.id) &&
-              current.length >= 1000) ||
-            bytes([...current.filter((x) => x.id !== intent.id), intent]) >
-              MAX_ENVELOPE
-          )
-            throw new Error(
-              'Pending recovery capacity reached. Export recovery before continuing.',
-            );
-          if (source) {
-            // Confirmation can retire a row while this write prepares its intent.
-            const staged = {
-              ...after,
-              recovery: await this.db.recovery.toArray(),
-            };
-            const record = this.retainSource(
-              staged,
-              source,
-              capturedAt,
-              current,
-            );
-            this.checkMutation(before, staged, indexed);
-            await this.db.recovery.put(record);
-          }
-          await preservePendingIntent(this.db, intent);
-        },
-      );
-      const commit = this.db.transaction('rw', this.tables(), async () => {
-        if (
+      const draftBacked = await this.db
+        .transaction(
+          'rw',
+          localCapture
+            ? this.tables()
+            : [
+                this.db.pending,
+                this.db.recovery,
+                this.db.device,
+                ...(this.plainLocalProfile ? [this.db.libraries] : []),
+              ],
+          async (tx) => {
+            if (this.plainLocalProfile)
+              await this.assertLocalBinding(commandEpoch);
+            // An existing row is already preserved. Never put it back after
+            // another writer has resolved or retired it.
+            if (attempt?.journal) return;
+            const current = await this.db.pending.toArray();
+            if (attempt) {
+              if (current.some((x) => x.id === intent.id)) throw stale();
+              tx.on('complete', () => {
+                const { id, digest, sequence, recordedAt } = intent;
+                attempt.journal = { id, digest, sequence, recordedAt };
+              });
+            }
+            if (
+              (!current.some((x) => x.id === intent.id) &&
+                current.length >= 1000) ||
+              bytes([...current.filter((x) => x.id !== intent.id), intent]) >
+                MAX_ENVELOPE
+            )
+              throw new Error(
+                'Pending recovery capacity reached. Export recovery before continuing.',
+              );
+            if (source) {
+              // Confirmation can retire a row while this write prepares its intent.
+              // The local journal protects the still-current library until the
+              // note and its receipt can replace the provisional source together.
+              const staged = localCapture
+                ? await this.read(commandEpoch)
+                : { ...after, recovery: await this.db.recovery.toArray() };
+              const record = this.retainSource(
+                staged,
+                source,
+                capturedAt,
+                current,
+              );
+              if (localCapture) this.encode(staged);
+              else this.checkMutation(before, staged, indexed);
+              await this.db.recovery.put(record);
+            }
+            await preservePendingIntent(this.db, intent);
+            if (localCapture)
+              await releaseInput(this.db, commandEpoch, localCapture);
+          },
+        )
+        .catch(async (error: unknown) => {
+          if (!localCapture || !(error instanceof LibraryCapacityError))
+            throw error;
+          // The exact submitted draft already protects the source. Verify it
+          // again while applying the note, so an abort leaves that draft intact.
+          const workspace = await this.applyLocalCapture(
+            commandEpoch,
+            localCapture,
+            true,
+          );
+          if (!workspace) throw error;
+          return workspace;
+        });
+      if (draftBacked) return { workspace: draftBacked, removedIds: [] };
+      const commit = this.db.transaction('rw', this.tables(), async (tx) => {
+        // A view can lose the reply after local settlement has already
+        // retired both the pending row and the witness. Only a completed
+        // transaction can turn a later Retry into a read-only acknowledgment.
+        if (attempt)
+          tx.on('complete', () => {
+            attempt.state = 'committed';
+            delete attempt.before;
+            delete attempt.journal;
+          });
+        if (this.plainLocalProfile) await this.assertLocalBinding(commandEpoch);
+        else if (
           (await this.db.libraries.get(this.libraryId))?.epoch !== intent.epoch
         )
           throw replaced();
         const fresh = await this.read();
         if (fresh.epoch !== intent.epoch) throw replaced();
+        if (metadata && attempt) {
+          const [current, witness] = await Promise.all([
+            this.db.pending.get(intent.id),
+            this.db.witnesses.get(intent.id),
+          ]);
+          if (
+            !current ||
+            !equal(current, { ...intent, localApplied: current.localApplied })
+          )
+            throw stale();
+          const owned = readMetadata(fresh.snapshot, metadata);
+          // An ordinary writer can apply this same row between preservation
+          // and commit. Acknowledge only its witnessed, still-current outcome.
+          if (current.localApplied || witness || intent.localApplied) {
+            if (!witnessedMetadata(current, witness) || !owned.matches)
+              throw stale();
+            return { workspace: fresh.snapshot, removedIds: [] };
+          }
+          if (owned.value !== attempt.before) {
+            attempt.state = 'rejected';
+            throw stale();
+          }
+        }
         const indexFresh = useIndex && canIndex(intent.command, fresh.snapshot);
         const next = copyMutation(fresh, indexFresh);
         const acknowledgedReplay =
@@ -1715,24 +2318,67 @@ export class DexieRepository implements Repository {
         const changes = indexFresh
           ? indexedChanges(fresh.snapshot, next.snapshot)
           : undefined;
-        this.checkMutation(fresh, next, changes);
-        await this.persist(fresh, next, intent.recordedAt, undefined, changes);
+        if (!localCapture) {
+          this.checkMutation(fresh, next, changes);
+          await this.persist(
+            fresh,
+            next,
+            intent.recordedAt,
+            undefined,
+            changes,
+          );
+        }
         await this.db.witnesses.put({
           id: intent.id,
           epoch: intent.epoch,
           digest: intent.digest,
           recordedAt: intent.recordedAt,
         });
-        await this.db.pending.update(intent.id, { localApplied: true });
-        await this.settleLocalWrites();
+        const applied = await this.db.pending.update(intent.id, {
+          localApplied: true,
+        });
+        if (attempt && !applied) throw stale();
+        const removedRecoveryIds = await this.settleLocalWrites();
+        if (localCapture) {
+          // Retiring the journal and applying the note share this transaction.
+          // If validation or storage fails, the journal and source roll back.
+          const retired = new Set(removedRecoveryIds);
+          next.recovery = next.recovery.filter(({ id }) => !retired.has(id));
+          this.checkMutation(fresh, next, changes);
+          await this.persist(
+            fresh,
+            next,
+            intent.recordedAt,
+            undefined,
+            changes,
+          );
+        }
         return { workspace: next.snapshot, removedIds: removed };
       });
       const result = await commit.catch(async (error: unknown) => {
-        await this.discardRejectedIntent(intent, error);
+        await this.discardRejectedIntent(
+          intent,
+          error,
+          attempt?.state === 'rejected',
+        );
         throw error;
       });
       if (tracked) this.lastHistoryWrite = fingerprint;
       return result;
+    });
+    return mutation.catch(async (error: unknown) => {
+      if (error instanceof PeerSwitch && capturedEpoch) {
+        if (command.kind === 'saveItemSource')
+          await retainPeerBuffers(
+            this.db,
+            error,
+            [{ ...command.draft, markdown: command.markdown }],
+            capturedEpoch,
+          );
+        else if (command.kind === 'captureItem')
+          await this.retainPeerCapture(error, command.request, capturedEpoch);
+      }
+      throw error;
     });
   }
   changeGroups(command: GroupCommand, attempt?: GroupWriteAttempt) {
@@ -1747,9 +2393,52 @@ export class DexieRepository implements Repository {
       (x) => x.workspace,
     );
   }
+  private retainPeerCapture(
+    error: PeerSwitch,
+    request: CaptureItem,
+    epoch: string,
+  ) {
+    return retainPeerBuffers(
+      this.db,
+      error,
+      [
+        {
+          ...request.draft,
+          markdown: request.markdown,
+          captureId: request.id,
+        },
+      ],
+      epoch,
+    );
+  }
+  reserveCapture(input: CaptureItem) {
+    if (!this.plainLocalProfile) return Promise.resolve();
+    const epoch = this.requireEpoch(),
+      request = structuredClone(input);
+    const db = this.db;
+    return db
+      .transaction(
+        'rw',
+        [db.device, db.libraries, db.notes, db.purges, db.recovery],
+        async () => {
+          if (this.closed || this.boundEpoch !== epoch) throw stale();
+          await Promise.all([
+            this.assertLocalBinding(epoch),
+            reserveInput(db, epoch, request),
+          ]);
+        },
+      )
+      .catch(async (error: unknown) => {
+        if (error instanceof PeerSwitch)
+          await this.retainPeerCapture(error, request, epoch);
+        throw error;
+      });
+  }
   // Use the same device-only source recovery that ordinary capture admission
   // takes over. Never create a shared command or acknowledge a draft here.
-  protectCapture({ id, markdown }: CaptureItem) {
+  protectCapture({ id, markdown, location, draft }: CaptureItem) {
+    if (this.plainLocalProfile)
+      return this.reserveCapture({ id, markdown, location, draft });
     const epoch = this.requireEpoch();
     return this.serial(() =>
       this.db.transaction('rw', this.tables(), async () => {
@@ -1831,18 +2520,18 @@ export class DexieRepository implements Repository {
       (x) => x.workspace,
     );
   }
-  setItemDone(id: string, done: boolean) {
-    return this.mutate({ kind: 'setItemDone', id, done }).then(
+  setItemDone(id: string, done: boolean, operationId?: string) {
+    return this.mutate({ kind: 'setItemDone', id, done }, operationId).then(
       (x) => x.workspace,
     );
   }
-  setItemsDone(ids: string[], done: boolean) {
-    return this.mutate({ kind: 'setItemsDone', ids, done }).then(
+  setItemsDone(ids: string[], done: boolean, operationId?: string) {
+    return this.mutate({ kind: 'setItemsDone', ids, done }, operationId).then(
       (x) => x.workspace,
     );
   }
-  setItemColor(id: string, color: ColorToken | null) {
-    return this.mutate({ kind: 'setItemColor', id, color }).then(
+  setItemColor(id: string, color: ColorToken | null, operationId?: string) {
+    return this.mutate({ kind: 'setItemColor', id, color }, operationId).then(
       (x) => x.workspace,
     );
   }
@@ -1854,11 +2543,34 @@ export class DexieRepository implements Repository {
   exportBackup() {
     return this.serial(async () => {
       await this.initialize();
-      const text = await this.db.transaction('r', this.tables(), async () => {
+      const result = await this.db.transaction('r', this.tables(), async () => {
         const state = await this.read();
-        return this.encode(state);
+        const saved = state.recovery.length;
+        const inputs = await this.includeLocalInputs(state);
+        try {
+          return { text: this.encode(state) };
+        } catch (error) {
+          if (
+            !(error instanceof LibraryCapacityError) ||
+            !inputs.length ||
+            !this.files.chooseBackupAndRecovery
+          )
+            throw error;
+          // The local-only browser has no separate sync disclosure. Keep a
+          // valid V8 file and offer its overflow as a distinct recovery file.
+          state.recovery.length = saved;
+          return {
+            text: this.encode(state),
+            recovery: await ordinaryRecovery(this.db),
+          };
+        }
       });
-      return this.files.chooseWrite(text);
+      if (result.recovery && this.files.chooseBackupAndRecovery)
+        return this.files.chooseBackupAndRecovery(
+          result.text,
+          recoveryChunks(result.recovery),
+        );
+      return this.files.chooseWrite(result.text);
     });
   }
   previewRestore(): Promise<RestorePreview | null> {
@@ -1890,6 +2602,66 @@ export class DexieRepository implements Repository {
       };
     });
   }
+  private async recordReplacement(
+    previousEpoch: string,
+    newEpoch: string,
+    staged: BackupV8,
+  ) {
+    const command: IntentCommand = {
+      kind: 'replaceLibrary',
+      previousEpoch,
+      newEpoch,
+      backup: staged,
+    };
+    const fingerprint = await digest({ epoch: newEpoch, command });
+    const existing = await this.db.pending
+      .where('fingerprint')
+      .equals(fingerprint)
+      .first();
+    const expected: ExpectedOutcome = {
+      items: [],
+      purgedIds: [...staged.library.purgedIds],
+      orders: orders(
+        { items: staged.library.items, drafts: [], undoDeleteIds: [] },
+        newEpoch,
+      ).map((x) => ({
+        group: { scope: x.scope, itemId: x.parentId },
+        ids: x.ids,
+      })),
+    };
+    const intent: PendingIntent = existing ?? {
+      id: crypto.randomUUID(),
+      epoch: newEpoch,
+      fingerprint,
+      command,
+      expected,
+      digest: await digest({ command, expected }),
+      recordedAt: Date.now(),
+      localApplied: false,
+      sequence: 0,
+    };
+    await this.db.transaction(
+      'rw',
+      [
+        this.db.pending,
+        this.db.device,
+        ...(this.plainLocalProfile ? [this.db.libraries] : []),
+      ],
+      async () => {
+        if (this.plainLocalProfile)
+          await this.assertLocalBinding(previousEpoch);
+        const rows = await this.db.pending.toArray();
+        if (
+          (!existing && rows.length >= 1000) ||
+          bytes([...rows.filter((x) => x.id !== intent.id), intent]) >
+            MAX_ENVELOPE
+        )
+          throw new Error('Pending recovery capacity reached.');
+        await preservePendingIntent(this.db, intent);
+      },
+    );
+    return intent;
+  }
   confirmRestore(
     token: string,
     confirm: boolean,
@@ -1904,64 +2676,36 @@ export class DexieRepository implements Repository {
       }
       await this.initialize();
       const staged = structuredClone(this.staged.backup),
-        old = await this.db.transaction('r', this.tables(), () => this.read());
+        old = await this.db.transaction('r', this.tables(), async () => {
+          const state = await this.read();
+          await this.includeLocalInputs(state);
+          return state;
+        });
       if (old.epoch !== (capturedEpoch ?? this.requireEpoch()))
         throw replaced();
       await this.files.writeSafety(this.encode(old));
       const newEpoch = this.staged.epoch;
-      const command: IntentCommand = {
-        kind: 'replaceLibrary',
-        previousEpoch: old.epoch,
-        newEpoch,
-        backup: staged,
-      };
-      const fingerprint = await digest({ epoch: newEpoch, command });
-      const existing = await this.db.pending
-        .where('fingerprint')
-        .equals(fingerprint)
-        .first();
-      const expected: ExpectedOutcome = {
-        items: [],
-        purgedIds: [...staged.library.purgedIds],
-        orders: orders(
-          { items: staged.library.items, drafts: [], undoDeleteIds: [] },
-          newEpoch,
-        ).map((x) => ({
-          group: { scope: x.scope, itemId: x.parentId },
-          ids: x.ids,
-        })),
-      };
-      const intent: PendingIntent = existing ?? {
-        id: crypto.randomUUID(),
-        epoch: newEpoch,
-        fingerprint,
-        command,
-        expected,
-        digest: await digest({ command, expected }),
-        recordedAt: Date.now(),
-        localApplied: false,
-        sequence: 0,
-      };
-      await this.db.transaction(
-        'rw',
-        [this.db.pending, this.db.device],
-        async () => {
-          const rows = await this.db.pending.toArray();
-          if (
-            (!existing && rows.length >= 1000) ||
-            bytes([...rows.filter((x) => x.id !== intent.id), intent]) >
-              MAX_ENVELOPE
-          )
-            throw new Error('Pending recovery capacity reached.');
-          await preservePendingIntent(this.db, intent);
-        },
-      );
+      // A never-bound store with no outstanding commands needs no sync receipt.
+      // Keep the safety copy outside the transaction. New rows, device
+      // recovery, and pointer must commit together or all roll back.
+      const localOnly =
+        this.plainLocalProfile && !(await this.db.pending.count());
+      const intent = localOnly
+        ? null
+        : await this.recordReplacement(old.epoch, newEpoch, staged);
       const result = await this.db.transaction(
         'rw',
         this.tables(),
         async () => {
           const fresh = await this.read();
+          const inputs = await this.includeLocalInputs(fresh);
           if (fresh.epoch !== old.epoch || !equal(fresh, old)) throw stale();
+          if (
+            this.neverBound &&
+            (await readActivation(this.db)).mode !== 'local'
+          )
+            throw stale();
+          if (!intent && (await this.db.pending.count())) throw stale();
           const recovery = [...fresh.recovery];
           const used = new Map(
             recovery.map((record) => [record.id.toLowerCase(), record]),
@@ -2010,16 +2754,20 @@ export class DexieRepository implements Repository {
               recovery: [],
             },
             state,
-            intent.recordedAt,
+            intent?.recordedAt ?? Date.now(),
           );
-          await this.db.witnesses.put({
-            id: intent.id,
-            epoch: newEpoch,
-            digest: intent.digest,
-            recordedAt: intent.recordedAt,
-          });
-          await this.db.pending.update(intent.id, { localApplied: true });
-          await this.settleLocalWrites();
+          if (intent) {
+            await this.db.witnesses.put({
+              id: intent.id,
+              epoch: newEpoch,
+              digest: intent.digest,
+              recordedAt: intent.recordedAt,
+            });
+            await this.db.pending.update(intent.id, { localApplied: true });
+            await this.settleLocalWrites();
+          }
+          for (const { epoch, request } of inputs)
+            await releaseInput(this.db, epoch, request);
           return state.snapshot;
         },
       );

@@ -1,5 +1,9 @@
 import { timingSafeEqual } from 'node:crypto';
-import { createAccountRuntime, enabled, type DeployContext } from '../runtime';
+import {
+  billingEnabled,
+  createAccountRuntime,
+  type DeployContext,
+} from '../runtime';
 
 export const config = { background: true };
 
@@ -7,7 +11,7 @@ export default async function billingReconcile(
   request: Request,
   context: DeployContext,
 ) {
-  if (!enabled(context) || request.method !== 'POST') return;
+  if (!billingEnabled(context) || request.method !== 'POST') return;
   const secret = process.env.SCRATCHTREE_BILLING_WORKER_SECRET;
   if (!secret || secret.length < 32) return;
   const expected = Buffer.from(`Bearer ${secret}`);

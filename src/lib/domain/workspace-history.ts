@@ -1,5 +1,5 @@
 import type { StructuralItem } from '../platform/workspace';
-import { scopeIndex } from './hierarchy';
+import { scopedHierarchyIndex, scopeIndex } from './hierarchy';
 import type { Location, WorkspaceSnapshot } from './notes';
 
 type Placement = Pick<
@@ -57,20 +57,26 @@ const groupKey = ({ parentId, deletedAt }: StructuralItem) =>
 const equalIds = (a: string[], b: string[]) =>
   a.length === b.length && a.every((id, index) => id === b[index]);
 
-function indexStructure(items: readonly StructuralItem[]) {
-  const index = new Map(items.map((item) => [item.id, item]));
+function historyGroups(
+  items: readonly StructuralItem[],
+  owners?: ReadonlySet<string>,
+) {
   const groups = new Map<string, StructuralItem[]>();
   for (const item of items) {
     const key = groupKey(item);
+    if (owners && !owners.has(key)) continue;
     const group = groups.get(key);
     if (group) group.push(item);
     else groups.set(key, [item]);
   }
-  return { index, groups };
+  return groups;
 }
 
 function subtree(
-  structure: ReturnType<typeof indexStructure>,
+  structure: {
+    index: ReadonlyMap<string, StructuralItem>;
+    groups: ReadonlyMap<string, StructuralItem[]>;
+  },
   roots: readonly string[],
 ) {
   const result = new Map<string, Placement>();
@@ -92,14 +98,13 @@ export function captureHistoryEdit(
   ids: readonly string[],
   destination?: string | null,
 ): HistoryEdit | null {
-  const old = indexStructure(before);
-  const next = indexStructure(after);
+  const nextIndex = new Map(after.map((item) => [item.id, item]));
   const keys = new Set<string>();
   const changed = new Set(ids);
   for (const item of before) {
-    const current = next.index.get(item.id);
+    const current = nextIndex.get(item.id);
     if (!current) return null;
-    const moved = !same(placement(item), placement(current));
+    const moved = !same(item, current);
     if (moved) changed.add(item.id);
     if (moved || item.position !== current.position) {
       keys.add(groupKey(item));
@@ -107,8 +112,17 @@ export function captureHistoryEdit(
     }
   }
   if (!keys.size) return null;
-  const oldScopes = scopeIndex(before);
+  const { index: oldIndex, scopes: oldScopes } = scopedHierarchyIndex(before);
   const nextScopes = scopeIndex(after);
+  const crossesTrash = ids.some(
+    (id) => oldScopes.get(id) !== nextScopes.get(id),
+  );
+  const owners = crossesTrash ? undefined : keys;
+  const old = {
+    index: oldIndex,
+    groups: historyGroups(before, owners),
+  };
+  const next = { index: nextIndex, groups: historyGroups(after, owners) };
   const groupOrders = (
     structure: typeof old,
     scopes: typeof oldScopes,
@@ -128,9 +142,6 @@ export function captureHistoryEdit(
       id,
       placement: placement(structure.index.get(id)!),
     }));
-  const crossesTrash = ids.some(
-    (id) => oldScopes.get(id) !== nextScopes.get(id),
-  );
   const groups = {
     before: groupOrders(old, oldScopes),
     after: groupOrders(next, nextScopes),
@@ -139,9 +150,7 @@ export function captureHistoryEdit(
     groups.before.every((group, i) =>
       equalIds(group.ids, groups.after[i].ids),
     ) &&
-    [...changed].every((id) =>
-      same(placement(old.index.get(id)!), placement(next.index.get(id)!)),
-    )
+    [...changed].every((id) => same(old.index.get(id)!, next.index.get(id)!))
   )
     return null;
   return {
@@ -166,26 +175,28 @@ export function historyDestination(request: HistoryRequest) {
   return request.direction === 'undo' ? 'before' : 'after';
 }
 
-export function historyMatches(
-  s: WorkspaceSnapshot,
-  edit: HistoryEdit,
-  side: Side,
-) {
-  const scopes = scopeIndex(s.items);
-  const structure = indexStructure(s.items);
+function matchedHistory(s: WorkspaceSnapshot, edit: HistoryEdit, side: Side) {
+  const { index, scopes } = scopedHierarchyIndex(s.items);
   if (
     edit.promotedDestination &&
-    structure.index.get(edit.promotedDestination)?.kind !==
+    index.get(edit.promotedDestination)?.kind !==
       (side === 'before' ? 'note' : 'tree')
   )
-    return false;
-  for (const { location, ids } of edit.groups[side]) {
+    return;
+  const expectedGroups = edit.groups[side];
+  const owners = edit.subtrees
+    ? undefined
+    : new Set(
+        expectedGroups.map(({ location }) => location.itemId ?? location.scope),
+      );
+  const groups = historyGroups(s.items, owners);
+  for (const { location, ids } of expectedGroups) {
     if (
       location.itemId !== null &&
       scopes.get(location.itemId) !== location.scope
     )
-      return false;
-    const group = structure.groups.get(location.itemId ?? location.scope) ?? [];
+      return;
+    const group = groups.get(location.itemId ?? location.scope) ?? [];
     if (
       !equalIds(
         group
@@ -195,23 +206,23 @@ export function historyMatches(
         ids,
       )
     )
-      return false;
+      return;
   }
   for (const { id, placement: expected } of edit.placements[side]) {
-    const item = structure.index.get(id);
+    const item = index.get(id);
     if (
       !item ||
       scopes.get(id) === undefined ||
       (expected.restoreParentId !== null &&
-        !structure.index.has(expected.restoreParentId)) ||
-      !same(placement(item), expected)
+        !index.has(expected.restoreParentId)) ||
+      !same(item, expected)
     )
-      return false;
+      return;
   }
   if (edit.subtrees) {
     const actual = new Map(
       subtree(
-        structure,
+        { index, groups },
         edit.placements[side].map((item) => item.id),
       ).map(({ id, placement }) => [id, placement]),
     );
@@ -223,9 +234,17 @@ export function historyMatches(
         return !found || !same(found, placement);
       })
     )
-      return false;
+      return;
   }
-  return true;
+  return index;
+}
+
+export function historyMatches(
+  s: WorkspaceSnapshot,
+  edit: HistoryEdit,
+  side: Side,
+) {
+  return matchedHistory(s, edit, side) !== undefined;
 }
 
 /** Apply inside the normal Repository mutation, where validation failure discards the copy. */
@@ -237,9 +256,9 @@ export function applyCapturedHistory(
   const { edit } = request;
   const to = historyDestination(request);
   const from = to === 'after' ? 'before' : 'after';
-  if (!historyMatches(s, edit, replay ? to : from)) throw new ChangedHistory();
+  const index = matchedHistory(s, edit, replay ? to : from);
+  if (!index) throw new ChangedHistory();
   if (replay) return;
-  const index = new Map(s.items.map((item) => [item.id, item]));
   const targets = edit.ids.map((id) => index.get(id)!);
   const oldPositions = targets.map(({ position }) => position);
   for (const { id, placement } of edit.placements[to])
@@ -255,7 +274,7 @@ export function applyCapturedHistory(
   for (const [i, item] of targets.entries()) {
     if (
       item.position !== oldPositions[i] ||
-      !same(placement(item), edit.placements[from][i].placement)
+      !same(item, edit.placements[from][i].placement)
     )
       item.updatedAt = Math.max(
         Date.now(),

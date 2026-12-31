@@ -1,9 +1,14 @@
 import { seatSites, seatChannel } from '../../server/seats/channel';
-import { liveAccount, liveEditor } from '../../src/lib/sync/production';
+import {
+  liveAccount,
+  liveCheckout,
+  liveEditor,
+} from '../../src/lib/sync/production';
 import { cloudConfiguration } from '../../src/lib/sync/configuration';
 import {
   paymentPage,
   paddleEnvironment,
+  type BillingEnvironment,
 } from '../../server/billing/environment';
 import { refreshDueAccounts } from '../../server/billing/due-accounts';
 import { reconcileBillingEvents } from '../../server/billing/reconcile';
@@ -36,12 +41,37 @@ const entries = (value: string | undefined) =>
       .filter(Boolean),
   );
 
+const publishedServiceHosts = new Set(
+  [
+    liveAccount,
+    liveCheckout,
+    liveEditor,
+    cloudConfiguration.accountCheckUrl,
+    seatSites.live.worker,
+    seatSites.sandbox.billing,
+    seatSites.sandbox.worker,
+  ].map((value) => new URL(value).hostname),
+);
+
+function catalogTestOrigin(value: string | undefined) {
+  const url = URL.parse(value ?? '');
+  return (
+    !!url &&
+    (url.protocol === 'https:' || url.protocol === 'http:') &&
+    url.origin === value &&
+    !url.hostname.endsWith('.') &&
+    !publishedServiceHosts.has(url.hostname)
+  );
+}
+
 export type DeployContext = {
   deploy: { context: string; published: boolean };
   site?: { url: string };
   waitUntil?(work: Promise<unknown>): void;
 };
-function billingEnvironment(env: NodeJS.ProcessEnv) {
+function accountMode(
+  env: NodeJS.ProcessEnv,
+): { environment: BillingEnvironment; catalogSetup: boolean } | undefined {
   const environment = env.SCRATCHTREE_BILLING_ENVIRONMENT ?? 'sandbox';
   if (environment !== 'sandbox' && environment !== 'live') return;
   const live = environment === 'live';
@@ -50,25 +80,41 @@ function billingEnvironment(env: NodeJS.ProcessEnv) {
     ? 'SCRATCHTREE_PADDLE_SANDBOX_'
     : 'SCRATCHTREE_PADDLE_LIVE_';
   if (Object.keys(env).some((k) => k.startsWith(forbidden) && env[k])) return;
-  return environment;
+  return {
+    environment,
+    catalogSetup: !live && env.SCRATCHTREE_CATALOG_SETUP === '1',
+  };
 }
-export function enabled(context: DeployContext, env = process.env) {
-  const environment = billingEnvironment(env);
+function deploymentEnabled(
+  context: DeployContext,
+  env: NodeJS.ProcessEnv,
+  allowCatalogSetup: boolean,
+) {
+  const mode = accountMode(env);
+  if (!mode || (mode.catalogSetup && !allowCatalogSetup)) return false;
   return (
     context.deploy.context === 'production' &&
     context.deploy.published &&
-    (environment === 'live'
+    (mode.environment === 'live'
       ? context.site?.url === liveAccount
-      : environment === 'sandbox' &&
-        context.site?.url !== liveAccount &&
-        env.SCRATCHTREE_ACCOUNT_ENABLED === 'true')
+      : context.site?.url !== liveAccount &&
+        env.SCRATCHTREE_ACCOUNT_ENABLED === 'true' &&
+        (!mode.catalogSetup || (!!env.URL && context.site?.url === env.URL)))
   );
+}
+export function enabled(context: DeployContext, env = process.env) {
+  return deploymentEnabled(context, env, true);
+}
+export function billingEnabled(context: DeployContext, env = process.env) {
+  return deploymentEnabled(context, env, false);
 }
 
 export function createAccountRuntime(env = process.env) {
-  const environment = billingEnvironment(env);
-  if (!environment) throw Error('Billing environment unavailable.');
+  const mode = accountMode(env);
+  if (!mode) throw Error('Billing environment unavailable.');
+  const { environment, catalogSetup } = mode;
   const live = environment === 'live';
+  const liveCatalog = live && env.SCRATCHTREE_LIVE_CATALOG_READY === '1';
   const provider = paddleEnvironment[environment];
   const prefix = 'SCRATCHTREE_PADDLE_' + environment.toUpperCase() + '_';
   const database = new URL(env.SCRATCHTREE_DEXIE_DATABASE_URL ?? '');
@@ -80,6 +126,16 @@ export function createAccountRuntime(env = process.env) {
     throw Error('Dexie configuration is unavailable.');
   const origins = entries(env.SCRATCHTREE_ACCOUNT_ORIGINS);
   const stagingSubjects = entries(env.SCRATCHTREE_STAGING_SUBJECTS);
+  if (
+    catalogSetup &&
+    (!stagingSubjects.size ||
+      !origins.size ||
+      !env.URL?.startsWith('https://') ||
+      !catalogTestOrigin(env.URL) ||
+      env.URL === database.origin ||
+      [...origins].some((origin) => !catalogTestOrigin(origin)))
+  )
+    throw Error('Isolated Catalog setup configuration unavailable.');
   if (
     live &&
     (!env.SCRATCHTREE_LIFETIME_SUBJECT?.trim() ||
@@ -165,7 +221,7 @@ export function createAccountRuntime(env = process.env) {
       (live || env.SCRATCHTREE_EARLY_CHECKOUT_ENABLED === 'true'),
   };
   const billing =
-    key?.startsWith(provider.keyPrefix) && signatureSecret
+    !catalogSetup && key?.startsWith(provider.keyPrefix) && signatureSecret
       ? {
           ...createPaddleBilling({
             environment,
@@ -243,17 +299,23 @@ export function createAccountRuntime(env = process.env) {
       : undefined;
   const secret = env.SCRATCHTREE_SEAT_SECRET;
   const seats =
+    !catalogSetup &&
     secret &&
     env.URL === seatSites[environment].billing &&
     /^[a-f0-9]{64}$/.test(secret)
       ? seatChannel(environment, secret)
       : undefined;
   const changed = new Set<string>();
+  const dexie = createDexieVerification({
+    databaseUrl: database.origin,
+    catalogReady: catalogSetup ? 'sandbox' : liveCatalog ? 'live' : undefined,
+  });
   const handle = createAccountService({
     seatChanged(key) {
       changed.add(key);
     },
     environment,
+    liveCatalog,
     store,
     origins,
     databaseUrl: database.origin,
@@ -262,8 +324,20 @@ export function createAccountRuntime(env = process.env) {
       live ||
       (env.SCRATCHTREE_SIGNUP_ENABLED === 'true' &&
         (!stagingSubjects.size || stagingSubjects.has(subject))),
-    lifetimeSubject: env.SCRATCHTREE_LIFETIME_SUBJECT ?? '',
-    ...createDexieVerification({ databaseUrl: database.origin }),
+    lifetimeSubject: catalogSetup
+      ? ''
+      : (env.SCRATCHTREE_LIFETIME_SUBJECT ?? ''),
+    ...dexie,
+    verifyReady: catalogSetup ? async () => false : dexie.verifyReady,
+    authenticate: catalogSetup
+      ? async (token) => {
+          const identity = await dexie.authenticate(token);
+          // The service can return an existing grant before it checks a proof.
+          return identity && stagingSubjects.has(identity.subject)
+            ? identity
+            : null;
+        }
+      : dexie.authenticate,
     billing,
     reminders,
     checkoutDiagnostic: (entry) => console.warn('Scratchtree billing', entry),

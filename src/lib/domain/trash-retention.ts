@@ -1,14 +1,16 @@
 import type { Item } from './notes';
 
-const retention = 180 * 24 * 60 * 60 * 1000;
+type TrashNode = Pick<Item, 'id' | 'parentId' | 'deletedAt' | 'createdAt'>;
+export const trashCutoff = (now: number) => now - 180 * 24 * 60 * 60 * 1000;
 
 /** For a validated hierarchy, return eligible notes with descendants first. */
 export function expiredTrashIds(
-  items: readonly Item[],
+  items: readonly TrashNode[],
   now: number,
   protectedIds: ReadonlySet<string> = new Set(),
 ): string[] {
-  const children = new Map<string | null, Item[]>();
+  const cutoff = trashCutoff(now);
+  const children = new Map<string | null, TrashNode[]>();
   for (const item of items) {
     const siblings = children.get(item.parentId) ?? [];
     siblings.push(item);
@@ -18,7 +20,7 @@ export function expiredTrashIds(
     item,
     inherited: null as number | null,
   }));
-  const checked: { item: Item; enteredAt: number | null }[] = [];
+  const checked: { item: TrashNode; enteredAt: number | null }[] = [];
   while (stack.length) {
     const { item, inherited } = stack.pop()!;
     const deletedAt = item.deletedAt ?? inherited;
@@ -35,11 +37,7 @@ export function expiredTrashIds(
   const expired: string[] = [];
   for (let i = checked.length - 1; i >= 0; i--) {
     const { item, enteredAt } = checked[i];
-    if (
-      enteredAt !== null &&
-      enteredAt < now - retention &&
-      !retained.has(item.id)
-    )
+    if (enteredAt !== null && enteredAt < cutoff && !retained.has(item.id))
       expired.push(item.id);
     else if (item.parentId !== null) retained.add(item.parentId);
   }

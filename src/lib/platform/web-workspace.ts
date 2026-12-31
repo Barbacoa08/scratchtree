@@ -1,3 +1,4 @@
+import { openWebEditor } from './web-editor';
 import { ScratchtreeDatabase } from '../sync/database-core';
 import { readActivation } from '../sync/detached';
 import { DexieRepository } from '../sync/repository';
@@ -5,49 +6,48 @@ import {
   createBrowserBackupFiles,
   type BrowserBackupFiles,
 } from './browser-backup-files';
-import { prepareSyncNetwork, verifyWebPageRelease } from './browser-offline';
+import { prepareSyncNetwork } from './browser-offline';
 import type { Repository } from './workspace';
 import type { AuthPort, SyncPort } from '../sync/service-types';
 import type { StagingBillingPort } from '../sync/staging-account';
 import { syncProfile } from '../sync/sync-profile';
 import type { WorkspaceController } from '../workspace/controller';
 
+import type { DesktopUpdateAccess } from './desktop-update-policy';
+
 export interface WebWorkspace {
+  observeDesktopUpdateAccess?(
+    listener: (value: DesktopUpdateAccess) => void,
+  ): () => void;
+  refreshDesktopUpdateAccess?(account: string): Promise<void>;
   repository: Repository;
   auth?: AuthPort;
   billing?: StagingBillingPort;
   sync?: SyncPort;
   attachController?: (controller: WorkspaceController) => void;
   backup: BrowserBackupFiles;
+  // A committed replacement cannot be offered again if reopening it fails.
+  onRestoreReadFailure?(listener: () => void): void;
   close(): void;
-}
-
-function acquireEditor(signal: AbortSignal): Promise<(() => void) | null> {
-  if (!navigator.locks)
-    throw Error('This browser cannot safely open the local editor.');
-  return new Promise((resolve, reject) => {
-    void navigator.locks
-      .request('scratchtree-local-editor', { ifAvailable: true }, (lock) => {
-        signal.throwIfAborted();
-        if (!lock) {
-          resolve(null);
-          return;
-        }
-        return new Promise<void>((release) => resolve(release));
-      })
-      .catch(reject);
-  });
 }
 
 export async function openWebWorkspace(
   signal: AbortSignal,
 ): Promise<WebWorkspace | null> {
-  const release = await acquireEditor(signal);
-  if (!release) return null;
+  return openWebEditor(signal, () => openProfile(signal));
+}
+
+async function openProfile(signal: AbortSignal): Promise<WebWorkspace> {
+  if (
+    import.meta.env.MODE === 'public-web-catalog' ||
+    import.meta.env.MODE === 'public-web-sync'
+  ) {
+    const { openLocalCatalog } = await import('../catalog/local-editor');
+    signal.throwIfAborted();
+    return openLocalCatalog(signal, syncProfile);
+  }
   const db = new ScratchtreeDatabase({ name: 'scratchtree-local-v8' });
   try {
-    await verifyWebPageRelease();
-    signal.throwIfAborted();
     await db.open();
     const profile = syncProfile;
     if (profile) {
@@ -55,7 +55,14 @@ export async function openWebWorkspace(
       try {
         const { PersistentSession } = await import('../sync/session');
         const session = await PersistentSession.open({
-          ...profile,
+          ...(import.meta.env.MODE === 'public-web-staging'
+            ? {
+                ...profile,
+                guardStagingSeed: true,
+                present: (await import('../catalog/session-windows'))
+                  .sessionWindows,
+              }
+            : profile),
           files: backup,
           signal,
           prepareTransport: () => prepareSyncNetwork(profile.policy.id),
@@ -72,7 +79,6 @@ export async function openWebWorkspace(
             session.close();
             backup.dispose();
             db.close();
-            release();
           },
         };
       } catch (error) {
@@ -96,12 +102,10 @@ export async function openWebWorkspace(
       close() {
         repository.close();
         backup.dispose();
-        release();
       },
     };
   } catch (error) {
     db.close();
-    release();
     throw error;
   }
 }

@@ -129,13 +129,25 @@ for (const malformed of [false, true])
             `
       const originalOpen=PersistentSession.open.bind(PersistentSession);
       PersistentSession.open=opts=>originalOpen({...opts,
+        fetch: async input => {
+          if (window.__overflowStatus) return new Response('', {status:window.__overflowStatus});
+          const [, , table, key] = new URL(String(input)).pathname.split('/');
+          const db = new ScratchtreeDatabase({name:'scratchtree-cloud-v8'});
+          try {
+            if (!key) return new Response(JSON.stringify(await db.table(table).toArray()));
+            const id = decodeURIComponent(key);
+            const row = await db.table(table).get(id.startsWith('[') ? JSON.parse(id) : id);
+            return row ? new Response(JSON.stringify(row)) : new Response('', {status:404});
+          } finally { db.close(); }
+        },
         createDatabase: ({name,databaseUrl})=>{
           const db=new ScratchtreeDatabase({name});
           if(databaseUrl){
             const idle={subscribe:()=>({unsubscribe(){}})};
             Object.defineProperty(db,'cloudEnabled',{value:true});
             Object.defineProperty(db,'cloud',{value:{
-              currentUser:{getValue:()=>({isLoggedIn:true,userId:'synthetic-cold'})},
+              currentUser:{getValue:()=>({isLoggedIn:true,userId:'synthetic-cold',
+                accessToken:'synthetic',accessTokenExpiration:new Date(Date.now()+60000)})},
               events:{syncComplete:idle},syncState:idle,webSocketStatus:idle,
               sync:async()=>{},
             }});
@@ -243,8 +255,9 @@ for (const malformed of [false, true])
             let rejected = false;
             try {
               await engine.purgeOverflow({
+                libraryId: pointer.id,
                 epoch: pointer.epoch,
-                ids: [raw.id],
+                rows: [raw],
               });
             } catch {
               rejected = true;
@@ -268,10 +281,58 @@ for (const malformed of [false, true])
       }
       await loading.getByRole('button', { name: 'Review raw notes' }).click();
       const dialog = page.getByRole('dialog', { name: 'Recover merged notes' });
-      await dialog.getByRole('checkbox', { name: /^remove this row/ }).check();
-      await dialog
-        .getByRole('button', { name: 'Permanently remove selected' })
-        .click();
+      const target = dialog.getByRole('checkbox', { name: /^remove this row/ });
+      const remove = dialog.getByRole('button', {
+        name: 'Permanently remove selected',
+      });
+      await target.check();
+      await page.evaluate(async () => {
+        const dbPath = '/src/lib/sync/database.ts';
+        const { ScratchtreeDatabase } = await import(/* @vite-ignore */ dbPath);
+        const db = new ScratchtreeDatabase({ name: 'scratchtree-cloud-v8' });
+        try {
+          const row = (window as any).__rawRows.find(
+            (row: { markdown: string }) =>
+              row.markdown.startsWith('remove this row'),
+          );
+          await db.notes.update([row.epoch, row.id], {
+            markdown: row.markdown + ' peer edit',
+          });
+        } finally {
+          db.close();
+        }
+      });
+      const close = dialog.getByRole('button', { name: 'Close' });
+      const review = loading.getByRole('button', { name: 'Review raw notes' });
+      const alert = dialog.getByRole('alert');
+      await remove.press('Enter');
+      await expect(alert).toContainText(
+        'Close this dialog, then choose Review raw notes',
+      );
+      await expect(target).toBeChecked();
+      await expect(target).toBeDisabled();
+      await expect(remove).toBeDisabled();
+      await expect(close).toBeFocused();
+      await close.press('Escape');
+      await review.click();
+      await expect(target).not.toBeChecked();
+      await target.check();
+      await page.evaluate(() => ((window as any).__overflowStatus = 503));
+      await remove.click();
+      await expect(alert).toContainText('Check your connection');
+      await expect(remove).toBeEnabled();
+      await expect(target).toBeChecked();
+      await page.evaluate(() => ((window as any).__overflowStatus = 401));
+      await remove.click();
+      await expect(alert).toContainText('check your sign-in');
+      await expect(remove).toBeDisabled();
+      await expect(close).toBeFocused();
+      await close.press('Enter');
+      await page.evaluate(() => ((window as any).__overflowStatus = 0));
+      await review.click();
+      await expect(target).not.toBeChecked();
+      await target.check();
+      await remove.click();
       await expect(dialog.getByText(/within its limits/)).toHaveText(
         'The shared library is within its limits. Close this dialog. If your notes are still loading, choose Retry loading library. Your drafts and recovery may still exceed this Mac’s capacity.',
       );
@@ -301,6 +362,7 @@ test('slow native startup names the Keychain item before opening and continues w
     (window as any).__TAURI_INTERNALS__ = {
       metadata: { currentWindow: { label: 'main' } },
       invoke: async (command: string) => {
+        if (command === 'claim_profile') return true;
         if (command === 'startup_show') {
           (window as any).__releaseReveal = await new Promise((resolve) => {
             (window as any).__ackReveal = () => resolve(true);
@@ -357,6 +419,93 @@ test('slow native startup names the Keychain item before opening and continues w
   ).toBeFocused();
 });
 
+for (const persistent of [false, true]) {
+  test(`native profile contention blocks session opening and recovers, persistent=${persistent}`, async ({
+    page,
+  }) => {
+    await page.addInitScript(() => {
+      Object.defineProperty(navigator, 'platform', { value: 'MacIntel' });
+      Object.assign(window, {
+        isTauri: true,
+        __claimAllowed: false,
+        __claims: 0,
+        __TAURI_INTERNALS__: {
+          metadata: { currentWindow: { label: 'main' } },
+          invoke: async (command: string) => {
+            if (command === 'claim_profile') {
+              (window as any).__claims++;
+              return (window as any).__claimAllowed;
+            }
+          },
+          transformCallback: () => 0,
+        },
+      });
+    });
+    await page.route('**/src/lib/sync/session.ts*', async (route) => {
+      const response = await route.fetch();
+      await route.fulfill({
+        response,
+        body:
+          (await response.text()) +
+          `
+          const originalOpen = PersistentSession.open.bind(PersistentSession);
+          window.__profileSessionOpens = 0;
+          PersistentSession.open = async options => {
+            window.__profileSessionOpens++;
+            return originalOpen(options);
+          };
+        `,
+      });
+    });
+    await page.goto('/');
+    await expect
+      .poll(() => page.evaluate(() => (window as any).__claims))
+      .toBeGreaterThan(0);
+    expect(
+      await page.evaluate(() => (window as any).__profileSessionOpens),
+    ).toBe(0);
+    await expect(composer(page)).toHaveCount(0);
+
+    if (persistent) {
+      const alert = page.getByRole('alert');
+      await expect(
+        alert.getByRole('heading', { name: 'Scratchtree is already open' }),
+      ).toBeVisible();
+      await expect(alert).toContainText(
+        'Quit the other copy of Scratchtree, then try again.',
+      );
+      await expect(
+        page.getByRole('main', { name: 'Scratchtree is already open' }),
+      ).toBeVisible();
+      await expect(
+        page.getByRole('button', { name: 'Use separate local notes' }),
+      ).toHaveCount(0);
+      expect(
+        await page.evaluate(() => (window as any).__profileSessionOpens),
+      ).toBe(0);
+      const retry = page.getByRole('button', { name: 'Try again' });
+      await retry.focus();
+      await expect(retry).toBeFocused();
+      await page.evaluate(() => {
+        (window as any).__claimAllowed = true;
+      });
+      await page.keyboard.press('Enter');
+    } else {
+      await page.evaluate(() => {
+        (window as any).__claimAllowed = true;
+      });
+    }
+    await expect(composer(page)).toBeVisible();
+    expect(
+      await page.evaluate(() => (window as any).__profileSessionOpens),
+    ).toBe(1);
+    expect(await page.evaluate(() => (window as any).__claims)).toBeGreaterThan(
+      1,
+    );
+    await expect(page.getByRole('alert')).toHaveCount(0);
+  });
+}
+
 test('a long pending startup stays in progress and opens notes automatically', async ({
   page,
 }) => {
@@ -409,6 +558,7 @@ test('failed window reveal stops protected cache access until startup retries', 
       __TAURI_INTERNALS__: {
         metadata: { currentWindow: { label: 'main' } },
         invoke: async (command: string) => {
+          if (command === 'claim_profile') return true;
           if (command === 'startup_show' && ++revealAttempts === 1)
             throw new Error('Synthetic window reveal failure');
         },
@@ -647,6 +797,7 @@ test('a native menu update check waits until startup guidance is no longer neede
           command: string,
           args: { event?: string; handler?: number },
         ) => {
+          if (command === 'claim_profile') return true;
           if (
             command === 'plugin:event|listen' &&
             args.event === 'scratchtree-check-for-updates'

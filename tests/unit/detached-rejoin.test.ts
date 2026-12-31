@@ -8,6 +8,7 @@ import { MAX_SOURCE, type Item } from '../../src/lib/domain/notes';
 import { encodeCloudBackup } from '../../src/lib/sync/backup';
 import type { Transfer } from '../../src/lib/sync/detached';
 import type { PendingIntent } from '../../src/lib/sync/intents';
+import { initialUploadBytes } from '../../src/lib/sync/staging-seed';
 import { classifyOutcome } from '../../src/lib/sync/confirmation';
 const id = '00000000-0000-4000-8000-000000000001';
 const item: Item = {
@@ -269,28 +270,79 @@ it('does not attach a child or metadata to a conflicting same-ID remote creation
   expect(result.conflicts.map((p) => p.id)).toEqual([a.id, b.id]);
 });
 
+function transfer(epoch: string, items: Item[]): Transfer {
+  const backup: Transfer['backup'] = {
+    format: 'scratchtree',
+    version: 8,
+    exportedAt: new Date(0).toISOString(),
+    library: lib(...items),
+    device: { drafts: [], undoDeleteIds: [], recovery: [] },
+  };
+  encodeCloudBackup(backup);
+  return {
+    epoch,
+    backup,
+    purges: [],
+    archived: [],
+    pending: [],
+    journal: { sequence: 0, sources: [] },
+  };
+}
+
+it('marks an exact unresolved source as a detached conflict without duplicating or mutating the original', () => {
+  const local = transfer('same', [
+    { ...item, markdown: 'local', updatedAt: 11 },
+  ]);
+  const remote = transfer('same', [
+    { ...item, markdown: 'peer', updatedAt: 12 },
+  ]);
+  const pending = field('saveItemSource', 1);
+  pending.digest = 'b'.repeat(64);
+  local.pending = [pending];
+  local.journal.sequence = 1;
+  const original = {
+    id: crypto.randomUUID(),
+    kind: 'source' as const,
+    itemId: id,
+    originEpoch: 'same',
+    markdown: 'local',
+    reason: 'unknown' as const,
+    recordedAt: 11,
+  };
+  const other = {
+    ...original,
+    id: crypto.randomUUID(),
+    originEpoch: 'another',
+  };
+  const archived = {
+    ...original,
+    id: crypto.randomUUID(),
+    recordedAt: 1,
+    reason: 'rejected' as const,
+  };
+  local.backup.device.recovery = [archived, other, original];
+  const { transfer: merged } = reconcileTransfer(
+    local,
+    remote,
+    { epoch: 'same', library: base, pendingIds: [] },
+    'a'.repeat(64),
+  );
+  expect(merged.pending).toEqual([]);
+  expect(merged.archived).toEqual([
+    { intent: pending, reason: 'detached-conflict', account: 'a'.repeat(64) },
+  ]);
+  expect(merged.backup.device.recovery).toEqual([
+    archived,
+    other,
+    { ...original, reason: 'detached-conflict' },
+  ]);
+  expect(local.backup.device.recovery[2].reason).toBe('unknown');
+  expect(merged.backup.library.items[0].markdown).toBe('peer');
+});
+
 describe('first sign-in merge', () => {
   const account = 'a'.repeat(64);
   const childId = '00000000-0000-4000-8000-000000000002';
-
-  function transfer(epoch: string, items: Item[]): Transfer {
-    const backup: Transfer['backup'] = {
-      format: 'scratchtree',
-      version: 8,
-      exportedAt: new Date(0).toISOString(),
-      library: lib(...items),
-      device: { drafts: [], undoDeleteIds: [], recovery: [] },
-    };
-    encodeCloudBackup(backup);
-    return {
-      epoch,
-      backup,
-      purges: [],
-      archived: [],
-      pending: [],
-      journal: { sequence: 0, sources: [] },
-    };
-  }
 
   it('keeps existing synced names and both identities on an independent group name collision', () => {
     const local = transfer('local', [item]),
@@ -608,4 +660,49 @@ it('rejoins an atomic group move and its inverse, retaining both when either cap
   expect(conflict.library).toEqual(changed);
   expect(conflict.admitted).toEqual([]);
   expect(conflict.conflicts).toEqual([move, undo]);
+});
+
+it('counts escaped shared seed writes, including order, group ranks, and purge keys, separately from device data', () => {
+  const account = 'a'.repeat(64);
+  const epoch = 'new',
+    purged = '00000000-0000-4000-8000-000000000002';
+  const markdown = '🌱 "quoted"\n';
+  const seed = transfer(epoch, [{ ...item, markdown }]);
+  seed.backup.library.groups = [
+    { id: 'favorites', name: 'Favorites', itemIds: [id] },
+  ];
+  seed.backup.library.purgedIds = [purged];
+  seed.purges = [{ id: purged, epoch, purgedAt: 42 }];
+  seed.backup.device.drafts = [
+    { key: 'compose', markdown: 'private draft', revision: 1, updatedAt: 3 },
+  ];
+  const expected = [
+    { id: account, epoch },
+    {
+      id,
+      epoch,
+      kind: 'note',
+      markdown,
+      color: null,
+      done: false,
+      createdAt: 1,
+      updatedAt: 2,
+      placement: {
+        parentId: null,
+        deletedAt: null,
+        restoreParentId: null,
+        restoreIndex: null,
+      },
+    },
+    { id: 'root:live', epoch, parentId: null, scope: 'live', ids: [id] },
+    { id: 'note-groups:' + epoch, epoch, ['m_favorites_' + id]: 0 },
+    [epoch, purged],
+    { id: purged, epoch, purgedAt: 42 },
+  ];
+  expect(initialUploadBytes(account, seed)).toBe(
+    expected.reduce(
+      (sum, row) => sum + Buffer.byteLength(JSON.stringify(row)),
+      0,
+    ),
+  );
 });

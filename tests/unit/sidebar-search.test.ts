@@ -1,5 +1,6 @@
 import { parser } from '@lezer/markdown';
 import { expect, it, vi } from 'vitest';
+import { ScopedNoteSearch } from '../../src/lib/domain/search';
 import { SidebarSearchIndex } from '../../src/lib/domain/sidebar-search';
 import { item } from '../fixtures/items';
 
@@ -216,5 +217,162 @@ it('updates repeated occurrences without removing another note’s shared postin
   expect(index.search([other], query)).toEqual({
     total: 1,
     matches: [{ item: other, lineIndex: 0 }],
+  });
+});
+
+it('matches a brute-force prefix and Unicode edit oracle across changing snapshots', () => {
+  // Every spelling shares paths with other spellings, including supplementary
+  // characters that share one UTF-16 surrogate and edits on a branch boundary.
+  const alphabet = ['a', 'b', 'é', '𐐨', '𐐩'];
+  const vocabulary = alphabet.flatMap((a) =>
+    alphabet.flatMap((b) => [
+      `ab${a}${b}`,
+      `a${a}${b}`,
+      `ab${a}${b}𐐨`,
+      `${a}𐐩a${b}b`,
+    ]),
+  );
+  const corpus = Array.from({ length: 78 }, (_, i) =>
+    item({
+      id: `${i % 5 ? 'a' : 'A'}${i}`,
+      updatedAt: i % 6,
+      markdown: [
+        `${vocabulary[i]} ${vocabulary[(i * 17) % vocabulary.length]}`,
+        `${vocabulary[(i * 23) % vocabulary.length]} ${vocabulary[(i + 2) % vocabulary.length]}`,
+        vocabulary[vocabulary.length - i - 1],
+      ].join(i % 2 ? '\r\n' : '\r'),
+    }),
+  );
+  const queries = new Set(['a', 'ba', '𐐨', 'é𐐩', 'zzzz', 'ab a', 'a 𐐩aab']);
+  for (const word of ['ab𐐨𐐩', 'abé𐐩𐐨', '𐐨𐐩aab', 'a𐐩𐐨']) {
+    const points = Array.from(word);
+    queries.add(word);
+    for (let offset = 0; offset <= points.length; offset++) {
+      const prefix = points.slice(0, offset).join('');
+      const suffix = points.slice(offset).join('');
+      const after = points.slice(offset + 1).join('');
+      queries.add(prefix + '𐐩' + suffix);
+      queries.add(prefix + '𐐩' + after);
+      queries.add(prefix + 'z' + after);
+      queries.add(prefix + after);
+      queries.add(`${prefix} ${word}`.trim());
+    }
+  }
+
+  function matches(query: string, word: string): boolean {
+    if (word.startsWith(query)) return true;
+    const a = Array.from(query);
+    const b = Array.from(word);
+    if (a.length < 4) return false;
+    if (a.length === b.length)
+      return a.filter((point, i) => point !== b[i]).length <= 1;
+    const [shorter, longer] = a.length < b.length ? [a, b] : [b, a];
+    if (longer.length !== shorter.length + 1) return false;
+    return longer.some(
+      (_, i) => longer.toSpliced(i, 1).join('') === shorter.join(''),
+    );
+  }
+
+  const index = new SidebarSearchIndex();
+  const selected = corpus[0];
+  for (const items of [
+    corpus,
+    [
+      { ...selected, updatedAt: 20, markdown: 'zzzz\nab𐐨𐐩 𐐩aab' },
+      ...corpus.slice(1, 68),
+    ],
+    [item({ id: 'new', markdown: 'é𐐩a𐐨b', updatedAt: 20 }), ...corpus.slice(4)],
+    [],
+    corpus.toReversed(),
+  ]) {
+    for (const query of queries) {
+      const expected = items
+        .map((item) => ({
+          item,
+          lineIndex: item.markdown
+            .split(/\r\n|\r|\n/)
+            .findIndex((line) =>
+              query
+                .split(' ')
+                .every((term) =>
+                  line.split(' ').some((word) => matches(term, word)),
+                ),
+            ),
+        }))
+        .filter(({ lineIndex }) => lineIndex !== -1)
+        .sort(
+          ({ item: a }, { item: b }) =>
+            b.updatedAt - a.updatedAt || (a.id < b.id ? -1 : 1),
+        );
+      expect(index.search(items, query), query).toEqual({
+        total: expected.length,
+        matches: expected.slice(0, 50),
+      });
+    }
+  }
+});
+
+it('maintains broad-query lines and totals through saved edits and inherited Trash changes', () => {
+  const parent = item({ id: 'parent', kind: 'tree', markdown: 'Workspace' });
+  const notes = Array.from({ length: 610 }, (_, i) =>
+    item({
+      id: `note-${i.toString().padStart(3, '0')}`,
+      parentId: parent.id,
+      markdown:
+        i % 2
+          ? '**Reference**\n## Signals rewrites'
+          : '**Reference** signals\n## Rewrite signals',
+      updatedAt: i,
+    }),
+  );
+  const items = [parent, ...notes];
+  const search = new ScopedNoteSearch();
+  expect(
+    search
+      .search(items, 'live', 're')
+      .matches.every(({ lineIndex }) => lineIndex === 0),
+  ).toBe(true);
+  const expected = notes
+    .toReversed()
+    .slice(0, 50)
+    .map((item) => ({ item, lineIndex: item.updatedAt % 2 }));
+  expect(search.search(items, 'live', 're sig')).toEqual({
+    total: 610,
+    matches: expected,
+  });
+
+  const latest = notes.at(-1)!;
+  const edited = {
+    ...latest,
+    markdown: 'Nothing\nrewrites\nsignal',
+    updatedAt: 700,
+  };
+  const saved = [parent, ...notes.slice(0, -1), edited];
+  expect(search.search(saved, 'live', 're').matches[0]).toEqual({
+    item: edited,
+    lineIndex: 1,
+  });
+  const updated = notes
+    .slice(0, -1)
+    .toReversed()
+    .slice(0, 50)
+    .map((item) => ({ item, lineIndex: item.updatedAt % 2 }));
+  expect(search.search(saved, 'live', 're sig')).toEqual({
+    total: 609,
+    matches: updated,
+  });
+
+  const trashed = [{ ...parent, deletedAt: 701 }, ...saved.slice(1)];
+  expect(search.search(trashed, 'live', 're sig')).toEqual({
+    total: 0,
+    matches: [],
+  });
+  expect(search.search(trashed, 'trash', 're sig')).toEqual({
+    total: 609,
+    matches: updated,
+  });
+  expect(search.search(saved, 'live', 're sig')).toEqual({
+    total: 609,
+    matches: updated,
   });
 });

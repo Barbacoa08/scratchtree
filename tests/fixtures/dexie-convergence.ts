@@ -1,7 +1,11 @@
+import { MAX_ENVELOPE, MAX_SOURCE } from '../../src/lib/domain/notes';
 import { Diagnostics } from '../../src/lib/diagnostics/service';
 import { problemKind } from '../../src/lib/diagnostics/model';
+import { encodeCloudBackup } from '../../src/lib/sync/backup';
+import { sharedKey } from '../../src/lib/sync/confirmation';
 import { groupRowId } from '../../src/lib/sync/group-metadata';
 import {
+  libraryIdForUser,
   preservePendingIntent,
   digest,
   type PendingIntent,
@@ -10,7 +14,7 @@ import {
 } from '../../src/lib/sync/intents';
 import { ScratchtreeDatabase } from '../../src/lib/sync/database';
 import { DexieRepository } from '../../src/lib/sync/repository';
-import { SyncEngine } from '../../src/lib/sync/engine';
+import { SyncEngine, type SyncEngineOptions } from '../../src/lib/sync/engine';
 import { WorkspaceController } from '../../src/lib/workspace/controller';
 import {
   cleanupResolvedWitness,
@@ -48,7 +52,11 @@ function observeLog(engine: SyncEngine) {
     problems: () => events().map(problemKind).filter(Boolean),
   };
 }
-async function remoteHarness(db: ScratchtreeDatabase, repo: DexieRepository) {
+async function remoteHarness(
+  db: ScratchtreeDatabase,
+  repo: DexieRepository,
+  beforeUpToDate?: SyncEngineOptions['beforeUpToDate'],
+) {
   const server = {
     groupRow: await db.libraries.get(groupRowId(await repo.getEpoch())),
     pointer: (await db.libraries.get(repo.libraryId))!,
@@ -77,6 +85,7 @@ async function remoteHarness(db: ScratchtreeDatabase, repo: DexieRepository) {
     clock = Date.now(),
     failCollection = false,
     collections = 0;
+  const witnessReads: (string | null)[] = [];
   const fetcher: typeof fetch = async (input) => {
     if (before) {
       const hook = before;
@@ -107,8 +116,15 @@ async function remoteHarness(db: ScratchtreeDatabase, repo: DexieRepository) {
           : key === server.groupRow?.id
             ? server.groupRow
             : undefined;
-    else if (table === 'witnesses') value = server.witnesses.get(key!);
-    else {
+    else if (table === 'witnesses') {
+      witnessReads.push(key);
+      value = key
+        ? server.witnesses.get(key)
+        : [...server.witnesses.values()].filter(
+            (row) =>
+              row.epoch === new URL(String(input)).searchParams.get('epoch'),
+          );
+    } else {
       const rows =
         table === 'notes'
           ? server.notes
@@ -129,6 +145,7 @@ async function remoteHarness(db: ScratchtreeDatabase, repo: DexieRepository) {
     serialize: queue,
     onInvalidation: () => {},
     fetch: fetcher,
+    beforeUpToDate,
     now: () => clock,
   });
   let state!: import('../../src/lib/sync/service-types').SyncState;
@@ -136,6 +153,7 @@ async function remoteHarness(db: ScratchtreeDatabase, repo: DexieRepository) {
   return {
     server,
     engine,
+    witnessReads,
     queue,
     async drain() {
       // Let an automatic turn finish and enqueue its coalesced follow-up.
@@ -165,6 +183,154 @@ async function remoteHarness(db: ScratchtreeDatabase, repo: DexieRepository) {
         server.witnesses.set(row.id, row);
     },
   };
+}
+async function checkNearLimitConfirmation(
+  db: ScratchtreeDatabase,
+  repo: DexieRepository,
+) {
+  const epoch = await repo.getEpoch();
+  const notes = Array.from({ length: 512 }, (_, index) => ({
+    epoch,
+    id: '00000000-0000-4000-8000-' + String(index + 1).padStart(12, '0'),
+    kind: 'note' as const,
+    markdown: ('🌱' + index).padEnd(20_178, 'x'),
+    done: false,
+    color: null,
+    createdAt: 1_700_000_000_000,
+    updatedAt: 1_700_000_000_000,
+    placement: {
+      parentId: null,
+      deletedAt: null,
+      restoreParentId: null,
+      restoreIndex: null,
+    },
+  }));
+  // A delayed body can coexist with the marker for its permanent deletion.
+  const shadowed = { ...notes[0], id: crypto.randomUUID(), markdown: 'purged' };
+  await db.notes.bulkAdd([...notes, shadowed]);
+  await db.purges.add({ epoch, id: shadowed.id, purgedAt: 42 });
+  await db.orders.add({
+    epoch,
+    id: 'root:live',
+    parentId: null,
+    scope: 'live',
+    ids: notes.map((row) => row.id),
+  });
+  const { items, drafts, undoDeleteIds } = await repo.loadWorkspace();
+  const backup = encodeCloudBackup({
+    library: { items, purgedIds: [] },
+    device: { drafts, undoDeleteIds, recovery: [] },
+  });
+  const h = await remoteHarness(db, repo);
+  const stringify = JSON.stringify;
+  let wholeViews = 0;
+  try {
+    const { orders, purges } = h.server;
+    const bytes = (s: string) => new TextEncoder().encode(s).length;
+    const backupBytes = bytes(backup);
+    const sharedBytes = bytes(sharedKey({ epoch, notes, orders, purges }));
+    assert(
+      backupBytes < MAX_ENVELOPE && sharedBytes > MAX_ENVELOPE,
+      `expected compact V8 (${backupBytes}) below 10 MiB and shared rows (${sharedBytes}) above it`,
+    );
+    // Count comparison copies only. The server mock serializes wire rows,
+    // and the repository must still validate the complete V8 envelope.
+    JSON.stringify = new Proxy(stringify, {
+      apply(target, receiver, args) {
+        const value = args[0];
+        if (
+          value?.notes?.length === notes.length + 1 ||
+          (Array.isArray(value) &&
+            value.length === notes.length &&
+            value[0]?.position !== undefined)
+        )
+          wholeViews++;
+        return Reflect.apply(target, receiver, args);
+      },
+    });
+    h.server.notes.reverse();
+    await h.engine.retry();
+    assert(
+      h.state.state === 'up-to-date' && h.state.lastConfirmed,
+      'shuffled rows confirm with the same Root order',
+    );
+    assert(
+      h.state.confirmedStorage?.bytes ===
+        notes.reduce((n, row) => n + bytes(row.markdown), 0) &&
+        h.state.confirmedStorage.epoch === epoch,
+      'cloud storage counts only confirmed UTF-8 note sources',
+    );
+    const first = h.state.lastConfirmed;
+    const collections = h.collections;
+    h.advance();
+    const saved = await repo.setItemDone(id, true);
+    assert(
+      saved.items.find((row) => row.id === id)?.done &&
+        (await db.pending.count()) === 1,
+      'completion is saved locally and awaits confirmation',
+    );
+    const completed = (await db.notes.get([epoch, id]))!;
+    h.server.notes = h.server.notes.map((row) =>
+      row.id === id ? completed : row,
+    );
+    await h.publishWitnesses();
+    await h.engine.retry();
+    assert(
+      h.state.state === 'up-to-date' &&
+        h.state.lastConfirmed !== first &&
+        !(await db.pending.count()) &&
+        h.collections === collections,
+      'the exact completion advances the baseline without refetching collections',
+    );
+    const confirmed = h.state.lastConfirmed;
+    h.advance();
+    // Simulate a cache delivery that disagrees with the server by one byte.
+    const last = notes.at(-1)!;
+    const markdown = last.markdown.slice(0, -1) + 'y';
+    await db.notes.update([epoch, last.id], { markdown });
+    const states: string[] = [];
+    const unsubscribe = h.engine.subscribe((next) => states.push(next.state));
+    states.length = 0; // Discard the previous confirmation sent on subscription.
+    await h.engine.retry();
+    unsubscribe();
+    assert(
+      h.state.issue === 'syncIncoming' &&
+        states.at(-1) === 'needs-sync' &&
+        !states.includes('up-to-date') &&
+        h.state.lastConfirmed === confirmed &&
+        h.collections > collections,
+      'the previous proof cannot confirm a different final byte',
+    );
+    h.server.notes.find((row) => row.id === last.id)!.markdown = markdown;
+    await h.engine.retry();
+    assert(
+      h.state.state === 'up-to-date' && h.state.lastConfirmed !== confirmed,
+      'agreement restores confirmation',
+    );
+    const raw = await db.notes.toArray();
+    const rows = raw.filter((row) => row.id !== shadowed.id);
+    assert(
+      raw.some(
+        (row) => row.id === shadowed.id && row.markdown === shadowed.markdown,
+      ) &&
+        rows.length === notes.length &&
+        rows.every(
+          (row, i) =>
+            row.id === notes[i].id &&
+            row.done === (row.id === id) &&
+            row.markdown ===
+              (row.id === last.id ? markdown : notes[i].markdown),
+        ),
+      'exact sources and completion survive the stale read and retry',
+    );
+    assert(
+      wholeViews === 0,
+      `serialized ${wholeViews} whole views for comparison (V8 ${backupBytes} bytes, shared ${sharedBytes} bytes)`,
+    );
+  } finally {
+    JSON.stringify = stringify;
+    h.engine.close();
+  }
 }
 async function checkConnectivity(
   db: ScratchtreeDatabase,
@@ -576,9 +742,43 @@ export async function run(
 ) {
   const name = 'task3-' + crypto.randomUUID(),
     db = new ScratchtreeDatabase({ name }),
-    repo = new DexieRepository(db, files);
+    repo = new DexieRepository(
+      db,
+      files,
+      scenario.startsWith('overflow-cloud')
+        ? await libraryIdForUser('synthetic-overflow')
+        : undefined,
+    );
   await repo.loadWorkspace();
   try {
+    if (scenario === 'near-limit-confirmation') {
+      await checkNearLimitConfirmation(db, repo);
+      return 'ok';
+    }
+    if (scenario === 'retired-rollback-groups') {
+      const epoch = await repo.getEpoch();
+      const group = { id: crypto.randomUUID(), name: 'Reading', itemIds: [] };
+      await repo.changeGroups({ type: 'createGroup', group });
+      await db.libraries.delete(groupRowId(epoch));
+      await db.libraries.put({
+        id: repo.libraryId,
+        epoch: crypto.randomUUID(),
+      });
+      const current = await repo.loadWorkspace();
+      assert(
+        !current.groups?.some((g) => g.id === group.id) &&
+          (await db.recovery.toArray()).some(
+            (r) =>
+              r.kind === 'library' &&
+              r.originEpoch === epoch &&
+              r.snapshot.groups?.some(
+                (g) => g.id === group.id && g.name === group.name,
+              ),
+          ),
+        'a group-only library belongs in local recovery after a lost first upload',
+      );
+      return 'ok';
+    }
     await repo.captureItem({
       id,
       location: { scope: 'live', itemId: null },
@@ -958,8 +1158,183 @@ export async function run(
       }
       return 'ok';
     } else if (
+      scenario === 'retired-order-only' ||
+      scenario === 'retired-partial' ||
+      scenario === 'retired-partial-purge' ||
+      scenario === 'retired-partial-malformed'
+    ) {
+      const other = crypto.randomUUID(),
+        next = crypto.randomUUID();
+      const partial = scenario !== 'retired-order-only';
+      const purge = scenario === 'retired-partial-purge';
+      if (partial) {
+        await repo.captureItem({
+          id: other,
+          location: { scope: 'live', itemId: null },
+          markdown: 'second note',
+          draft: { key: 'compose', revision: 0 },
+        });
+        if (purge) {
+          await db.notes.delete([epoch, other]);
+          await db.purges.put({ id: other, epoch, purgedAt: Date.now() });
+        } else
+          await db.notes.update([epoch, other], {
+            markdown: 'newer surviving source',
+          });
+      }
+      const malformed = scenario === 'retired-partial-malformed';
+      if (malformed) {
+        const broken = { id: groupRowId(epoch), epoch, invalid: 'malformed' };
+        await db.libraries.put(broken);
+      }
+      const missing = (await db.notes.get([epoch, id]))!;
+      await db.notes.delete([epoch, id]);
+      await db.libraries.put({ id: repo.libraryId, epoch: next });
+      assert(
+        (await repo.assessView()).kind === 'invalid-shared',
+        'an unexplained gap must block adoption and allow raw recovery',
+      );
+      let blocked = false;
+      try {
+        await repo.loadWorkspace();
+      } catch {
+        blocked = true;
+      }
+      const raw = await rawRecovery(db, repo.libraryId, next);
+      assert(
+        blocked &&
+          raw.retired?.epoch === epoch &&
+          raw.retired.orders.length === 1 &&
+          raw.retired.lastValid.items.some(
+            (row) => row.id === id && row.markdown === missing.markdown,
+          ) &&
+          raw.retired.purges.length === Number(purge) &&
+          (!partial ||
+            purge ||
+            raw.retired.notes.some(
+              (row) =>
+                typeof row === 'object' &&
+                row !== null &&
+                'markdown' in row &&
+                row.markdown === 'newer surviving source',
+            )) &&
+          !raw.recovery.some(
+            (row) => row.kind === 'library' && row.originEpoch === epoch,
+          ),
+        'preserve the exact last view and retained rows for raw recovery',
+      );
+      await db.notes.add(missing);
+      if (malformed) {
+        assert(
+          (await repo.assessView()).kind === 'invalid-shared',
+          'a surviving unreadable group must keep raw recovery reachable',
+        );
+        const dangling = {
+          id: groupRowId(epoch),
+          epoch,
+          ['m_favorites_' + crypto.randomUUID()]: 0,
+        };
+        await db.libraries.put(dangling);
+        assert(
+          (await repo.assessView()).kind === 'invalid-shared' &&
+            (await rawRecovery(db, repo.libraryId, next)).retired?.epoch ===
+              epoch,
+          'an invalid group membership after projection must retain raw export',
+        );
+        await db.libraries.delete(groupRowId(epoch));
+      }
+      await repo.loadWorkspace();
+      const copies = (await db.recovery.toArray()).filter(
+        (r) => r.kind === 'library' && r.originEpoch === epoch,
+      );
+      assert(
+        copies.length === 1 &&
+          copies[0].kind === 'library' &&
+          copies[0].snapshot.items.length === (partial && !purge ? 2 : 1) &&
+          copies[0].snapshot.items.some(
+            (row) => row.id === id && row.markdown === missing.markdown,
+          ) &&
+          (!partial ||
+            purge ||
+            copies[0].snapshot.items.some(
+              (row) =>
+                row.id === other && row.markdown === 'newer surviving source',
+            )),
+        'once complete, archive only retained sources, including later edits',
+      );
+      return 'ok';
+    } else if (scenario === 'retired-invalid-with-purge') {
+      await db.notes.delete([epoch, id]);
+      await db.purges.add({ epoch, id, purgedAt: Date.now() });
+      const invalid = { id: groupRowId(epoch), epoch, invalid: 'malformed' };
+      await db.libraries.put(invalid);
+      await db.libraries.put({
+        id: repo.libraryId,
+        epoch: crypto.randomUUID(),
+      });
+      const key = 'library-view:' + repo.libraryId;
+      const before = await db.device.get(key);
+      let failed = false;
+      try {
+        await repo.loadWorkspace();
+      } catch {
+        failed = true;
+      }
+      assert(
+        failed &&
+          before &&
+          JSON.stringify(await db.device.get(key)) === JSON.stringify(before) &&
+          !(await db.recovery.toArray()).some(
+            (r) => r.kind === 'library' && r.originEpoch === epoch,
+          ),
+        'invalid retired data must not revive purged notes from the last device view',
+      );
+      return 'ok';
+    } else if (scenario === 'retired-rollback-reopen') {
+      const before = await repo.loadWorkspace();
+      const older = crypto.randomUUID();
+      await db.recovery.add({
+        id: older,
+        kind: 'library',
+        snapshot: before,
+        originEpoch: epoch,
+        reason: 'rejected',
+        recordedAt: 1,
+      });
+      await repo.checkpointDraft(id, 'local inline edit', 2);
+      await repo.checkpointDraft('compose', 'local capture', 3);
+      const original = await repo.loadWorkspace();
+      const next = crypto.randomUUID();
+      await db.notes.clear();
+      await db.orders.clear();
+      await db.libraries.put({ id: repo.libraryId, epoch: next });
+      const prior = await db.recovery.toArray();
+      const reopened = new DexieRepository(db, files);
+      assert(
+        (await reopened.assessView()).kind === 'adoption' &&
+          JSON.stringify(await db.recovery.toArray()) === JSON.stringify(prior),
+        'preview of the competing upload must be side-effect free',
+      );
+      await reopened.loadWorkspace();
+      await reopened.loadWorkspace();
+      const copies = (await db.recovery.toArray()).filter(
+        (r) => r.kind === 'library' && r.originEpoch === epoch,
+      );
+      const found = copies.find((row) => row.id !== older);
+      assert(
+        copies.length === 2 &&
+          found?.kind === 'library' &&
+          found.originEpoch === epoch &&
+          found.reason === 'replaced' &&
+          original.drafts.length === 2 &&
+          JSON.stringify(found.snapshot) === JSON.stringify(original),
+        'an older archive must not hide the later acknowledged draft checkpoints',
+      );
+      return 'ok';
+    } else if (
       scenario === 'retired-export' ||
-      scenario === 'retired-marker-export'
+      scenario === 'retired-marker-export' ||
+      scenario === 'retired-rollback-export'
     ) {
       const template = (await db.notes.get([epoch, id]))!;
       const marked = 'last acknowledged E1'.padEnd(1024 * 1024, 'm');
@@ -972,14 +1347,19 @@ export async function run(
       }));
       await db.notes.bulkAdd(rows);
       await repo.loadWorkspace();
-      const fallback = scenario === 'retired-marker-export';
-      await db.notes.bulkPut(
-        rows.map((r) => ({
-          ...r,
-          markdown: latest,
-          ...(fallback ? { color: 'invalid' as never } : {}),
-        })),
-      );
+      const rolledBack = scenario === 'retired-rollback-export';
+      const fallback = rolledBack || scenario === 'retired-marker-export';
+      if (rolledBack) {
+        await db.notes.clear();
+        await db.orders.clear();
+      } else
+        await db.notes.bulkPut(
+          rows.map((r) => ({
+            ...r,
+            markdown: latest,
+            ...(fallback ? { color: 'invalid' as never } : {}),
+          })),
+        );
       const next = crypto.randomUUID();
       await db.notes.bulkAdd(
         rows.map((r) => ({ ...r, epoch: next, markdown: incoming })),
@@ -998,6 +1378,11 @@ export async function run(
         epoch: 'other',
         markdown: 'unrelated account text',
       });
+      if (rolledBack)
+        assert(
+          (await repo.assessView()).kind === 'device-capacity',
+          'missing first upload must count toward the replacement envelope',
+        );
       let failed = false;
       try {
         await repo.loadWorkspace();
@@ -1059,6 +1444,21 @@ export async function run(
       } finally {
         engine.close();
       }
+      if (rolledBack) {
+        await db.notes.where('epoch').equals(next).delete();
+        await repo.loadWorkspace();
+        const copies = (await db.recovery.toArray()).filter(
+          (r) => r.kind === 'library' && r.originEpoch === epoch,
+        );
+        assert(
+          copies.length === 1 &&
+            copies[0].kind === 'library' &&
+            copies[0].originEpoch === epoch &&
+            copies[0].snapshot.items.filter((n) => n.markdown === marked)
+              .length === rows.length,
+          'retry after reducing the incoming library must recover the full original',
+        );
+      }
       return 'ok';
     }
     if (scenario === 'device-capacity' || scenario === 'adoptable-input') {
@@ -1105,7 +1505,11 @@ export async function run(
         );
         let rejected = false;
         try {
-          await h.engine.purgeOverflow({ epoch, ids: [id] });
+          await h.engine.purgeOverflow({
+            libraryId: repo.libraryId,
+            epoch,
+            rows: [template],
+          });
         } catch {
           rejected = true;
         }
@@ -1149,6 +1553,41 @@ export async function run(
         scenario.slice('connectivity-'.length),
         advanceConfirmationClock,
       );
+      return 'ok';
+    }
+    if (scenario === 'confirmation-late-source') {
+      const markdown = 'originaL';
+      let changed = false;
+      const h = await remoteHarness(db, repo, async (provenEpoch) => {
+        if (changed) return;
+        changed = true;
+        await db.notes.update([provenEpoch, id], { markdown });
+      });
+      const states: (typeof h.state)[] = [];
+      h.engine.subscribe((state) => states.push(state));
+      try {
+        await h.engine.retry();
+        assert(
+          changed &&
+            h.state.issue === 'syncIncoming' &&
+            states.at(-1)?.state === 'needs-sync' &&
+            states.every(
+              (s) => s.state !== 'up-to-date' && s.lastConfirmed === null,
+            ),
+          'a cache change after proof blocks publication and the confirmation timestamp',
+        );
+        h.server.notes[0].markdown = markdown;
+        h.advance();
+        await h.engine.retry();
+        assert(
+          h.state.state === 'up-to-date' &&
+            h.state.lastConfirmed &&
+            (await db.notes.get([epoch, id]))?.markdown === markdown,
+          'fresh agreement confirms the late source',
+        );
+      } finally {
+        h.engine.close();
+      }
       return 'ok';
     }
     if (scenario === 'engine-quiet-status') {
@@ -1838,8 +2277,11 @@ export async function run(
         onInvalidation: () => {},
       });
       await engine.purgeOverflow({
+        libraryId: reopened.libraryId,
         epoch,
-        ids: ['00000000-0000-4000-8000-000000020001'],
+        rows: (await engine.inspectOverflow()).rows.filter(
+          (row) => row.id === '00000000-0000-4000-8000-000000020001',
+        ),
       });
       const view = await reopened.loadWorkspace();
       assert(
@@ -2187,6 +2629,310 @@ export async function run(
         'counter survives reopen',
       );
       reopened.close();
+    } else if (
+      scenario.startsWith('overflow-cloud') ||
+      scenario === 'overflow-legacy' ||
+      scenario === 'overflow-owner' ||
+      scenario === 'overflow-tombstone' ||
+      scenario === 'overflow-stale' ||
+      scenario === 'overflow-race' ||
+      scenario === 'overflow-metadata'
+    ) {
+      const first = (await db.notes.get([epoch, id]))!;
+      const oversized = {
+        ...first,
+        id: crypto.randomUUID(),
+        markdown: 'Same heading\n'.padEnd(
+          (scenario === 'overflow-stale' ? MAX_ENVELOPE : MAX_SOURCE) + 1,
+          'x',
+        ),
+      };
+      const unrelated = { ...first, id: crypto.randomUUID() };
+      const extra =
+        scenario === 'overflow-cloud-batch'
+          ? Array.from({ length: 7 }, () => ({
+              ...first,
+              id: crypto.randomUUID(),
+            }))
+          : [];
+      await db.notes.bulkAdd([oversized, unrelated, ...extra]);
+      const cloud = scenario.startsWith('overflow-cloud')
+        ? await remoteHarness(db, repo)
+        : undefined;
+      const engine =
+        cloud?.engine ??
+        new SyncEngine({
+          db,
+          repository: repo,
+          files,
+          serialize: serial(),
+          onInvalidation: () => {},
+        });
+      try {
+        const inspect = async () => {
+          const inspection = await engine.inspectOverflow();
+          assert(inspection.overflow, 'expected shared overflow');
+          const rows = [id, oversized.id, ...extra.map((row) => row.id)].map(
+            (key) => inspection.rows.find((row) => row.id === key)!,
+          );
+          return { libraryId: inspection.libraryId, epoch, rows };
+        };
+        const selection = await inspect();
+        const witnesses = await db.witnesses.count();
+        const pending = JSON.stringify(await db.pending.toArray());
+        const user = cloud
+          ? { ...db.cloud.currentUser.getValue(), userId: 'synthetic-overflow' }
+          : undefined;
+        if (user) Object.assign(db.cloud.currentUser, { getValue: () => user });
+        if (
+          scenario === 'overflow-legacy' ||
+          scenario === 'overflow-cloud-legacy'
+        ) {
+          const oldCorrection = async (
+            ids: string[],
+            options: { applied?: boolean; epoch?: string } = {},
+          ) => {
+            const oldEpoch = options.epoch ?? epoch;
+            const command = {
+              kind: 'correctivePurge' as const,
+              epoch: oldEpoch,
+              ids,
+            };
+            const expected = { items: [], orders: [], purgedIds: ids };
+            return preservePendingIntent(db, {
+              id: crypto.randomUUID(),
+              epoch: oldEpoch,
+              command,
+              expected,
+              fingerprint: await digest({ epoch: oldEpoch, command }),
+              digest: await digest({ command, expected }),
+              recordedAt: Date.now(),
+              localApplied: options.applied ?? false,
+              sequence: 0,
+            });
+          };
+          const ids = selection.rows.map((row) => row.id);
+          const retire = [
+            await oldCorrection(ids),
+            await oldCorrection(ids),
+            await oldCorrection([...ids].reverse()),
+          ];
+          const witnessed = await oldCorrection(ids);
+          await db.witnesses.put({
+            id: witnessed.id,
+            epoch,
+            digest: witnessed.digest,
+            recordedAt: witnessed.recordedAt,
+          });
+          const resolved = await oldCorrection(ids);
+          await db.device.put({
+            key: 'resolved-witness:' + resolved.id,
+            value: { id: resolved.id },
+          });
+          const malformed = await oldCorrection(ids);
+          await db.pending.update(malformed.id, { digest: 'bad-proof' });
+          const wrongOrder = await oldCorrection([...ids].reverse());
+          await db.pending.update(wrongOrder.id, {
+            fingerprint: retire[0].fingerprint,
+          });
+          await oldCorrection(ids, { applied: true });
+          await oldCorrection(ids, { epoch: 'other-epoch' });
+          await oldCorrection([id, id]);
+          await oldCorrection([id, unrelated.id]);
+          if (cloud) {
+            for (let i = 0; i < 8; i++) retire.push(await oldCorrection(ids));
+            const remote = await oldCorrection([...ids].reverse());
+            cloud.server.witnesses.set(remote.id, {
+              id: remote.id,
+              epoch,
+              digest: remote.digest,
+              recordedAt: remote.recordedAt,
+            });
+          }
+          const before = await db.pending.toArray();
+          await engine.purgeOverflow(selection);
+          const entries = await db.pending.toArray();
+          const keep = before.filter(
+            (entry) => !retire.some((item) => item.id === entry.id),
+          );
+          assert(
+            entries.length === keep.length + 1 &&
+              keep.every((item) =>
+                entries.some(
+                  (entry) => JSON.stringify(item) === JSON.stringify(entry),
+                ),
+              ) &&
+              entries.some(
+                (entry) =>
+                  entry.localApplied &&
+                  entry.command.kind === 'correctivePurge' &&
+                  entry.command.reviewDigest,
+              ),
+            'retire every exact unwitnessed unapplied correction in either order and preserve every other receipt',
+          );
+          if (cloud)
+            assert(
+              cloud.witnessReads.length === 1 && cloud.witnessReads[0] === null,
+              'multiple stale commands use one epoch witness read',
+            );
+          return 'ok';
+        }
+        if (scenario === 'overflow-owner') {
+          const other = new DexieRepository(db, files, 'other-account');
+          await db.libraries.put({ id: other.libraryId, epoch });
+          const otherEngine = new SyncEngine({
+            db,
+            repository: other,
+            files,
+            serialize: serial(),
+            onInvalidation: () => {},
+          });
+          try {
+            assert(
+              (await otherEngine.purgeOverflow(selection).then(
+                () => false,
+                () => true,
+              )) && (await db.notes.count()) === 3,
+              'identical rows in a different library cannot reuse the selection',
+            );
+          } finally {
+            otherEngine.close();
+          }
+          return 'ok';
+        }
+        if (scenario === 'overflow-tombstone') {
+          await db.purges.put({ epoch, id, purgedAt: 42 });
+          assert(
+            (await engine.purgeOverflow(selection).then(
+              () => false,
+              () => true,
+            )) &&
+              (await db.purges.get([epoch, id]))?.purgedAt === 42 &&
+              (await db.notes.count()) === 3,
+            'a peer purge must keep its timestamp and reject the batch',
+          );
+          return 'ok';
+        }
+        const changed =
+          scenario === 'overflow-metadata'
+            ? { ...oversized, done: true }
+            : { ...oversized, markdown: oversized.markdown + ' peer edit 雪' };
+        if (cloud && user) {
+          const reject = async (message: string, request = selection) => {
+            const rejected = await engine.purgeOverflow(request).then(
+              () => false,
+              () => true,
+            );
+            assert(
+              rejected &&
+                (await db.notes.count()) === 3 + extra.length &&
+                (await db.purges.count()) === 0 &&
+                (await db.witnesses.count()) === witnesses &&
+                JSON.stringify(await db.pending.toArray()) === pending,
+              message,
+            );
+          };
+          const index = cloud.server.notes.findIndex(
+            (row) => row.id === oversized.id,
+          );
+          cloud.server.notes[index] = changed;
+          await reject('undelivered server edit must prevent correction');
+          cloud.server.notes[index] = {
+            ...oversized,
+            markdown: 'already corrected',
+          };
+          await reject(
+            'a smaller server library no longer authorizes deletion of an unchanged note',
+            { ...selection, rows: [selection.rows[0]] },
+          );
+          cloud.server.notes[index] = oversized;
+          const orders = cloud.server.orders;
+          cloud.server.orders = [];
+          await reject('an unseen order change must prevent correction');
+          cloud.server.orders = orders;
+          const groups = cloud.server.groupRow;
+          cloud.server.groupRow = {
+            id: groupRowId(epoch),
+            epoch: 'unseen group changes',
+          };
+          await reject('an unseen group change must prevent correction');
+          cloud.server.groupRow = groups;
+          cloud.server.pointer.epoch = 'replacement';
+          await reject('a replaced server pointer must prevent correction');
+          cloud.server.pointer.epoch = epoch;
+          cloud.hook(async () => new Response('', { status: 503 }));
+          await reject('unavailable confirmation must prevent correction');
+          cloud.server.purges.push({ epoch, id, purgedAt: 42 });
+          await reject('a remote tombstone must prevent correction');
+          cloud.server.purges.length = 0;
+          cloud.hook(async () => {
+            user.userId = 'another-account';
+          });
+          await reject(
+            'a change of authenticated user must prevent correction',
+          );
+          user.userId = 'synthetic-overflow';
+          await engine.purgeOverflow(selection);
+          assert(
+            (await db.purges.count()) === selection.rows.length &&
+              (await db.notes.get([epoch, unrelated.id]))?.markdown ===
+                unrelated.markdown,
+            'matching server and cache allow the exact selection',
+          );
+          return 'ok';
+        }
+        if (scenario === 'overflow-race') {
+          const assess = repo.assessView.bind(repo);
+          repo.assessView = (...args) =>
+            assess(...args).then(async (result) => {
+              repo.assessView = assess;
+              await db.notes.put(changed);
+              return result;
+            });
+        } else await db.notes.put(changed);
+        for (const attempt of ['confirmation', 'retry']) {
+          const rejected = await engine.purgeOverflow(selection).then(
+            () => false,
+            () => true,
+          );
+          const saved = await db.notes.get([epoch, oversized.id]);
+          assert(
+            rejected &&
+              saved?.markdown === changed.markdown &&
+              saved.done === changed.done &&
+              (await db.notes.get([epoch, id])) &&
+              (await db.witnesses.count()) === witnesses &&
+              (await db.purges.count()) === 0,
+            'stale ' + attempt + ' must preserve every selected note',
+          );
+        }
+        assert(
+          JSON.stringify(await db.pending.toArray()) === pending,
+          'stale rejection must leave no pending correction',
+        );
+        const reviewed = await inspect();
+        if (scenario === 'overflow-race') reviewed.rows.shift();
+        await db.notes.update([epoch, unrelated.id], { markdown: 'newer' });
+        await engine.purgeOverflow(reviewed);
+        const corrections = (await db.pending.toArray()).filter(
+          (p) => p.command.kind === 'correctivePurge',
+        );
+        assert(
+          corrections.length === 1 &&
+            corrections[0].localApplied &&
+            corrections[0].command.kind === 'correctivePurge' &&
+            corrections[0].command.reviewDigest === (await digest(reviewed)),
+          'only the newly reviewed batch gets a receipt',
+        );
+        assert(
+          (await db.purges.count()) === reviewed.rows.length &&
+            (await db.notes.count()) === 3 - reviewed.rows.length &&
+            (await db.notes.get([epoch, unrelated.id]))?.markdown === 'newer',
+          'fresh inspection authorizes only the selected rows',
+        );
+      } finally {
+        engine.close();
+      }
     } else if (scenario === 'overflow') {
       const template = (await db.notes.toArray())[0];
       const rows = Array.from({ length: 20000 }, (_, n) => ({
@@ -2207,7 +2953,11 @@ export async function run(
         before.overflow && before.rows.length === 20001,
         'all raw overflow rows available',
       );
-      await engine.purgeOverflow({ epoch, ids: [id] });
+      await engine.purgeOverflow({
+        libraryId: before.libraryId,
+        epoch,
+        rows: before.rows.filter((row) => row.id === id),
+      });
       assert(
         !(await engine.inspectOverflow()).overflow,
         'exact corrective deletion returns valid',

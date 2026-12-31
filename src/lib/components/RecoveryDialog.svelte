@@ -1,29 +1,31 @@
 <script lang="ts">
   import { tick } from 'svelte';
-  type Inspection = {
-    epoch: string;
-    overflow: boolean;
-    rows: { id: string; markdown: string }[];
-  };
+  import type {
+    OverflowInspection,
+    OverflowSelection,
+  } from '../sync/service-types';
   let {
     inspection,
+    reviewBlocked,
     pending,
     error,
     onremove,
     onclose,
   }: {
-    inspection: Inspection;
+    inspection: OverflowInspection;
+    reviewBlocked: boolean;
     pending: boolean;
     error: string;
-    onremove: (request: { epoch: string; ids: string[] }) => void;
+    onremove: (request: OverflowSelection) => void;
     onclose: () => void;
   } = $props();
   let dialog: HTMLDialogElement;
-  let selectionEpoch: string | undefined;
+  let previousInspection: OverflowInspection | undefined;
   let selected = $state<string[]>([]);
   let page = $state(0);
   let inspected = $state<string | null>(null);
   let status = $state<HTMLElement>();
+  let close = $state<HTMLButtonElement>();
   const pageSize = 50;
   let pages = $derived(
     Math.max(1, Math.ceil(inspection.rows.length / pageSize)),
@@ -34,15 +36,17 @@
       (Math.min(page, pages - 1) + 1) * pageSize,
     ),
   );
-  let available = $derived(new Set(inspection.rows.map((row) => row.id)));
+  let available = $derived(
+    new Map(inspection.rows.map((row) => [row.id, row])),
+  );
   let chosen = $derived(selected.filter((id) => available.has(id)));
   $effect(() => {
-    if (inspection.epoch !== selectionEpoch) {
-      selectionEpoch = inspection.epoch;
-      selected = [];
+    if (inspection.epoch !== previousInspection?.epoch) {
       inspected = null;
       page = 0;
     }
+    if (inspection !== previousInspection) selected = [];
+    previousInspection = inspection;
   });
   function mount(node: HTMLDialogElement) {
     dialog = node;
@@ -50,7 +54,11 @@
     return { destroy: () => node.close() };
   }
   $effect(() => {
-    if (pending) void tick().then(() => status?.focus());
+    if (pending)
+      void tick().then(() => {
+        if (pending) status?.focus();
+      });
+    else if (reviewBlocked) close?.focus();
   });
   function keydown(event: KeyboardEvent) {
     event.stopPropagation();
@@ -102,7 +110,7 @@
         recovery may still exceed this Mac’s capacity.
       </p>{/if}
     {#if !inspection.rows.length}<p>No raw notes remain.</p>{:else}
-      <fieldset disabled={pending || !inspection.overflow}>
+      <fieldset disabled={pending || reviewBlocked || !inspection.overflow}>
         <legend>Select raw notes to remove</legend>
         <div class="raw-notes">
           {#each visible as row, index (row.id)}
@@ -156,10 +164,18 @@
     {#if error}<p role="alert">{error}</p>{/if}
   </div>
   <div class="auth-actions">
-    <button disabled={pending} onclick={onclose}>Close</button><button
-      disabled={pending || !inspection.overflow || !chosen.length}
-      onclick={() => onremove({ epoch: inspection.epoch, ids: [...chosen] })}
-      >Permanently remove selected</button
+    <button bind:this={close} disabled={pending} onclick={onclose}>Close</button
+    ><button
+      disabled={pending ||
+        reviewBlocked ||
+        !inspection.overflow ||
+        !chosen.length}
+      onclick={() =>
+        onremove({
+          libraryId: inspection.libraryId,
+          epoch: inspection.epoch,
+          rows: chosen.map((id) => available.get(id)!),
+        })}>Permanently remove selected</button
     >
   </div>
 </dialog>

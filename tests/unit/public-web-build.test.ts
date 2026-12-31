@@ -213,7 +213,7 @@ test('the opt-in production editor pins the account API, preserves reporting, an
         'https://' + 'b'.repeat(32) + '@o0.ingest.us.sentry.io/2',
     },
     undefined,
-    'public-web-sync',
+    'public-web-sync.' + liveSyncConfig({}).policy.id,
   );
   const headers = readFileSync(join(dir, '_headers'), 'utf8');
   const worker = readFileSync(join(dir, 'offline-worker.js'), 'utf8');
@@ -223,11 +223,18 @@ test('the opt-in production editor pins the account API, preserves reporting, an
   expect(headers).not.toContain('paddle.com');
   const policy = JSON.parse(/^const syncNetwork = (.+);$/m.exec(worker)![1]);
   expect(policy).toMatchObject({
-    protocol: 2,
+    protocol: 7,
+    catalog: true,
+    billing: true,
+    setup: true,
     databaseOrigin: cloudConfiguration.databaseUrl,
     accountOrigin: liveAccount,
   });
   expect(worker).toContain('https://o0.ingest.us.sentry.io/api/2/envelope/');
+  expect(worker).toContain('const shellStorage = "catalog-v1";');
+  expect(
+    JSON.parse(readFileSync(join(dir, 'app-release.json'), 'utf8')).storage,
+  ).toBe('catalog-v1');
 });
 test('build profiles reject mismatched live and disposable services', () => {
   const input = {

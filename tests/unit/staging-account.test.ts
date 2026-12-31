@@ -285,3 +285,29 @@ it('accepts only a fixed first-payment window without paid benefits', async () =
     await expect(status(patch)).rejects.toThrow();
   }
 });
+
+it('requires positive writer agreement before production catalog access', async () => {
+  const live = 'https://scratchtree-sync-account.netlify.app';
+  const request = vi.fn<typeof fetch>(async () => Response.json(grant));
+  const catalog = createStagingAccount(live, request, true);
+  await expect(catalog.status(identity)).rejects.toThrow(/verified/);
+  await expect(catalog.resumeSetup(identity)).rejects.toThrow(/verified/);
+  request.mockImplementation(async () =>
+    Response.json({ ...grant, syncFormat: 'catalog-v1' }),
+  );
+  await expect(catalog.status(identity, true)).resolves.toMatchObject(grant);
+  await expect(catalog.resumeSetup(identity)).resolves.toMatchObject(grant);
+  expect(
+    request.mock.calls.map(([, init]) => JSON.parse(String(init?.body))),
+  ).toEqual([
+    { syncFormat: 'catalog-v1' },
+    { syncFormat: 'catalog-v1' },
+    { syncFormat: 'catalog-v1', refreshSubscription: true },
+    { syncFormat: 'catalog-v1' },
+  ]);
+  request.mockImplementation(async () => Response.json(grant));
+  await expect(
+    createStagingAccount(live, request).status(identity),
+  ).resolves.toMatchObject(grant);
+  expect(request.mock.calls.at(-1)?.[1]?.body).toBe('{}');
+});

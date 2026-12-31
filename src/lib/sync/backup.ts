@@ -7,6 +7,7 @@ import {
   type NoteGroup,
   type WorkspaceSnapshot,
 } from '../domain/notes';
+import { fitsUtf8, utf8Bytes as bytes } from '../domain/utf8';
 import { uuid, validateSnapshotStructure } from '../domain/validation';
 
 type RecoveryFacts = {
@@ -22,6 +23,27 @@ export type RecoveryRecord = RecoveryFacts &
     | { kind: 'draft'; draftKey: string; markdown: string }
     | { kind: 'library'; snapshot: WorkspaceSnapshot }
   );
+/** Resolve the provisional checkpoint before an older archive with identical text. */
+export function matchingSource(
+  records: readonly RecoveryRecord[],
+  epoch: string,
+  source: { id: string; markdown: string },
+) {
+  let prior: RecoveryRecord | undefined;
+  for (const record of records) {
+    if (
+      record.kind !== 'source' ||
+      record.itemId !== source.id ||
+      record.originEpoch !== epoch ||
+      record.markdown !== source.markdown
+    )
+      continue;
+    if (record.reason === 'unknown') return record;
+    prior ??= record;
+  }
+  return prior;
+}
+
 export interface BackupV8 {
   format: 'scratchtree';
   version: 8;
@@ -34,7 +56,6 @@ export interface BackupV8 {
   };
 }
 type BackupContents = Omit<BackupV8, 'format' | 'version' | 'exportedAt'>;
-const bytes = (value: string) => new TextEncoder().encode(value).length;
 const jsonBytes = (value: unknown) => bytes(JSON.stringify(value));
 const record = (value: unknown): value is Record<string, unknown> =>
   !!value && typeof value === 'object' && !Array.isArray(value);
@@ -45,7 +66,7 @@ const invalid = (
   message = 'Invalid library fields or references.',
 ): AppError => ({ code: 'invalid_backup', message });
 const markdown = (value: unknown): value is string =>
-  typeof value === 'string' && bytes(value) <= MAX_SOURCE;
+  typeof value === 'string' && fitsUtf8(value, MAX_SOURCE);
 const draftKey = (value: unknown): value is string =>
   uuid(value) ||
   value === 'compose' ||
@@ -66,7 +87,7 @@ function validRecovery(value: unknown): value is RecoveryRecord {
     ].includes(value.reason as string) ||
     typeof value.originEpoch !== 'string' ||
     !value.originEpoch.length ||
-    bytes(value.originEpoch) > 128 ||
+    !fitsUtf8(value.originEpoch, 128) ||
     !Number.isSafeInteger(value.recordedAt) ||
     (value.recordedAt as number) < 0
   )
@@ -92,11 +113,11 @@ function validRecovery(value: unknown): value is RecoveryRecord {
   return false;
 }
 export function validateCloudBackup(text: string): BackupV8 | AppError {
-  if (bytes(text) > MAX_ENVELOPE)
+  if (!fitsUtf8(text, MAX_ENVELOPE))
     return invalid('Backup exceeds the 10 MiB capacity.');
   const backup = decodeCloudBackup(text);
   if ('code' in backup) return backup;
-  if (bytes(JSON.stringify(backup)) > MAX_ENVELOPE)
+  if (!fitsUtf8(JSON.stringify(backup), MAX_ENVELOPE))
     return invalid(
       'Backup exceeds the 10 MiB capacity. The original is retained.',
     );
@@ -148,17 +169,16 @@ function validateBackupValue(value: unknown): BackupV8 | AppError {
     ...(Object.hasOwn(library, 'groups') ? { groups: library.groups } : {}),
   });
   if ('code' in snapshot) return snapshot;
-  const itemIds = new Set(snapshot.items.map((x) => x.id.toLowerCase()));
   const purged = new Set<string>();
   for (const id of library.purgedIds) {
-    if (
-      !uuid(id) ||
-      itemIds.has(id.toLowerCase()) ||
-      purged.has(id.toLowerCase())
-    )
-      return invalid();
+    if (!uuid(id) || purged.has(id.toLowerCase())) return invalid();
     purged.add(id.toLowerCase());
   }
+  if (
+    purged.size &&
+    snapshot.items.some(({ id }) => purged.has(id.toLowerCase()))
+  )
+    return invalid();
   const recovery = new Set<string>();
   for (const entry of device.recovery) {
     if (!validRecovery(entry) || recovery.has(entry.id.toLowerCase()))
@@ -180,16 +200,77 @@ function checkCapacity(byteLength: number) {
     throw new LibraryCapacityError('Backup exceeds the 10 MiB capacity.');
 }
 
+// IndexedDB projects data properties, never accessors or proxies. After strict
+// validation the leaves are finite numbers, booleans, strings, or null. Check
+// every container for custom serialization before relying on that projection.
+function hasCustomEncoding(backup: BackupV8) {
+  const { library, device } = backup;
+  const custom = (entry: object) => 'toJSON' in entry;
+  const snapshot = (value: WorkspaceSnapshot) =>
+    custom(value.items) ||
+    value.items.some(custom) ||
+    custom(value.drafts) ||
+    value.drafts.some(custom) ||
+    custom(value.undoDeleteIds) ||
+    (value.groups &&
+      (custom(value.groups) ||
+        value.groups.some((g) => custom(g) || custom(g.itemIds))));
+  return (
+    custom(backup) ||
+    custom(library) ||
+    custom(device) ||
+    custom(library.purgedIds) ||
+    custom(device.recovery) ||
+    snapshot({
+      items: library.items,
+      groups: library.groups,
+      drafts: device.drafts,
+      undoDeleteIds: device.undoDeleteIds,
+    }) ||
+    device.recovery.some(
+      (entry) =>
+        custom(entry) ||
+        (entry.kind === 'library' &&
+          (custom(entry.snapshot) || snapshot(entry.snapshot))),
+    )
+  );
+}
+
+function validStoreProjection(value: BackupV8) {
+  try {
+    const checked = validateBackupValue(value);
+    return !('code' in checked) && !hasCustomEncoding(checked);
+  } catch (error) {
+    // Stored arrays can shadow built-in methods with properties JSON ignores.
+    if (!(error instanceof TypeError)) throw error;
+    return false;
+  }
+}
+
+function serializeEnvelope(value: BackupV8, source: 'store' | 'export') {
+  const text = JSON.stringify(value);
+  const byteLength = bytes(text);
+  checkCapacity(byteLength);
+  // Always validate actual exports. Fall back to the same validation when
+  // JSON can omit undefined properties or invoke a custom serializer.
+  if (source === 'export' || !validStoreProjection(value)) {
+    const checked = decodeCloudBackup(text);
+    if ('code' in checked) throw new Error(checked.message);
+  }
+  return { text, byteLength };
+}
+
+/** Count a freshly projected, structured-cloneable store view. */
+export function measureCloudBackup(backup: BackupContents) {
+  return serializeEnvelope(envelope(backup, new Date().toISOString()), 'store')
+    .byteLength;
+}
+
 export function serializeCloudBackup(
   backup: BackupContents,
   exportedAt = new Date().toISOString(),
 ) {
-  const text = JSON.stringify(envelope(backup, exportedAt));
-  const byteLength = bytes(text);
-  checkCapacity(byteLength);
-  const checked = decodeCloudBackup(text);
-  if ('code' in checked) throw new Error(checked.message);
-  return { text, byteLength };
+  return serializeEnvelope(envelope(backup, exportedAt), 'export');
 }
 
 export function encodeCloudBackup(backup: BackupContents, exportedAt?: string) {

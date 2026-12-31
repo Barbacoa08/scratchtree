@@ -1,3 +1,4 @@
+const shellStorage = /* SHELL_STORAGE */ 8;
 const reporting = /* DIAGNOSTIC_ENDPOINTS */ [];
 const syncNetwork = /* STAGING_NETWORK_POLICY */ null;
 // This worker owns public application files only. Its installation URL pins the first
@@ -54,7 +55,7 @@ async function download(path, signal) {
 async function fetchInventory(signal) {
   const manifest = await (await download('/app-release.json', signal)).json();
   if (
-    manifest?.storage !== 8 ||
+    manifest?.storage !== shellStorage ||
     manifest.protocol !== 1 ||
     !releasePattern.test(manifest.release) ||
     !Array.isArray(manifest.files) ||
@@ -121,6 +122,7 @@ async function complete(release, expected) {
   const inventory = await cache.match(inventoryKey);
   if (!inventory) return false;
   const manifest = await inventory.json();
+  if (manifest.storage !== shellStorage) return false;
   if (
     expected &&
     (manifest.files.length !== expected.files.length ||
@@ -216,9 +218,27 @@ self.addEventListener('activate', (event) =>
   event.waitUntil(self.clients.claim()),
 );
 
+async function cachedStorage(release) {
+  if (!release) return;
+  const response = await caches.match(inventoryKey, {
+    cacheName: releasePrefix + release,
+  });
+  const inventory = await response?.json();
+  if (inventory?.release === release) return inventory.storage;
+}
+
 async function command({ action, page, candidate }, clientId) {
   const state = await readState();
-  if (action === 'version') return state.active;
+  if (action === 'version') {
+    // Session restore can present an old document without a navigation.
+    // Force its opening barrier back through the same safe recovery page.
+    if (
+      shellStorage !== 8 &&
+      (await cachedStorage(state.active)) !== shellStorage
+    )
+      return '';
+    return state.active;
+  }
   if (action === 'network') return syncNetwork?.id ?? '';
   if (!state.active || page !== state.active) throw stale();
   if (action === 'activate-network') {
@@ -358,6 +378,43 @@ async function repair() {
 
 function isSyncRequest(request, url) {
   if (!syncNetwork || request.mode === 'navigate') return false;
+  if (syncNetwork.catalog) {
+    if (url.origin === syncNetwork.accountOrigin)
+      return (
+        !url.search &&
+        request.method === 'POST' &&
+        (url.pathname === '/api/account/status' ||
+          (syncNetwork.billing === true &&
+            [
+              '/api/account/checkout',
+              '/api/account/manage',
+              '/api/account/cancel-early',
+            ].includes(url.pathname)) ||
+          (syncNetwork.setup === true &&
+            ['/api/account/ready', '/api/account/setup'].includes(
+              url.pathname,
+            )))
+      );
+    if (url.origin !== syncNetwork.databaseOrigin || url.search) return false;
+    if (
+      request.method === 'GET' &&
+      /^\/my\/libraries\/[a-f0-9]{64}$/.test(url.pathname)
+    )
+      return true;
+    if (request.method === 'POST')
+      return ['/token', '/sync', '/my/catalogParts'].includes(url.pathname);
+    if (
+      request.method === 'GET' &&
+      /^\/my\/catalogSlots\/(?:s1-[a-f0-9]{64}-[1-9][0-9]{0,15}|[abcr]1-[a-f0-9]{64})$/.test(
+        url.pathname,
+      )
+    )
+      return true;
+    return (
+      ['GET', 'HEAD', 'DELETE'].includes(request.method) &&
+      /^\/my\/catalogParts\/p1-[a-f0-9-]{36}-[a-f0-9]{64}$/.test(url.pathname)
+    );
+  }
   if (url.origin === syncNetwork.accountOrigin)
     return (
       request.method === 'POST' &&
@@ -424,7 +481,18 @@ async function serve(request) {
   )
     return unavailable();
   const state = await readState();
-  if (navigation && !(await complete(state.active))) return recoveryPage();
+  if (navigation && !(await complete(state.active))) {
+    // The old worker remains active while its tabs are open. After a
+    // coordinated shutdown, never serve its editor under a different
+    // transport policy. Repair only stages verified app files under lock.
+    if (shellStorage !== 8 && state.active) {
+      if ((await cachedStorage(state.active)) === 8)
+        return recoveryPage(
+          'This browser has an earlier Scratchtree version. Keep your browser data intact. After verifying your backup and completing the transfer, connect and repair the app files. This does not transfer or remove notes.',
+        );
+    }
+    return recoveryPage();
+  }
   if (!state.active) return unavailable();
   const key = navigation ? '/index.html' : url.pathname;
   const releases = immutablePath.test(key)

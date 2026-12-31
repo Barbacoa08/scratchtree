@@ -4,7 +4,15 @@ Notes are eligible after more than 180 full days in Trash. Inherited Trash age f
 
 Local-only desktop and web profiles catch up on open. A saved local draft protects its note and ancestors. An account copy kept after sign-out uses the account’s synced cleanup on reconnection. Synced drafts and unresolved local edits follow the existing recovery path when an item has been purged.
 
-## Scheduled cleanup for synced notes
+## Catalog sync catch-up
+
+An authorized online editor checks Trash using account service time once it has a confirmed shared copy. Closed or signed-out devices do no work. Cleanup waits during setup, a pending replacement, or an over-limit pause. Keep device drafts private. An eligible cleanup uses the same publication and conflict checks as a save. The editor keeps its copy until it can adopt the confirmed deletion. If a restore or a new child reaches the cloud first, the editor must read that revision before trying again.
+
+A different device may still have unpublished text under a deleted tree. On rejoining, preserve that text in device recovery. If the editor cannot safely reconcile the change or retain the text, it must keep the original local copy and stop the transfer.
+
+The catalog feature is isolated for testing. Do not point the scheduled function at catalog data. Before changing an existing account over, exclude it from V8 maintenance and prevent older writers from continuing to publish to the old copy.
+
+## Scheduled cleanup for V8 synced notes
 
 Use a separate Netlify maintenance project. Select the repository root as the base directory and `deploy/maintenance` as the package directory. The checked-in configuration publishes only the maintenance directory’s static files and functions. The Scheduled Function runs daily at midnight UTC on the published production deploy. There is no HTTP trigger. [Netlify Scheduled Functions](https://docs.netlify.com/build/functions/scheduled-functions/)
 

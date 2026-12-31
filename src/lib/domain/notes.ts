@@ -47,7 +47,36 @@ export interface NoteGroup {
   name: string;
   itemIds: string[];
 }
+// Sidebar entries carry a bounded first-line label. They cannot be used as
+// saved source, edited, copied, or exported until a body has been read.
+export type NavigationHeader = Omit<Item, 'markdown'> & { label: string };
+export type NavigationEntry = Item | NavigationHeader;
+
+/** The sibling order and Trash root order are complete. Only loaded cards
+ * have source bodies. Never export or replay a window as a complete library. */
+export interface WorkspaceWindow {
+  navigation?: readonly NavigationHeader[];
+  epoch: string;
+  revision: number;
+  generation: number;
+  location: Location;
+  order: string[];
+  trash: string[];
+}
+
+/** Bytes of saved Markdown, including note tree source. Local includes Trash. */
+export interface SavedUsage {
+  localBytes: number;
+  trashBytes: number;
+}
+export type SavedUsageReader = (
+  includeTrash: boolean,
+) => SavedUsage | undefined | Promise<SavedUsage | undefined>;
+export const savedUsageReader = Symbol('savedUsageReader');
+
 export interface WorkspaceSnapshot {
+  [savedUsageReader]?: SavedUsageReader;
+  window?: WorkspaceWindow;
   items: Item[];
   drafts: Draft[];
   undoDeleteIds: string[];
@@ -58,5 +87,7 @@ export const emptyWorkspace = (): WorkspaceSnapshot => ({
   drafts: [],
   undoDeleteIds: [],
 });
-export const MAX_SOURCE = 1024 * 1024,
+export const MAX_V8_ITEMS = 20000,
+  MAX_V8_DRAFTS = 40002,
+  MAX_SOURCE = 1024 * 1024,
   MAX_ENVELOPE = 10 * 1024 * 1024;

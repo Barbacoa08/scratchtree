@@ -1,4 +1,10 @@
-import type { Item, WorkspaceSnapshot, Location, ColorToken } from './notes';
+import {
+  MAX_V8_ITEMS,
+  type Item,
+  type WorkspaceSnapshot,
+  type Location,
+  type ColorToken,
+} from './notes';
 import type {
   DraftAck,
   CaptureItem,
@@ -17,6 +23,7 @@ import {
   directEntries,
   effectiveScope,
   itemLocation,
+  scopedHierarchyIndex,
 } from './hierarchy';
 import { uuid, validateSnapshot } from './validation';
 import { pruneGroupMemberships } from './groups';
@@ -27,14 +34,21 @@ function find(s: WorkspaceSnapshot, id: string): Item {
   if (!x) throw new Error('This note is unavailable. Your input is retained.');
   return x;
 }
-function location(s: WorkspaceSnapshot, at: Location, allowNote = false) {
+function location(
+  s: WorkspaceSnapshot,
+  at: Location,
+  allowNote = false,
+  hierarchy?: ReturnType<typeof scopedHierarchyIndex<Item>>,
+) {
   if (!at || !['live', 'trash'].includes(at.scope))
     throw new Error('Invalid location.');
   if (at.itemId !== null) {
-    const x = find(s, at.itemId);
+    const x = hierarchy?.index.get(at.itemId) ?? find(s, at.itemId);
     if (
       (!allowNote && x.kind !== 'tree') ||
-      effectiveScope(s.items, x.id) !== at.scope
+      (hierarchy
+        ? hierarchy.scopes.get(x.id)
+        : effectiveScope(s.items, x.id)) !== at.scope
     )
       throw new Error('Invalid location.');
   }
@@ -324,7 +338,7 @@ export function subtreeIds(
     const key = pending.pop()!;
     if (result.has(key)) continue;
     result.add(key);
-    pending.push(...(children.get(key) ?? []));
+    for (const id of children.get(key) ?? []) pending.push(id);
   }
   return [...result].sort();
 }
@@ -404,10 +418,9 @@ export function transitionLocation(
   )
     find(s, r.from.itemId).kind = 'note';
 }
-function deletionDates(s: WorkspaceSnapshot): Map<string, number | null> {
-  const index = new Map(s.items.map((x) => [x.id, x])),
-    dates = new Map<string, number | null>();
-  for (const x of s.items) {
+function deletionDates(index: ReadonlyMap<string, Item>) {
+  const dates = new Map<string, number | null>();
+  for (const x of index.values()) {
     let current: Item | undefined = x;
     const pending: string[] = [];
     while (current && !dates.has(current.id)) {
@@ -424,9 +437,15 @@ function deletionDates(s: WorkspaceSnapshot): Map<string, number | null> {
   }
   return dates;
 }
-function applyMove(s: WorkspaceSnapshot, r: MoveItems) {
-  location(s, r.from);
-  location(s, r.to, true);
+function applyMove(
+  s: WorkspaceSnapshot,
+  r: MoveItems,
+  initial = false,
+  hierarchy = scopedHierarchyIndex(s.items),
+) {
+  const { index } = hierarchy;
+  location(s, r.from, false, hierarchy);
+  location(s, r.to, true, hierarchy);
   if (!r.ids.length) throw stale();
   const selected = uniqueIds(r.ids);
   for (const ids of [r.beforeFrom, r.beforeTo, r.afterFrom, r.afterTo])
@@ -434,7 +453,8 @@ function applyMove(s: WorkspaceSnapshot, r: MoveItems) {
   const without = (ids: string[]) => ids.filter((id) => !selected.has(id));
   const only = (ids: string[]) => ids.filter((id) => selected.has(id));
   if (!sameIds(only(r.beforeFrom), r.ids)) throw stale();
-  if (sameLocation(r.from, r.to)) {
+  const sameGroup = sameLocation(r.from, r.to);
+  if (sameGroup) {
     if (
       !sameIds(r.beforeFrom, r.beforeTo) ||
       !sameIds(r.afterFrom, r.afterTo) ||
@@ -456,32 +476,37 @@ function applyMove(s: WorkspaceSnapshot, r: MoveItems) {
       throw stale();
   }
   // Walk one destination ancestry instead of rebuilding a subtree for each selected root.
-  const index = new Map(s.items.map((x) => [x.id, x]));
   let parent = r.to.itemId;
   while (parent !== null) {
     if (selected.has(parent)) throw stale();
     parent = index.get(parent)?.parentId ?? null;
   }
-  const from = directEntries(s, r.from).map((x) => x.id),
-    to = directEntries(s, r.to).map((x) => x.id);
-  if (sameIds(from, r.afterFrom) && sameIds(to, r.afterTo)) return;
+  const from = directEntries(s, r.from).map((x) => x.id);
+  const to = sameGroup ? from : directEntries(s, r.to).map((x) => x.id);
+  if (sameIds(from, r.afterFrom) && sameIds(to, r.afterTo)) {
+    if (initial && (!sameIds(from, r.beforeFrom) || !sameIds(to, r.beforeTo)))
+      throw stale();
+    return;
+  }
   if (!sameIds(from, r.beforeFrom) || !sameIds(to, r.beforeTo)) throw stale();
   if (r.from.scope === 'trash' && r.to.scope === 'live') {
     detachGroupDeletedDescendants(s, r.ids);
     s.undoDeleteIds = s.undoDeleteIds.filter((id) => !selected.has(id));
   }
   if (r.to.itemId !== null) index.get(r.to.itemId)!.kind = 'tree';
-  const dates = deletionDates(s);
+  const dates =
+    !sameGroup && r.from.scope === 'trash' && r.to.scope === 'trash'
+      ? deletionDates(index)
+      : undefined;
   const destinationDate =
-    r.to.itemId === null ? null : (dates.get(r.to.itemId) ?? null);
+    r.to.itemId === null ? null : (dates?.get(r.to.itemId) ?? null);
   const oldPositions = new Map(r.beforeFrom.map((id, i) => [id, i])),
     newPositions = new Map(r.afterTo.map((id, i) => [id, i]));
   for (const id of r.ids) {
     const oldIndex = oldPositions.get(id)!,
       newIndex = newPositions.get(id)!;
-    if (sameLocation(r.from, r.to) && oldIndex === newIndex) continue;
-    const x = index.get(id)!,
-      date = dates.get(id) ?? null;
+    if (sameGroup && oldIndex === newIndex) continue;
+    const x = index.get(id)!;
     if (r.from.scope === 'live' && r.to.scope === 'trash') {
       if (!Number.isSafeInteger(r.deletedAt) || r.deletedAt! < 0) throw stale();
       x.deletedAt = r.deletedAt!;
@@ -492,15 +517,13 @@ function applyMove(s: WorkspaceSnapshot, r: MoveItems) {
       x.restoreParentId = null;
       x.restoreIndex = null;
     }
-    if (
-      r.to.scope === 'trash' &&
-      r.from.scope === 'trash' &&
-      x.deletedAt === null &&
-      (r.to.itemId === null || date !== destinationDate)
-    ) {
-      x.deletedAt = date;
-      x.restoreParentId = x.parentId;
-      x.restoreIndex = oldIndex;
+    if (dates && x.deletedAt === null) {
+      const date = dates.get(id) ?? null;
+      if (r.to.itemId === null || date !== destinationDate) {
+        x.deletedAt = date;
+        x.restoreParentId = x.parentId;
+        x.restoreIndex = oldIndex;
+      }
     }
     x.parentId = r.to.itemId;
     touch(x);
@@ -510,7 +533,7 @@ function applyMove(s: WorkspaceSnapshot, r: MoveItems) {
   if (r.from.scope === 'live' && r.to.scope === 'trash')
     s.undoDeleteIds = [...r.ids];
   normalize(r.afterFrom.map((id) => index.get(id)!));
-  normalize(r.afterTo.map((id) => index.get(id)!));
+  if (!sameGroup) normalize(r.afterTo.map((id) => index.get(id)!));
   if (r.from.scope === 'trash' && r.to.scope === 'live')
     normalize(directEntries(s, { scope: 'trash', itemId: null }));
 }
@@ -554,7 +577,7 @@ function detachGroupDeletedDescendants(
       } else {
         const next = [...(children.get(x.id) ?? [])];
         if (!historicalSingle) next.reverse();
-        pending.push(...next);
+        for (const child of next) pending.push(child);
       }
     }
   }
@@ -647,11 +670,24 @@ export function structuralItems(s: WorkspaceSnapshot): StructuralItem[] {
 }
 const equal = (a: unknown, b: unknown) =>
   JSON.stringify(a) === JSON.stringify(b);
+/** The catalog validates metadata under its own limits. V8 keeps both its
+ * entry limit and the complete compact-envelope check. */
+export interface StructuralPolicy {
+  maxItems: number;
+  validate(snapshot: WorkspaceSnapshot): void;
+}
+const v8Structure: StructuralPolicy = {
+  maxItems: MAX_V8_ITEMS,
+  validate(snapshot) {
+    if ('code' in validateSnapshot(snapshot)) throw stale();
+  },
+};
 function fromStructure(
+  policy: StructuralPolicy,
   before: StructuralItem[],
   ids: string[],
 ): WorkspaceSnapshot {
-  if (!Array.isArray(before) || before.length > 20000) throw stale();
+  if (!Array.isArray(before) || before.length > policy.maxItems) throw stale();
   const s: WorkspaceSnapshot = {
     items: before.map((x) => ({
       ...x,
@@ -664,42 +700,93 @@ function fromStructure(
     drafts: [],
     undoDeleteIds: [...ids],
   };
-  if (!equal(structuralItems(s), before) || 'code' in validateSnapshot(s))
-    throw stale();
+  if (!equal(structuralItems(s), before)) throw stale();
+  policy.validate(s);
   return s;
 }
 function proofFor(
+  policy: StructuralPolicy,
   s: WorkspaceSnapshot,
   apply: (s: WorkspaceSnapshot) => void,
 ): StructuralProof {
   const before = structuralItems(s),
     after = structuredClone(s);
   apply(after);
-  if ('code' in validateSnapshot(after)) throw stale();
+  policy.validate(after);
   return { before, after: structuralItems(after) };
 }
 export function captureMoveProof(
   s: WorkspaceSnapshot,
   r: MoveItems,
+  policy: StructuralPolicy = v8Structure,
 ): MoveItems {
-  const index = new Map(s.items.map((x) => [x.id, x]));
-  const request = {
-    ...r,
-    ...(r.from.scope === 'live' && r.to.scope === 'trash'
-      ? {
-          deletedAt: r.ids.reduce(
-            (time, id) => Math.max(time, index.get(id)!.updatedAt + 1),
-            Date.now(),
-          ),
-        }
-      : {}),
+  const request = { ...r };
+  if (r.from.scope === 'live' && r.to.scope === 'trash') {
+    const index = new Map(s.items.map((x) => [x.id, x]));
+    request.deletedAt = r.ids.reduce(
+      (time, id) => Math.max(time, index.get(id)!.updatedAt + 1),
+      Date.now(),
+    );
+  }
+  return {
+    ...request,
+    proof: proofFor(policy, s, (x) => applyMove(x, request)),
   };
-  return { ...request, proof: proofFor(s, (x) => applyMove(x, request)) };
 }
-export function captureUndoDelete(s: WorkspaceSnapshot): UndoDeleteRequest {
+export function captureUndoDelete(
+  s: WorkspaceSnapshot,
+  policy: StructuralPolicy = v8Structure,
+): UndoDeleteRequest {
   const ids = [...s.undoDeleteIds];
   if (!ids.length) throw stale();
-  return { ids, proof: proofFor(s, (x) => restoreGroup(x, ids)) };
+  return { ids, proof: proofFor(policy, s, (x) => restoreGroup(x, ids)) };
+}
+/** Apply once to a disposable, validated candidate. The caller must discard
+ * it on failure and validate the result before committing. A repository that
+ * already resolved exact replay from a durable receipt can compare both sides
+ * directly, without deriving another complete library from the proof. */
+export function applyInitialStructure(
+  s: WorkspaceSnapshot,
+  request: MoveItems | UndoDeleteRequest,
+) {
+  if (s.window || !request.ids.length) throw stale();
+  const { proof } = request;
+  if (!proof) {
+    if (!('from' in request) || request.from.scope !== request.to.scope)
+      throw stale();
+    applyMove(s, request, true);
+    return;
+  }
+  const hierarchy =
+    'from' in request ? scopedHierarchyIndex(s.items) : undefined;
+  const byId =
+    hierarchy?.index ?? new Map(s.items.map((item) => [item.id, item]));
+  function verify(records: StructuralItem[]) {
+    if (records.length !== byId.size) throw stale();
+    let previous = '';
+    for (const row of records) {
+      const actual = byId.get(row.id);
+      if (
+        !actual ||
+        row.id <= previous ||
+        actual.kind !== row.kind ||
+        actual.parentId !== row.parentId ||
+        actual.position !== row.position ||
+        actual.deletedAt !== row.deletedAt ||
+        actual.restoreParentId !== row.restoreParentId ||
+        actual.restoreIndex !== row.restoreIndex
+      )
+        throw stale();
+      previous = row.id;
+    }
+  }
+  verify(proof.before);
+  if ('from' in request) applyMove(s, request, true, hierarchy);
+  else {
+    if (!sameIds(s.undoDeleteIds, request.ids)) throw stale();
+    restoreGroup(s, request.ids);
+  }
+  verify(proof.after);
 }
 /** State based replay: affected groups are exact; only unrelated appended Trash roots may coexist. */
 function replayMatches(
@@ -761,6 +848,7 @@ function replayMatches(
   );
 }
 function structuralAction(
+  policy: StructuralPolicy,
   s: WorkspaceSnapshot,
   ids: string[],
   proof: StructuralProof,
@@ -770,7 +858,7 @@ function structuralAction(
 ) {
   uniqueIds(ids);
   if (!ids.length || !proof || !Array.isArray(proof.after)) throw stale();
-  const before = fromStructure(proof.before, undo ? ids : []),
+  const before = fromStructure(policy, proof.before, undo ? ids : []),
     derived = structuredClone(before);
   apply(derived);
   if (!equal(structuralItems(derived), proof.after)) throw stale();
@@ -785,9 +873,15 @@ function structuralAction(
   if (phase === 'before' || !replayMatches(s, before, derived, ids))
     throw stale();
 }
-export function moveItems(s: WorkspaceSnapshot, r: MoveItems, replay = false) {
+export function moveItems(
+  s: WorkspaceSnapshot,
+  r: MoveItems,
+  replay = false,
+  policy: StructuralPolicy = v8Structure,
+) {
   if (r.proof)
     structuralAction(
+      policy,
       s,
       r.ids,
       r.proof,
@@ -800,6 +894,12 @@ export function moveItems(s: WorkspaceSnapshot, r: MoveItems, replay = false) {
     applyMove(s, r);
   }
 }
-export function undoDelete(s: WorkspaceSnapshot, r: UndoDeleteRequest) {
-  structuralAction(s, r.ids, r.proof, true, (x) => restoreGroup(x, r.ids));
+export function undoDelete(
+  s: WorkspaceSnapshot,
+  r: UndoDeleteRequest,
+  policy: StructuralPolicy = v8Structure,
+) {
+  structuralAction(policy, s, r.ids, r.proof, true, (x) =>
+    restoreGroup(x, r.ids),
+  );
 }

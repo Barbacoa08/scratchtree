@@ -1,11 +1,16 @@
 <script lang="ts">
+  import { SearchPreviews } from '../workspace/search-preview';
+  import { siblingOrder, streamSiblings } from '../workspace/window';
   import { observeActivity } from '../diagnostics/workspace-activity';
+  import StorageView from './StorageView.svelte';
+  import { storageDisplay, STORAGE_LIMIT } from '../sync/storage-usage';
+  import { readSavedUsage, type SavedUsage } from '../domain/saved-usage';
   import HelpPanel from './HelpPanel.svelte';
   import DiagnosticsPanel from './DiagnosticsPanel.svelte';
   import * as health from '../diagnostics/runtime';
   import { groupDragType } from '../workspace/group-drag';
   import { onMount, tick, untrack } from 'svelte';
-  import type { ColorToken, Location } from '../domain/notes';
+  import type { ColorToken, Location, Item } from '../domain/notes';
   import type { Snippet } from 'svelte';
   import BrowserBackupActions from './BrowserBackupActions.svelte';
   import type { BrowserBackupFiles } from '../platform/browser-backup-files';
@@ -21,7 +26,11 @@
   import MarkdownEditor from './MarkdownEditor.svelte';
   import ItemCard, { type PendingNote } from './ItemCard.svelte';
   import ColorPalette from './ColorPalette.svelte';
-  import MoveDialog, { type MoveDestination } from './MoveDialog.svelte';
+  import MoveDialog from './MoveDialog.svelte';
+  import {
+    createMoveDestinationCatalog,
+    type MoveDestinations,
+  } from '../move-search/destinations';
   import { createMoveSearch } from '../move-search/cache';
   import MoveToast from './MoveToast.svelte';
   import {
@@ -31,6 +40,10 @@
     type DropPlacement,
   } from '../workspace/sibling-drag';
   import { createReorderMotion } from '../workspace/reorder-motion';
+  import {
+    NoteStreamLayout,
+    type NoteStreamSlot,
+  } from '../workspace/stream-layout';
   import type { MoveItems } from '../platform/workspace';
   import Icon from './Icon.svelte';
   import NoteGroupsRail from './NoteGroupsRail.svelte';
@@ -64,7 +77,7 @@
     composeOwner,
     directEntries,
     createHierarchyPresentation,
-    effectiveScope,
+    navigationEntries,
     scopeIndex,
     itemLabel,
   } from '../domain/hierarchy';
@@ -89,7 +102,11 @@
   } from '../workspace/controller';
   import type { Repository } from '../platform/workspace';
   import { joinNoteSources } from '../domain/note-copy';
-  import { copyMarkdown, openExternal } from '../platform/actions';
+  import {
+    copyMarkdown,
+    openExternal,
+    saveMarkdown,
+  } from '../platform/actions';
   import { timestampPresentation } from '../domain/timestamps';
   import { markerColors } from '../workspace/colors';
   import { attachCloseGuard, type CloseAdapter } from '../platform/lifecycle';
@@ -104,6 +121,7 @@
     onready,
     windowAdapter,
     browserBackup,
+    desktopCatalogFiles,
     webActions,
     desktopUpdateFooter,
     desktopUpdateOpen = false,
@@ -120,6 +138,7 @@
     sync?: SyncPort;
     windowAdapter?: CloseAdapter;
     browserBackup?: BrowserBackupFiles;
+    desktopCatalogFiles?: BrowserBackupFiles;
     webActions?: Snippet;
     desktopUpdateFooter?: Snippet;
     desktopUpdateOpen?: boolean;
@@ -140,7 +159,8 @@
     authenticated: false,
     configured: false,
   });
-  let syncState = $state<SyncState>({
+  // Session scope is an identity token shared across status publications.
+  let syncState = $state.raw<SyncState>({
     state: 'local-only',
     lastConfirmed: null,
     detail: null,
@@ -156,12 +176,15 @@
         syncActionActive ||
         syncRecoveryOpen ||
         syncState.overflow ||
+        syncState.copyConflict ||
+        syncState.copyResolved ||
         syncState.state === 'needs-sync'),
   );
   let authTrigger = $state<HTMLButtonElement>();
   let dialogWasOpen = false;
   let signOutError = $state<string | null>(null);
   let signOutRetry = $state<HTMLButtonElement>();
+  const previews = new SearchPreviews();
   const controller = new WorkspaceController(
     untrack(() => repository),
     {
@@ -203,6 +226,7 @@
   let editHeights = $state<Record<string, number>>({});
   let expandedNotes = $state<Record<string, boolean>>({});
   $effect(() => {
+    if (savedSnapshot.window) return;
     const live = new Set(savedSnapshot.items.map((n) => n.id));
     const stale = Object.keys(expandedNotes).filter((id) => !live.has(id));
     if (stale.length)
@@ -224,7 +248,7 @@
     ids: string[];
     primary: string;
     returnTo: HTMLElement | null;
-    destinations: MoveDestination[];
+    destinations: MoveDestinations;
     search: (query: string, signal: AbortSignal) => Promise<string[] | null>;
     pending: boolean;
     error: string;
@@ -233,6 +257,7 @@
   let moveSession = $state<MoveSession | null>(null);
   let moveToast = $state.raw<MoveConfirmation | null>(null);
   let openingMove = $state(false);
+  let preparingMove = $state(false);
   let moveSequence = 0;
   const moveSearch = createMoveSearch();
   let paletteSequence = 0;
@@ -247,8 +272,10 @@
   } | null>(null);
   const siblingDrag = new SiblingDrag();
   let dragGuide = $state<{ id: string; edge: DropPlacement } | null>(null);
+  let draggedCard = $state('');
   function clearDrag() {
     siblingDrag.clear();
+    draggedCard = '';
     dragGuide = null;
   }
   function defaultOwnedDragOver(event: DragEvent) {
@@ -306,6 +333,14 @@
   let interaction = 0;
   let creating = false;
   let searchEnterHeld = false;
+  let pendingSearchTab = $state.raw<{
+    input: HTMLInputElement;
+    query: string;
+    scope: Location['scope'];
+    request: number;
+    epoch: number;
+  } | null>(null);
+  let searchReorderFocus: { id: string; blurred: boolean } | null = null;
   let captureRetry: {
     identity: object;
     epoch: number;
@@ -331,7 +366,11 @@
   }
   let composer = $state<MarkdownEditor>();
   let composerHeight = $state(0);
-  let noteBodies = $state<Record<string, ItemCard | undefined>>({});
+  const noteBodies = new Map<string, ItemCard>();
+  function bindCard(id: string, card: ItemCard | null) {
+    if (card) noteBodies.set(id, card);
+    else noteBodies.delete(id);
+  }
   let captureFenced = $state(false);
   let inlineFenced = $state(false);
   let selectedEditingContext = $state<{ id: string; fenced: boolean } | null>(
@@ -422,9 +461,17 @@
     retry: object | null;
   } | null>(null);
   let noteGroups = $derived(workspaceGroups(savedSnapshot));
-  let groupItems = $derived(
-    new Map(savedSnapshot.items.map((item) => [item.id, item])),
+  let navigationRows = $derived(navigationEntries(savedSnapshot));
+  let navigationById = $derived(
+    new Map(navigationRows.map((item) => [item.id, item])),
   );
+  let itemsById = $derived.by(() => {
+    const items = new Map(savedSnapshot.items.map((item) => [item.id, item]));
+    if (savedSnapshot.window)
+      for (const match of viewState.searchResults?.matches ?? [])
+        items.set(match.item.id, match.item);
+    return items;
+  });
   let favoriteIds = $derived(new Set(noteGroups[0].itemIds));
   let groupTargets = $derived(
     commandSelection().filter((id) => scopes.get(id) === 'live'),
@@ -454,6 +501,7 @@
   }
   function groupContextMenu(event: MouseEvent) {
     if (
+      viewState.searchPending ||
       !(event.target instanceof Element) ||
       event.target.closest(
         'input,textarea,[contenteditable="true"],a,button',
@@ -571,7 +619,7 @@
   }
   function visitGroupItem(id: string) {
     if (scopes.get(id) !== 'live') return;
-    if (groupItems.get(id)?.kind === 'tree')
+    if (navigationById.get(id)?.kind === 'tree')
       void openTree(id, undefined, 'live', true);
     else void revealSelectedResult(id, true);
   }
@@ -592,7 +640,7 @@
     void historyRevision;
     return navigation.target(1, validVisit);
   });
-  let crumbs = $derived(breadcrumbs(savedSnapshot.items, viewState.location));
+  let crumbs = $derived(breadcrumbs(navigationRows, viewState.location));
   let commandHeld = $state(false);
   let hintFocus = $state.raw<EventTarget | null>(null);
   let hintTextSelected = $state(false);
@@ -602,6 +650,7 @@
   let retryLoad = $state<HTMLButtonElement>();
   const editorAttention = $derived(
     !!(
+      viewState.catalogRecovery ||
       viewState.captureFailure ||
       viewState.error ||
       viewState.keyboardReorderError ||
@@ -710,12 +759,13 @@
   });
 
   async function retryFromPanel(action: () => Promise<boolean> | void) {
+    const recovery = !!controller.state.catalogRecovery;
     const focus = observeSubmissionFocus();
     try {
       await action();
       await tick();
       if (
-        !detailsOpen &&
+        (!detailsOpen || recovery) &&
         focus.mayRestore() &&
         document.activeElement === document.body
       )
@@ -787,6 +837,7 @@
     // A drag belongs to one exact view, including its search and replacement epoch.
     void metadataView;
     siblingDrag.invalidate();
+    draggedCard = '';
     dragGuide = null;
     untrack(() => {
       if (!palette?.pending) palette = null;
@@ -805,13 +856,20 @@
       ? new Map(keyboardOrder.map((id, position) => [id, position]))
       : null,
   );
-  let scopes = $derived(scopeIndex(savedSnapshot.items));
-  let validVisit = $derived(
-    historyLocationValidator(savedSnapshot.items, scopes),
+  let scopes = $derived(
+    scopeIndex(
+      savedSnapshot.window
+        ? [...new Map([...navigationById, ...itemsById]).values()]
+        : savedSnapshot.items,
+    ),
   );
+  const moveDestinationCatalog = $derived(
+    createMoveDestinationCatalog(savedSnapshot.items, scopes),
+  );
+  let validVisit = $derived(historyLocationValidator(navigationRows, scopes));
   let hierarchy = $derived(
     createHierarchyPresentation(
-      savedSnapshot.items
+      navigationRows
         .filter((x) => x.kind === 'tree' && scopes.get(x.id) === 'live')
         .map((tree) => {
           const position = projectedPositions?.get(tree.id);
@@ -821,7 +879,7 @@
   );
   let locationHierarchy = $derived(
     createHierarchyPresentation(
-      savedSnapshot.items.filter(
+      navigationRows.filter(
         (x) =>
           x.kind === 'tree' && scopes.get(x.id) === viewState.location.scope,
       ),
@@ -830,21 +888,20 @@
   );
   let deletionRoot = $derived.by(() => {
     let item = selectedNote ?? currentTree;
-    const index = new Map(savedSnapshot.items.map((x) => [x.id, x]));
     while (item && item.deletedAt === null && item.parentId !== null)
-      item = index.get(item.parentId);
+      item = navigationById.get(item.parentId);
     return item?.deletedAt !== null ? item : undefined;
   });
   let currentTree = $derived(
     viewState.ownerId === null
       ? undefined
-      : savedSnapshot.items.find((x) => x.id === viewState.ownerId),
+      : navigationById.get(viewState.ownerId),
   );
   let destination = $derived(locationHierarchy.label(viewState.ownerId).text);
   let editorStates = $state.raw(new Map<string, EditorState>());
   const focusRequestCleanups = new Set<() => void>();
   let disposed = false;
-  let savedSiblings = $derived(directEntries(savedSnapshot, currentLocation));
+  let savedSiblings = $derived(streamSiblings(savedSnapshot, currentLocation));
   let siblingEntries = $derived.by(() => {
     if (!keyboardOrder) return savedSiblings;
     if (keyboardOrder.length !== savedSiblings.length) return savedSiblings;
@@ -854,37 +911,60 @@
       ? projected
       : savedSiblings;
   });
+  let savedSiblingIds = $derived(savedSiblings.map((item) => item.id));
+  let siblingOrdinals = $derived(
+    new Map(siblingEntries.map((item, index) => [item.id, index])),
+  );
   let searchResults = $derived(viewState.searchResults);
   let visibleNotes = $derived(
-    searchResults?.matches.map((match) => match.item) ?? siblingEntries,
+    viewState.query.trim()
+      ? (searchResults?.matches.map((match) => match.item) ?? [])
+      : siblingEntries,
+  );
+  let visibleOrdinals = $derived(
+    visibleNotes === siblingEntries
+      ? siblingOrdinals
+      : new Map(visibleNotes.map((item, index) => [item.id, index])),
   );
   let matchedLines = $derived(
     new Map(
-      searchResults?.matches.map((match) => [match.item.id, match.lineIndex]),
+      (searchResults?.matches ?? viewState.refreshingMatches)?.map((match) => [
+        match.item.id,
+        match.lineIndex,
+      ]),
     ),
   );
   let selectedSearchIndex = $derived(
-    viewState.query.trim()
-      ? visibleNotes.findIndex((item) => item.id === selected)
-      : -1,
+    viewState.query.trim() ? (visibleOrdinals.get(selected) ?? -1) : -1,
   );
-  let activeNote = $derived(
-    savedSnapshot.items.find((n) => n.id === viewState.activeKey),
-  );
+  let activeNote = $derived(itemsById.get(viewState.activeKey));
   let shownEntries = $derived(
-    activeNote && !visibleNotes.some((n) => n.id === activeNote!.id)
+    activeNote && !visibleOrdinals.has(activeNote.id)
       ? [activeNote, ...visibleNotes]
       : visibleNotes,
   );
+  const shownOrdinals = $derived(
+    shownEntries === visibleNotes
+      ? visibleOrdinals
+      : new Map(shownEntries.map((item, index) => [item.id, index])),
+  );
   let streamEntries = $derived.by(() => {
+    // Retain keyed cards and their disclosure controls until the current
+    // revision arrives. Selection, commands, and counts use current results.
+    if (viewState.refreshingMatches) {
+      const entries = viewState.refreshingMatches.map(({ item }) => item);
+      if (activeNote && !entries.some((item) => item.id === activeNote.id))
+        entries.unshift(activeNote);
+      return entries;
+    }
     if (viewState.query.trim() || !viewState.pendingCaptures.length)
       return shownEntries;
     // Pending cards follow the saved siblings and never participate in selection.
-    const savedIds = new Set(shownEntries.map((item) => item.id));
     const pending: PendingNote[] = viewState.pendingCaptures
       .filter(
         (c) =>
-          sameLocation(c.location, viewState.location) && !savedIds.has(c.id),
+          sameLocation(c.location, viewState.location) &&
+          !shownOrdinals.has(c.id),
       )
       .map((c) => ({
         id: c.id,
@@ -899,6 +979,444 @@
       }));
     return [...shownEntries, ...pending];
   });
+  type StreamEntry = (typeof streamEntries)[number];
+  const LARGE_STREAM = 64;
+  const cardNodes = new Map<string, HTMLElement>();
+  const cardIds = new WeakMap<Element, string>();
+  const measuredHeights = new Map<string, number>();
+  let cardObserver: ResizeObserver | undefined;
+  let measuredRevision = $state(0);
+  let viewportTop = $state(0);
+  let viewportAtEnd = $state(false);
+  let viewportMetrics = $state.raw({ height: 600, inset: 0 });
+  let rowEstimate = $state(50);
+  let textSelection = $state.raw<{ first: string; last: string } | null>(null);
+  let revealTarget = $state('');
+  let revealRevision = 0;
+  const deferredExpansions = new Set<string>();
+  const searchQuery = $derived(viewState.query.trim());
+  let previousStreamLayout: NoteStreamLayout<StreamEntry> | null = null;
+  const streamLayout = $derived.by(() => {
+    previousStreamLayout =
+      !searchQuery && streamEntries.length > LARGE_STREAM
+        ? new NoteStreamLayout(
+            streamEntries,
+            rowEstimate,
+            measuredHeights,
+            previousStreamLayout ?? undefined,
+          )
+        : null;
+    return previousStreamLayout;
+  });
+  let streamTail: string | undefined;
+  $effect.pre(() => {
+    const tail = streamLayout?.entries.at(-1)?.id;
+    // Pin the same tail through height corrections. Independently appended
+    // siblings leave the current viewport at the previously visible notes.
+    if (tail !== streamTail) {
+      // A mounted card can resize before the observer measures it.
+      // Refresh the layout while the end pin still suppresses scroll
+      // corrections, then capture the current offset for the append.
+      if (streamTail && streamLayout?.indices.has(streamTail)) {
+        untrack(() => {
+          if (viewportAtEnd && stream) {
+            measureStreamCards([...cardNodes.values()]);
+            viewportTop = stream.scrollTop;
+          }
+        });
+      }
+      viewportAtEnd = false;
+    }
+    streamTail = tail;
+  });
+  const streamSlots = $derived.by((): NoteStreamSlot<StreamEntry>[] => {
+    const layout = streamLayout;
+    // Search already caps the result set. Publish its cards together with the count.
+    if (!layout)
+      return streamEntries.map((entry) => ({ key: entry.id, entry }));
+    void measuredRevision;
+    const retained: { start: number; end: number }[] = [];
+    const focused =
+      hintFocus instanceof Element
+        ? hintFocus.closest<HTMLElement>('[data-entry-id]')?.dataset.entryId
+        : undefined;
+    for (const id of [
+      selected,
+      viewState.activeKey,
+      focused,
+      draggedCard,
+      palette?.id,
+      revealTarget,
+    ]) {
+      const index = id ? layout.indices.get(id) : undefined;
+      if (index !== undefined) retained.push({ start: index, end: index + 1 });
+    }
+    if (textSelection) {
+      const first = layout.indices.get(textSelection.first);
+      const last = layout.indices.get(textSelection.last);
+      if (first !== undefined && last !== undefined)
+        retained.push({
+          start: Math.min(first, last),
+          end: Math.max(first, last) + 1,
+        });
+    }
+    const top = viewportAtEnd
+      ? layout.offset(layout.entries.length) - viewportMetrics.height
+      : viewportTop - viewportMetrics.inset;
+    // Keep a half-viewport on either side during wheel and trackpad scrolling.
+    return layout.slots(
+      top - viewportMetrics.height / 2,
+      viewportAtEnd
+        ? layout.offset(layout.entries.length)
+        : top + viewportMetrics.height * 1.5,
+      retained,
+    );
+  });
+  // Fetch exactly the visible and retained rows, without allowing an old
+  // page request to replace a later navigation or mutation.
+  let hydration: Promise<boolean> | undefined;
+  let retryDemand = $state.raw<ViewState['windowError']>();
+  $effect(() => {
+    if (!savedSnapshot.window || searchQuery) {
+      return;
+    }
+    const ids: string[] = [];
+    const missing: string[] = [];
+    for (const slot of streamSlots) {
+      if (!('entry' in slot) || 'pending' in slot.entry) continue;
+      if ('unloaded' in slot.entry) missing.push(slot.entry.id);
+      ids.push(slot.entry.id);
+    }
+    // The error can resize the viewport. Suppress automatic retries of
+    // that same missing page, without blocking a scroll to a new page.
+    const failed = viewState.windowError;
+    const overlaps = !!failed && missing.some((id) => failed.ids.includes(id));
+    if (
+      !missing.length ||
+      viewState.pendingCaptures.length ||
+      (overlaps && retryDemand !== failed)
+    )
+      return;
+    // An earlier scroll can still be reading when the new viewport already
+    // has everything it needs. Do not evict those rows with the old reply.
+    const page = new AbortController();
+    untrack(() => {
+      hydration = controller.loadVisibleRows(ids, page.signal);
+    });
+    return () => page.abort();
+  });
+  $effect(() => {
+    if (streamLayout && stream)
+      untrack(() => measureStreamCards([...cardNodes.values()]));
+  });
+  $effect(() => {
+    const viewport = stream;
+    if (!viewport || !streamLayout || !viewportAtEnd) return;
+    void streamSlots;
+    // The actual tail can get taller when its Markdown cards replace estimates.
+    const frame = requestAnimationFrame(() => {
+      if (viewportAtEnd && stream === viewport)
+        setStreamTop(viewport, viewport.scrollHeight);
+    });
+    return () => cancelAnimationFrame(frame);
+  });
+  function observeStream(node: HTMLElement) {
+    const changedCards = new Set<Element>();
+    let cardFrame = 0;
+    cardObserver = new ResizeObserver((entries) => {
+      for (const { target } of entries) changedCards.add(target);
+      if (cardFrame) return;
+      cardFrame = requestAnimationFrame(() => {
+        cardFrame = 0;
+        measureStreamCards([...changedCards]);
+        changedCards.clear();
+      });
+    });
+    for (const card of cardNodes.values()) cardObserver.observe(card);
+    let viewportFrame = 0;
+    function measureViewport() {
+      const rem = parseFloat(
+        getComputedStyle(document.documentElement).fontSize,
+      );
+      const estimate = rem * (window.innerWidth <= 800 ? 4.625 : 2.875);
+      const inset = parseFloat(getComputedStyle(node).paddingTop);
+      const height = node.clientHeight;
+      const old = viewportMetrics;
+      if (height !== old.height || inset !== old.inset)
+        viewportMetrics = { height, inset };
+      if (estimate !== rowEstimate) {
+        // Preserve the logical top row when zoom or a responsive breakpoint changes the estimate.
+        const layout = streamLayout;
+        const before = layout?.indexAt(Math.max(0, node.scrollTop - old.inset));
+        const remainder =
+          layout && before !== undefined
+            ? node.scrollTop - layout.offset(before)
+            : 0;
+        rowEstimate = estimate;
+        if (before !== undefined && streamLayout)
+          setStreamTop(node, streamLayout.offset(before) + remainder);
+      }
+      recordStreamScroll(node);
+    }
+    const viewportObserver = new ResizeObserver(() => {
+      if (viewportFrame) return;
+      viewportFrame = requestAnimationFrame(() => {
+        viewportFrame = 0;
+        measureViewport();
+      });
+    });
+    viewportObserver.observe(node);
+    return {
+      destroy() {
+        cancelAnimationFrame(cardFrame);
+        cancelAnimationFrame(viewportFrame);
+        viewportObserver.disconnect();
+        cardObserver?.disconnect();
+        cardObserver = undefined;
+      },
+    };
+  }
+  function observeCard(node: HTMLElement, id: string) {
+    cardNodes.set(id, node);
+    cardIds.set(node, id);
+    cardObserver?.observe(node);
+    if (deferredExpansions.has(id) && !editorReadOnly)
+      void tick().then(() => {
+        if (cardNodes.get(id) === node) applyDeferredExpansion(id);
+      });
+    return () => {
+      cardObserver?.unobserve(node);
+      cardIds.delete(node);
+      if (cardNodes.get(id) === node) cardNodes.delete(id);
+    };
+  }
+  function applyDeferredExpansion(id: string) {
+    if (disposed || editorReadOnly) return;
+    const card = noteBodies.get(id);
+    if (card && deferredExpansions.delete(id)) card.toggleExpanded();
+  }
+  function measureStreamCards(nodes: readonly Element[]) {
+    const layout = streamLayout;
+    const viewport = stream;
+    if (!layout || !viewport) return;
+    const top = viewport.scrollTop;
+    const anchor = layout.indexAt(Math.max(0, top - viewportMetrics.inset));
+    let changed = false;
+    let correction = 0;
+    for (const node of nodes) {
+      const id = cardIds.get(node);
+      const index = id === undefined ? undefined : layout.indices.get(id);
+      if (index === undefined || id === undefined) continue;
+      const rect = node.getBoundingClientRect();
+      if (rect.height === 0) continue;
+      const height =
+        rect.height + parseFloat(getComputedStyle(node).marginBottom);
+      const delta = layout.measure(index, height);
+      if (delta === 0) continue;
+      changed = true;
+      measuredHeights.delete(id);
+      measuredHeights.set(id, height);
+      // Keep estimates for recently visited cards across snapshot changes.
+      if (measuredHeights.size > 2048)
+        measuredHeights.delete(measuredHeights.keys().next().value!);
+      if (index < anchor) correction += delta;
+    }
+    if (changed) measuredRevision++;
+    if (correction && !viewportAtEnd) setStreamTop(viewport, top + correction);
+  }
+  function recordStreamScroll(viewport: HTMLElement, explicit = false) {
+    const top = viewport.scrollTop;
+    const limit = viewport.scrollHeight - viewport.clientHeight;
+    // A delayed scroll event can arrive after the last page replaces
+    // estimated rows. Growth alone is not a user scroll away from the end.
+    const grewAtEnd =
+      !explicit &&
+      viewportAtEnd &&
+      top >= viewportTop &&
+      !!savedSnapshot.window;
+    // Likewise, a shrinking scroll range may clamp scrollTop while an
+    // earlier keyboard selection is being revealed. Only a downward scroll
+    // or a deliberate jump to the end should start following the tail.
+    const follow =
+      !savedSnapshot.window || explicit || viewportAtEnd || top > viewportTop;
+    viewportTop = top;
+    viewportAtEnd = limit > 1 && ((follow && top >= limit - 1) || grewAtEnd);
+  }
+  async function retryVisiblePage(button: HTMLButtonElement) {
+    const viewport = stream;
+    const pinned = viewportAtEnd;
+    const intent = interaction;
+    // Keep this button mounted and focused until the read succeeds. Another
+    // failure creates a new request identity and requires a fresh retry.
+    const attempted = viewState.windowError;
+    const previous = hydration;
+    retryDemand = attempted;
+    await tick();
+    const task = hydration;
+    if (task === previous && attempted === viewState.windowError) {
+      // Scrolling back to already-loaded notes may have resolved the demand.
+      if (
+        !streamSlots.some((slot) => 'entry' in slot && 'unloaded' in slot.entry)
+      )
+        controller.retryVisibleRows();
+    } else if (!(await task)) return;
+    await tick();
+    if (
+      disposed ||
+      !viewport ||
+      stream !== viewport ||
+      intent !== interaction ||
+      task !== hydration ||
+      viewState.windowError
+    )
+      return;
+    if (pinned) setStreamTop(viewport, viewport.scrollHeight);
+    if (
+      document.activeElement === button ||
+      document.activeElement === document.body
+    )
+      viewport.focus({ preventScroll: true });
+  }
+  function setStreamTop(viewport: HTMLElement, top: number) {
+    viewport.scrollTop = top;
+    recordStreamScroll(viewport, true);
+  }
+  function resetStreamScroll() {
+    revealRevision++;
+    revealTarget = '';
+    if (stream) setStreamTop(stream, 0);
+  }
+  async function revealStreamEntry(id: string) {
+    const viewport = stream;
+    if (!viewport || !id) return;
+    const token = ++revealRevision;
+    const layout = streamLayout;
+    const index = layout?.indices.get(id);
+    const card = cardNodes.get(id);
+    let positioned = false;
+    revealTarget = index === undefined ? '' : id;
+    if (layout && index !== undefined) {
+      const rect = card?.getBoundingClientRect();
+      const visible = viewport.getBoundingClientRect();
+      const margin = viewport.clientHeight / 3;
+      if (
+        !rect ||
+        rect.bottom < visible.top - margin ||
+        rect.top > visible.bottom + margin
+      ) {
+        positioned = true;
+        // Mount the exact target at its estimated offset, then use its actual height.
+        setStreamTop(
+          viewport,
+          layout.offset(index) - viewport.clientHeight / 3,
+        );
+      }
+    }
+    if (!card || positioned) await tick();
+    // Scrolling to the estimated position can replace the original page
+    // request. Follow its successor until the target is mounted or the
+    // navigation changes. A failed page must not start a busy retry loop.
+    let waited: Promise<boolean> | undefined;
+    while (
+      savedSnapshot.window &&
+      !cardNodes.has(id) &&
+      hydration &&
+      waited !== hydration &&
+      !disposed &&
+      stream === viewport &&
+      token === revealRevision
+    ) {
+      waited = hydration;
+      await waited;
+      await tick();
+    }
+    if (disposed || stream !== viewport || token !== revealRevision) return;
+    const target = cardNodes.get(id);
+    if (target) {
+      if (
+        savedSnapshot.window &&
+        positioned &&
+        streamLayout?.entries.at(-1)?.id === id
+      ) {
+        setStreamTop(viewport, viewport.scrollHeight);
+      } else {
+        revealNote(viewport, target);
+        recordStreamScroll(viewport);
+      }
+    }
+    if (revealTarget === id) revealTarget = '';
+    return target;
+  }
+  function endpointCard(node: Node | null) {
+    const element = node instanceof Element ? node : node?.parentElement;
+    return element?.closest<HTMLElement>('[data-entry-id]')?.dataset.entryId;
+  }
+  function tabbableStreamTargets(root: HTMLElement) {
+    return Array.from(
+      root.querySelectorAll<HTMLElement>(
+        'button, a[href], input, select, textarea, summary, [tabindex], [contenteditable="true"]',
+      ),
+    ).filter(
+      (node) =>
+        (node.tabIndex >= 0 ||
+          (node.isContentEditable && !node.hasAttribute('tabindex'))) &&
+        !node.matches(':disabled') &&
+        !node.closest('[inert]') &&
+        getComputedStyle(node).visibility !== 'hidden' &&
+        node.getClientRects().length > 0,
+    );
+  }
+  async function visitGap(index: number, backward = false) {
+    const id = streamLayout?.entries[index]?.id;
+    if (!id) return;
+    const focus = document.activeElement;
+    const target = await revealStreamEntry(id);
+    if (
+      !target ||
+      (document.activeElement !== focus &&
+        document.activeElement !== document.body)
+    )
+      return;
+    tabbableStreamTargets(target)
+      .at(backward ? -1 : 0)
+      ?.focus({ preventScroll: true });
+  }
+  function focusGap(
+    button: HTMLButtonElement,
+    from: EventTarget | null,
+    start: number,
+    end: number,
+  ) {
+    if (!(from instanceof Node) || !from.isConnected) return;
+    // Native Tab can enter from outside the stream, including the composer.
+    const backward = !!(
+      button.compareDocumentPosition(from) & Node.DOCUMENT_POSITION_FOLLOWING
+    );
+    void visitGap(backward ? end - 1 : start, backward);
+  }
+  function streamTab(event: KeyboardEvent) {
+    if (
+      event.key !== 'Tab' ||
+      event.isComposing ||
+      event.defaultPrevented ||
+      event.altKey ||
+      event.metaKey ||
+      event.ctrlKey ||
+      !stream ||
+      !streamLayout
+    )
+      return;
+    const stops = tabbableStreamTargets(stream);
+    const current = stops.indexOf(event.target as HTMLElement);
+    if (current < 0 && (event.shiftKey || event.target !== stream)) return;
+    const next = stops[current + (event.shiftKey ? -1 : 1)];
+    if (next?.dataset.gapStart === undefined) return;
+    event.preventDefault();
+    void visitGap(
+      Number(event.shiftKey ? next.dataset.gapEnd : next.dataset.gapStart),
+      event.shiftKey,
+    );
+  }
   $effect(() => {
     void metadataView;
     untrack(() => {
@@ -906,6 +1424,8 @@
     });
   });
   $effect(() => {
+    // A pending refresh after a save is not an empty result set.
+    if (viewState.searchPending) return;
     const valid = shownEntries.map((entry) => entry.id);
     untrack(() => {
       const next = reconcileMouseSelection(mouseSelection, valid);
@@ -915,10 +1435,119 @@
   });
   let windowClosePending = $state(false);
   let billingOpen = $state(false);
-  const stagedSetup = $derived(!!billing && authState.phase === 'syncing');
+  let storageOpen = $state(false);
+  const catalogBuild =
+    import.meta.env.MODE === 'mac-sync' ||
+    import.meta.env.MODE === 'public-web-sync' ||
+    import.meta.env.MODE === 'public-web-catalog' ||
+    import.meta.env.MODE === 'native-catalog';
+  const localCatalog = $derived(catalogBuild && !auth);
+  // The ordinary V8 editor cannot yet honor a 36 MB plan. Show actual
+  // measurements there and exercise the proposed terms only in test builds.
+  const showAllowance =
+    catalogBuild ||
+    import.meta.env.DEV ||
+    import.meta.env.MODE === 'public-web-staging' ||
+    import.meta.env.MODE === 'native-sync-probe';
+  const showStorage = $derived(
+    localCatalog || (!!auth && authState.configured),
+  );
+  let measured = $state.raw<{
+    snapshot: typeof savedSnapshot;
+    usage?: SavedUsage;
+    withTrash: boolean;
+  }>();
+  $effect(() => {
+    if (
+      !showStorage ||
+      !viewState.loaded ||
+      (!storageOpen && (localCatalog || !authState.authenticated))
+    )
+      return;
+    const snapshot = savedSnapshot;
+    const withTrash = storageOpen;
+    let active = true;
+    void readSavedUsage(snapshot, withTrash).then((usage) => {
+      if (active) measured = { snapshot, usage, withTrash };
+    });
+    return () => {
+      active = false;
+    };
+  });
+  // A pending measurement must never authorize checkout for a different snapshot.
+  const usage = $derived(
+    measured?.snapshot === savedSnapshot ? measured.usage : undefined,
+  );
+  const storageSignedIn = $derived(
+    authState.authenticated && authState.phase === 'signed-in',
+  );
+  const confirmedBytes = $derived.by(() => {
+    const sample = syncState.confirmedStorage;
+    if (savedSnapshot.window && savedSnapshot.window.epoch !== sample?.epoch)
+      return null;
+    return sample?.bytes ?? null;
+  });
+  // Keep the warning until the smaller library has actually been confirmed.
+  let overLimit = $state.raw<{
+    scope?: object;
+    prior?: SyncState['confirmedStorage'];
+  }>();
+  $effect(() => {
+    if (
+      !storageSignedIn ||
+      (overLimit && overLimit.scope !== syncState.scope)
+    ) {
+      overLimit = undefined;
+    }
+    if (!storageSignedIn || !usage) return;
+    if (usage.localBytes > STORAGE_LIMIT) {
+      // Capture the prior receipt once. The new confirmation may arrive
+      // before the controller publishes its smaller snapshot.
+      if (!overLimit)
+        overLimit = {
+          scope: syncState.scope,
+          prior: syncState.confirmedStorage,
+        };
+    } else if (
+      overLimit &&
+      syncState.confirmedStorage !== overLimit.prior &&
+      syncState.state === 'up-to-date' &&
+      !syncState.pending &&
+      confirmedBytes === usage.localBytes
+    ) {
+      overLimit = undefined;
+    }
+  });
+  const storage = $derived(
+    storageDisplay(
+      usage,
+      storageSignedIn,
+      confirmedBytes,
+      !!overLimit && overLimit.scope === syncState.scope,
+      syncState.pending,
+    ),
+  );
+  let dismissal = $state.raw<{
+    stage: typeof storage.stage;
+    scope: object | undefined;
+  }>();
+  $effect(() => {
+    if (
+      !storage.signedIn ||
+      (storage.stage !== 'unknown' &&
+        usage &&
+        dismissal?.stage !== storage.stage)
+    )
+      dismissal = undefined;
+  });
+
+  const stagedSetup = $derived(
+    (!!billing || catalogBuild) && authState.phase === 'syncing',
+  );
   let diagnosticsOpen = $state(false);
   let workspaceModal = $derived(
     diagnosticsOpen ||
+      storageOpen ||
       !!overflow ||
       !!viewState.preview ||
       !!groupPicker ||
@@ -967,12 +1596,22 @@
         !['save', 'navigate', 'promote'].includes(viewState.operation)),
   );
   let editorReadOnly = $derived(
-    webSuspended ||
+    !!viewState.catalogRecovery ||
+      webSuspended ||
       modal ||
       (viewState.operation !== null && viewState.operation !== 'save'),
   );
+  $effect(() => {
+    if (editorReadOnly || !deferredExpansions.size) return;
+    // A card mounted behind a modal can apply the earlier V after it is writable.
+    void tick().then(() => {
+      for (const id of cardNodes.keys()) applyDeferredExpansion(id);
+    });
+  });
   let selectedNote = $derived(
-    savedSnapshot.items.find((n) => n.id === selected),
+    viewState.searchPending && !shownOrdinals.has(selected)
+      ? undefined
+      : itemsById.get(selected),
   );
   let showCommandHints = $derived(
     commandHeld && viewState.loaded && !operationBlocked && !palette,
@@ -985,7 +1624,7 @@
             ? 'Space Write a note'
             : `${commandPrefix}N Write a note`,
         ];
-    const selectedVisible = shownEntries.some((x) => x.id === selected);
+    const selectedVisible = shownOrdinals.has(selected);
     const typing = isTyping(hintFocus);
     // Handles have their own Command-arrow binding; other controls use the
     // existing window command's typing guard, including for Delete.
@@ -1033,13 +1672,21 @@
     queueMicrotask(() => {
       if (disposed) return;
       hintFocus = document.activeElement;
-      hintTextSelected = !!window.getSelection()?.toString();
+      const range = window.getSelection();
+      hintTextSelected = !!range?.toString();
+      const first =
+        range && !range.isCollapsed
+          ? endpointCard(range.anchorNode)
+          : undefined;
+      const last = first && range ? endpointCard(range.focusNode) : undefined;
+      if (first && last) {
+        if (textSelection?.first !== first || textSelection.last !== last)
+          textSelection = { first, last };
+      } else if (textSelection) textSelection = null;
     });
   }
   function scrollSelection() {
-    stream
-      ?.querySelector(`[data-entry-id="${selected}"]`)
-      ?.scrollIntoView({ block: 'nearest' });
+    void revealStreamEntry(selected);
   }
   function revealNote(viewport: HTMLElement, card: HTMLElement) {
     const rect = card.getBoundingClientRect();
@@ -1067,11 +1714,14 @@
     const request = ++interaction,
       focus = observeSubmissionFocus();
     selection.remember(viewState.location, selected);
+    const hint = savedSnapshot.window
+      ? (preferred ?? selection.remembered({ scope, itemId: id }))
+      : undefined;
     try {
       if (
         await (id === null || exact
-          ? controller.openLocation({ scope, itemId: id })
-          : controller.enterItem(id))
+          ? controller.openLocation({ scope, itemId: id }, hint)
+          : controller.enterItem(id, hint))
       ) {
         if (request !== interaction) return false;
         // A successful visit to an equal-valued root has no location-change patch.
@@ -1080,10 +1730,7 @@
         setSelected(
           selection.open(
             controller.state.location,
-            directEntries(
-              controller.state.snapshot,
-              controller.state.location,
-            ).map((e) => e.id),
+            siblingOrder(controller.state.snapshot, controller.state.location),
             preferred,
           ),
         );
@@ -1158,7 +1805,37 @@
     await tick();
     if (request !== interaction) return;
     if (mayFocus()) stream?.focus({ preventScroll: true });
-    scrollSelection();
+    if (!savedSnapshot.window || !stream) return scrollSelection();
+    const viewport = stream;
+    const visit = revealStreamEntry(id);
+    const token = revealRevision;
+    const current = () =>
+      !disposed &&
+      request === interaction &&
+      token === revealRevision &&
+      selected === id &&
+      viewport === stream;
+    await visit;
+    // The destination can already be retained while surrounding rows
+    // are still estimates. Use the mounted card after that page settles.
+    let previous: Promise<boolean> | undefined;
+    for (let page = 0; page < 4 && current(); page++) {
+      await tick();
+      if (!hydration || hydration === previous) break;
+      previous = hydration;
+      await previous;
+    }
+    if (!current()) return;
+    requestAnimationFrame(() =>
+      requestAnimationFrame(() => {
+        if (!current()) return;
+        const latest = cardNodes.get(id);
+        if (latest) {
+          revealNote(viewport, latest);
+          recordStreamScroll(viewport);
+        }
+      }),
+    );
   }
   async function writeNote() {
     if (blocked || creating) return;
@@ -1185,6 +1862,36 @@
     node.focus();
   }
   onMount(() => {
+    // Native composition can outlive the last CodeMirror change event.
+    // Postpone an incoming generation until the final input has settled.
+    let compositionEnd: ReturnType<typeof setTimeout> | undefined;
+    let composingTarget: Node | null = null;
+    const settled = (event: Event) => {
+      if (
+        !composingTarget ||
+        !(event.target instanceof Node) ||
+        !event.target.contains(composingTarget)
+      )
+        return;
+      composingTarget = null;
+      clearTimeout(compositionEnd);
+      compositionEnd = setTimeout(
+        () => controller.setCatalogComposition(false),
+        0,
+      );
+    };
+    const started = (event: Event) => {
+      if (!(event.target instanceof Node)) return;
+      composingTarget = event.target;
+      clearTimeout(compositionEnd);
+      controller.setCatalogComposition(true);
+    };
+    if (catalogBuild) {
+      window.addEventListener('compositionstart', started, true);
+      window.addEventListener('compositionend', settled, true);
+      window.addEventListener('scratchtree-composition-settled', settled, true);
+      window.addEventListener('focusout', settled, true);
+    }
     let startupSyncTimer: ReturnType<typeof setTimeout> | undefined;
     const unsubscribeAuth = auth?.subscribe((next) => {
       const closed = dialogWasOpen && !next.open;
@@ -1230,6 +1937,11 @@
         editorStates = new Map();
         editHeights = {};
         expandedNotes = {};
+        previews.clear();
+        measuredHeights.clear();
+        previousStreamLayout = null;
+        deferredExpansions.clear();
+        resetStreamScroll();
         selectedEditingContext = null;
         paletteRetry = null;
         undoRetry = null;
@@ -1314,10 +2026,13 @@
         next.purgedItemIds !== previous.purgedItemIds &&
         next.purgedItemIds.length
       ) {
+        previews.clear();
         const removed = new Set(next.purgedItemIds);
         for (const id of removed) {
           editorStates.delete(id);
           editorStates.delete(`compose:${id}`);
+          measuredHeights.delete(id);
+          deferredExpansions.delete(id);
         }
         editHeights = Object.fromEntries(
           Object.entries(editHeights).filter(([id]) => !removed.has(id)),
@@ -1338,6 +2053,10 @@
         if (key !== 'snapshot' && next[key] !== previous[key])
           Reflect.set(viewState, key, next[key]);
       }
+      if (previous.refreshingMatches && next.searchResults)
+        preserveSearchCardFocus(next.searchResults, next.activeKey);
+      if (locationChanged || next.query.trim() !== previous.query.trim())
+        resetStreamScroll();
       previous = next;
       historyRevision++;
     });
@@ -1440,6 +2159,15 @@
       );
     return () => {
       disposed = true;
+      window.removeEventListener('compositionstart', started, true);
+      window.removeEventListener('compositionend', settled, true);
+      window.removeEventListener(
+        'scratchtree-composition-settled',
+        settled,
+        true,
+      );
+      window.removeEventListener('focusout', settled, true);
+      clearTimeout(compositionEnd);
       clearTimeout(startupSyncTimer);
       detachMouseHistory();
       reorderMotion?.destroy();
@@ -1496,11 +2224,47 @@
         [id]: body.getBoundingClientRect().height,
       };
     try {
+      if (savedSnapshot.window && !itemsById.has(id)) {
+        await revealStreamEntry(id);
+        if (request !== interaction || !itemsById.has(id)) return;
+      }
       if (await controller.selectNote(id)) {
         if (request !== interaction) return;
         setSelected(id);
         await tick();
-        if (focus.mayRestore()) focusInline({ end });
+        if (focus.mayRestore()) {
+          focusInline({ end });
+          if (savedSnapshot.window && end) {
+            // Entering edit can change the card height. Reveal the actual
+            // editor after the virtual rows above it have been measured.
+            const viewport = stream;
+            if (!viewport) return;
+            const revealEditor = () => {
+              if (
+                disposed ||
+                request !== interaction ||
+                stream !== viewport ||
+                controller.state.activeKey !== id
+              )
+                return;
+              const target = cardNodes.get(id);
+              if (!target || !target.contains(document.activeElement)) return;
+              const rect = target.getBoundingClientRect();
+              const visible = viewport.getBoundingClientRect();
+              if (rect.bottom <= visible.top || rect.top >= visible.bottom) {
+                revealNote(viewport, target);
+                recordStreamScroll(viewport);
+              }
+            };
+            revealEditor();
+            // CodeMirror measures the caret and adjacent cards can finish
+            // collapsing on the next frame. Keep the keyboard target visible.
+            requestAnimationFrame(() => {
+              revealEditor();
+              requestAnimationFrame(revealEditor);
+            });
+          }
+        }
       }
     } finally {
       focus.stop();
@@ -1508,7 +2272,48 @@
   }
   // Blur owns no focus continuation: the newly clicked control/card owns it.
   function leaveEdit(key: string) {
+    if (searchReorderFocus?.id === key) {
+      searchReorderFocus.blurred = true;
+      return;
+    }
     void controller.finishEdit(key, 'blur');
+  }
+  function preserveSearchCardFocus(
+    results: NonNullable<ViewState['searchResults']>,
+    activeKey: string,
+  ) {
+    const target = document.activeElement;
+    if (!(target instanceof HTMLElement) || !stream?.contains(target)) return;
+    const id = target.closest<HTMLElement>('[data-entry-id]')?.dataset.entryId;
+    if (
+      !id ||
+      (id !== activeKey && !results.matches.some(({ item }) => item.id === id))
+    )
+      return;
+    // Reordering a keyed DOM node can blur its control or editor even though
+    // the element survives. Wait for that layout before treating it as a departure.
+    const captured = { id, blurred: false };
+    const request = interaction;
+    const focus = observeSubmissionFocus();
+    searchReorderFocus = captured;
+    void tick().then(() => {
+      focus.stop();
+      if (searchReorderFocus !== captured) return;
+      searchReorderFocus = null;
+      const active = document.activeElement;
+      if (
+        focus.mayRestore() &&
+        interaction === request &&
+        controller.state.searchResults === results &&
+        !modal &&
+        !webSuspended &&
+        target.isConnected &&
+        (active === document.body || active === document.documentElement)
+      )
+        target.focus({ preventScroll: true });
+      if (captured.blurred && document.activeElement !== target && !disposed)
+        leaveEdit(id);
+    });
   }
   function observeSubmissionFocus() {
     const original = document.activeElement;
@@ -1545,29 +2350,23 @@
       let preview:
         | {
             viewport: HTMLElement;
-            card: HTMLElement;
             scrollTop: number | null;
           }
         | undefined;
-      if (capture && stream) {
+      if (capture && stream && !searchQuery) {
         const viewport = stream;
         const scrollTop = viewport.scrollTop;
+        preview = { viewport, scrollTop: null };
         await tick();
-        const card = viewport.querySelector<HTMLElement>(
-          `[data-pending-capture="${capture.id}"]`,
-        );
-        if (card) {
-          preview = { viewport, card, scrollTop: null };
-          if (
-            viewport === stream &&
-            viewport.scrollTop === scrollTop &&
-            request === interaction &&
-            epoch === workspaceEpoch &&
-            focus.mayRestore()
-          ) {
-            revealNote(viewport, card);
-            preview.scrollTop = viewport.scrollTop;
-          }
+        if (
+          viewport === stream &&
+          viewport.scrollTop === scrollTop &&
+          request === interaction &&
+          epoch === workspaceEpoch &&
+          focus.mayRestore()
+        ) {
+          const card = await revealStreamEntry(capture.id);
+          if (card) preview.scrollTop = viewport.scrollTop;
         }
       }
       if (!(await saved) || disposed || epoch !== workspaceEpoch) return;
@@ -1595,10 +2394,9 @@
           // Adjust only if the original reveal still owns the viewport.
           else if (
             preview.viewport === stream &&
-            preview.scrollTop === stream.scrollTop &&
-            preview.card.dataset.entryId === capture.id
+            preview.scrollTop === stream.scrollTop
           )
-            revealNote(stream, preview.card);
+            scrollSelection();
         }
         composer?.focus();
       } else if (focus.mayRestore()) {
@@ -1627,9 +2425,19 @@
       selectedIds.has(id) ? selectedIds.has(entry.id) : entry.id === id,
     );
     if (!entries.length) return;
+    const loaded = entries.filter(
+      (entry): entry is Item => !('unloaded' in entry),
+    );
+    if (loaded.length !== entries.length) {
+      controller.feedback(
+        '',
+        'The selection contains notes that are still loading.',
+      );
+      return;
+    }
     // Capture source and displayed order before the platform clipboard await.
     const source = joinNoteSources(
-      entries.map((entry) =>
+      loaded.map((entry) =>
         entry.id === viewState.activeKey
           ? controller.sourceFor(entry.id)
           : entry.markdown,
@@ -1643,6 +2451,36 @@
         '',
         'Copy failed. Your source is unchanged; retry Copy Markdown.',
       );
+    }
+  }
+  // A user can focus Export while Retry is saving. If that control goes
+  // away, keep keyboard focus in the workspace unless it moved elsewhere.
+  $effect.pre(() => {
+    if (
+      viewState.catalogRecovery ||
+      !document.activeElement?.hasAttribute('data-recovery-export')
+    )
+      return;
+    void tick().then(() => {
+      if (!disposed && document.activeElement === document.body)
+        stream?.focus({ preventScroll: true });
+    });
+  });
+  let recoveryExport = $state<'ready' | 'started' | 'failed'>('ready');
+  $effect(() => {
+    if (!viewState.catalogRecovery) recoveryExport = 'ready';
+  });
+  async function saveRecoverySource(text: string) {
+    const held = viewState.catalogRecovery;
+    recoveryExport = 'ready';
+    try {
+      if (
+        (await saveMarkdown(text, 'recovery')) &&
+        held === viewState.catalogRecovery
+      )
+        recoveryExport = 'started';
+    } catch {
+      if (held === viewState.catalogRecovery) recoveryExport = 'failed';
     }
   }
   async function copyCode(code: string) {
@@ -1680,6 +2518,7 @@
     if (
       (primaryModifier(event) || event.shiftKey) &&
       !selectionBlocked &&
+      !viewState.searchPending &&
       (!(event.target as Element).closest('button') ||
         !!(event.target as Element).closest('.note-select,.drag-handle')) &&
       !(event.target as Element).closest(
@@ -1690,7 +2529,7 @@
       event.preventDefault();
   }
   function selectCard(event: MouseEvent, id: string) {
-    if (selectionBlocked) return;
+    if (selectionBlocked || viewState.searchPending) return;
     ++interaction;
     const siblings = siblingEntries.map((entry) => entry.id);
     selectItems(
@@ -1707,6 +2546,7 @@
   }
   function cardDoubleClick(event: MouseEvent, id: string) {
     if (
+      viewState.searchPending ||
       (event.target as Element).closest(
         'a,button,input,textarea,[contenteditable="true"]',
       )
@@ -1721,10 +2561,9 @@
   }
   function currentEntries() {
     const state = controller.state;
-    return (
-      state.searchResults?.matches.map((match) => match.item) ??
-      directEntries(state.snapshot, state.location)
-    );
+    return state.query.trim()
+      ? (state.searchResults?.matches.map((match) => match.item) ?? [])
+      : streamSiblings(state.snapshot, state.location);
   }
   async function remove(id = selected, ids = [id]) {
     if (!id || blocked || !ids.length) return;
@@ -1735,11 +2574,21 @@
     try {
       const removal =
         scopes.get(id) === 'trash'
-          ? controller.purgeItem(controller.capturePurgeGroup(ids))
+          ? savedSnapshot.window
+            ? controller.purgeSelection(ids)
+            : controller.purgeItem(controller.capturePurgeGroup(ids))
           : ids.length > 1
             ? controller.removeGroup(ids)
             : controller.remove(id);
       if (!(await removal) || request !== interaction) return;
+      if (controller.state.searchPending) {
+        if (
+          !(await controller.waitForCurrentSearch()) ||
+          request !== interaction ||
+          disposed
+        )
+          return;
+      }
       const entries = currentEntries();
       setSelected(
         entries[Math.min(Math.max(ordinal, 0), entries.length - 1)]?.id ?? '',
@@ -1764,7 +2613,11 @@
   }
   async function clearStreamSelection(event: MouseEvent) {
     if (
-      event.target !== event.currentTarget ||
+      (event.target !== event.currentTarget &&
+        !(
+          event.target instanceof HTMLElement &&
+          event.target.classList.contains('stream-gap')
+        )) ||
       blocked ||
       window.getSelection()?.toString()
     )
@@ -2002,12 +2855,7 @@
     }
   }
   function openPalette(invoker?: HTMLElement) {
-    if (
-      blocked ||
-      !selectedNote ||
-      !shownEntries.some((x) => x.id === selected)
-    )
-      return;
+    if (blocked || !selectedNote || !shownOrdinals.has(selected)) return;
     const anchor = stream?.querySelector<HTMLElement>(
       `[data-entry-id="${selectedNote.id}"]`,
     );
@@ -2078,15 +2926,15 @@
     }
   }
   function commandSelection() {
-    if (!shownEntries.some((item) => item.id === selected)) return [];
+    if (!shownOrdinals.has(selected)) return [];
     return viewState.query.trim() ? [selected] : selectedGroup(selected);
   }
   function selectedGroup(id: string) {
-    return selectedIds.has(id)
-      ? siblingEntries
-          .filter((item) => selectedIds.has(item.id))
-          .map((item) => item.id)
-      : [id];
+    if (!selectedIds.has(id)) return [id];
+    const order = siblingOrdinals;
+    return mouseSelection.ids
+      .filter((selectedId) => order.has(selectedId))
+      .sort((a, b) => order.get(a)! - order.get(b)!);
   }
   function captureMove(ids: string[], to: Location, toIndex: number) {
     try {
@@ -2177,76 +3025,84 @@
       focus.stop();
     }
   }
-  function openMove() {
+  async function openMove() {
     if (blocked || !selected || viewState.query.trim()) {
       if (viewState.query.trim())
         controller.feedback('Open the containing tree to move search results.');
       return;
     }
-    const ids = selectedGroup(selected),
-      excluded = new Set(ids),
-      snapshot = savedSnapshot;
+    const primary = selected;
+    const ids = selectedGroup(primary);
     if (!ids.length) {
       controller.feedback('Open the containing tree to move this note.');
       return;
     }
-    const children = new Map<string, string[]>();
-    for (const item of snapshot.items)
-      if (item.parentId) {
-        const group = children.get(item.parentId);
-        if (group) group.push(item.id);
-        else children.set(item.parentId, [item.id]);
-      }
-    const pending = [...ids];
-    for (let index = 0; index < pending.length; index++)
-      for (const id of children.get(pending[index]) ?? [])
-        if (!excluded.has(id)) {
-          excluded.add(id);
-          pending.push(id);
-        }
-    const destinations: MoveDestination[] = [];
-    for (const scope of ['live', 'trash'] as const) {
-      const candidates = snapshot.items.filter(
-        (item) => scopes.get(item.id) === scope,
-      );
-      const rootLabel = scope === 'live' ? 'Root' : 'Trash';
-      const presentation = createHierarchyPresentation(
-        candidates.filter((item) => item.kind === 'tree'),
-        rootLabel,
-      );
-      destinations.push(
-        {
-          key: scope,
-          label: rootLabel,
-          path: '',
-          location: { scope, itemId: null },
-        },
-        ...candidates
-          .filter((item) => !excluded.has(item.id))
-          .map((item) => ({
-            key: item.id,
-            label: itemLabel(item),
-            path: presentation.label(item.parentId).text,
-            location: { scope, itemId: item.id },
-          })),
-      );
+    const snapshot = savedSnapshot;
+    const session = ++moveSequence;
+    const returnTo =
+      document.activeElement instanceof HTMLElement
+        ? document.activeElement
+        : null;
+    const indexed = controller.openIndexedMove(ids);
+    function open(
+      destinations: MoveDestinations,
+      search: MoveSession['search'],
+    ) {
+      palette = null;
+      moveSession = {
+        session,
+        ids,
+        primary,
+        destinations,
+        search,
+        pending: false,
+        error: '',
+        request: null,
+        returnTo,
+      };
     }
-    palette = null;
-    moveSession = {
-      session: ++moveSequence,
-      ids,
-      primary: selected,
-      destinations,
-      search: (query, signal) =>
+    if (!indexed) {
+      open(moveDestinationCatalog.capture(ids), (query, signal) =>
         moveSearch.search(snapshot.items, query, signal),
-      pending: false,
-      error: '',
-      request: null,
-      returnTo:
-        document.activeElement instanceof HTMLElement
-          ? document.activeElement
-          : null,
+      );
+      return;
+    }
+    const original = controller.state;
+    const request = interaction;
+    const focus = observeSubmissionFocus();
+    const ownsOpen = () => {
+      const current = controller.state;
+      const currentIds = selectedGroup(primary);
+      return (
+        session === moveSequence &&
+        request === interaction &&
+        current.cacheGeneration === original.cacheGeneration &&
+        current.snapshot.window?.revision === snapshot.window?.revision &&
+        sameLocation(current.location, original.location) &&
+        current.query === original.query &&
+        selected === primary &&
+        currentIds.length === ids.length &&
+        currentIds.every((id, i) => id === ids[i]) &&
+        !blocked &&
+        focus.mayRestore()
+      );
     };
+    preparingMove = true;
+    try {
+      const { destinations, search } = await indexed;
+      if (ownsOpen()) open(destinations, search);
+    } catch (error) {
+      if (ownsOpen())
+        controller.feedback(
+          '',
+          error instanceof Error
+            ? error.message
+            : 'Move destinations are unavailable.',
+        );
+    } finally {
+      focus.stop();
+      if (session === moveSequence) preparingMove = false;
+    }
   }
   function cancelMove() {
     const session = moveSession;
@@ -2267,23 +3123,38 @@
       }
     });
   }
-  function confirmMove(to: Location) {
+  async function confirmMove(to: Location) {
     const session = moveSession;
     if (!session || session.pending) return;
-    const moving = new Set(session.ids);
-    const remaining = directEntries(savedSnapshot, to).filter(
-      (item) => !moving.has(item.id),
-    );
-    const request =
-      session.request ?? captureMove(session.ids, to, remaining.length);
+    let request = session.request;
+    if (!request && savedSnapshot.window) {
+      session.pending = true;
+      session.error = '';
+      try {
+        request = await controller.prepareMove(session.ids, to, 'append');
+      } catch {
+        session.error =
+          'This destination is no longer available. Choose another destination or cancel.';
+        return;
+      } finally {
+        session.pending = false;
+      }
+      if (disposed || moveSession?.session !== session.session) return;
+    } else if (!request) {
+      const moving = new Set(session.ids);
+      const remaining = directEntries(savedSnapshot, to).filter(
+        (item) => !moving.has(item.id),
+      );
+      request = captureMove(session.ids, to, remaining.length);
+    }
     if (!request) {
       session.error =
         'This destination is no longer available. Choose another destination or cancel.';
       return;
     }
     session.request = request;
-    const destination = session.destinations.find(({ location }) =>
-      sameLocation(location, request.to),
+    const destination = session.destinations.get(
+      request.to.itemId ?? request.to.scope,
     );
     const path = destination
       ? [destination.path, destination.label].filter(Boolean).join(' / ')
@@ -2361,6 +3232,7 @@
       selectedGroup(id),
       controller.state.location,
     );
+    draggedCard = id;
     event.dataTransfer.clearData();
     event.dataTransfer.setData(siblingDragType, token);
     event.dataTransfer.effectAllowed = 'move';
@@ -2430,6 +3302,29 @@
       const path = tree
         ? `${hierarchy.label(tree.parentId).text} / ${itemLabel(tree)}`
         : undefined;
+      if (savedSnapshot.window) {
+        const token = ++interaction;
+        void controller
+          .prepareMove(
+            [...request.ids],
+            request.group,
+            edge === 'inside' ? 'append' : request.toIndex,
+          )
+          .then(
+            (captured) => {
+              if (!disposed && token === interaction)
+                void executeMove(captured, { path });
+            },
+            () => {
+              if (!disposed && token === interaction)
+                controller.feedback(
+                  '',
+                  'These notes can no longer move to that destination.',
+                );
+            },
+          );
+        return;
+      }
       const captured = captureMove(
         [...request.ids],
         request.group,
@@ -2439,7 +3334,7 @@
     }
   }
   function focusInline(options?: { end?: boolean }) {
-    noteBodies[controller.state.activeKey]?.focus(options);
+    noteBodies.get(controller.state.activeKey)?.focus(options);
   }
   function captureEmptyStream() {
     if (blocked || shownEntries.length || !stream) return false;
@@ -2451,7 +3346,11 @@
     if (blocked) return false;
     const note =
       shownEntries.find((entry) => entry.id === selected) ??
-      shownEntries.filter((x) => x.kind === 'note').at(-1);
+      shownEntries.findLast((x) =>
+        'unloaded' in x
+          ? navigationById.get(x.id)?.kind !== 'tree'
+          : x.kind === 'note',
+      );
     if (!note) return captureEmptyStream();
     ++interaction;
     setSelected(note.id);
@@ -2469,6 +3368,7 @@
   function clearHeldKeys() {
     commandHeld = false;
     searchEnterHeld = false;
+    pendingSearchTab = null;
   }
   function releaseKeys(event: KeyboardEvent) {
     if (event.key === commandKey || !primaryModifier(event))
@@ -2587,7 +3487,7 @@
         event.preventDefault();
         const next = extendSelection(
           mouseSelection,
-          directEntries(savedSnapshot, viewState.location).map((x) => x.id),
+          savedSiblingIds,
           key === 'arrowup' ? -1 : 1,
         );
         if (next === mouseSelection) return;
@@ -2639,12 +3539,15 @@
     } else if (key === '/') {
       event.preventDefault();
       search?.focus();
-    } else if (key === 'e' && selectedNote) {
+    } else if (
+      key === 'e' &&
+      (selectedNote || (savedSnapshot.window && shownOrdinals.has(selected)))
+    ) {
       event.preventDefault();
       void edit(selected, true);
     } else if (key === 'm' && selectedNote && !event.repeat) {
       event.preventDefault();
-      openMove();
+      void openMove();
     } else if (key === 'l' && selectedNote && !event.repeat) {
       event.preventDefault();
       openPalette();
@@ -2653,9 +3556,9 @@
       const ids = commandSelection();
       const targets = new Set(ids);
       const done = shownEntries.some(
-        (item) => targets.has(item.id) && !item.done,
+        (item) => targets.has(item.id) && !('unloaded' in item) && !item.done,
       );
-      if (ids.length) void controller.setNotesDone(ids, done);
+      if (ids.length) void controller.toggleNotesDone(ids, done);
     } else if (
       key === 'v' &&
       event.target === stream &&
@@ -2663,7 +3566,12 @@
       !event.repeat
     ) {
       for (const id of commandSelection()) {
-        if (noteBodies[id]?.toggleExpanded()) event.preventDefault();
+        if (noteBodies.get(id)?.toggleExpanded()) event.preventDefault();
+        else if (!cardNodes.has(id) && streamLayout?.indices.has(id)) {
+          // Classify the card's rendered height at the current width when it next mounts.
+          if (!deferredExpansions.delete(id)) deferredExpansions.add(id);
+          event.preventDefault();
+        }
       }
     } else if (key === 'c' && selectedNote) {
       event.preventDefault();
@@ -2687,7 +3595,8 @@
     } else if (key === 'arrowup' || key === 'arrowdown') {
       event.preventDefault();
       const entries = viewState.query.trim() ? visibleNotes : shownEntries;
-      const index = entries.findIndex((n) => n.id === selected);
+      const order = viewState.query.trim() ? visibleOrdinals : shownOrdinals;
+      const index = order.get(selected) ?? -1;
       const next =
         entries[
           Math.max(
@@ -2699,9 +3608,7 @@
         ++interaction;
         setSelected(next.id);
         selection.remember(viewState.location, selected);
-        stream
-          ?.querySelector(`[data-entry-id="${next.id}"]`)
-          ?.scrollIntoView({ block: 'nearest' });
+        scrollSelection();
       }
     }
   }
@@ -2714,10 +3621,38 @@
     );
   }
   function updateSearchQuery(query: string) {
+    pendingSearchTab = null;
     ++interaction;
     controller.setQuery(query);
   }
-  function searchKey(event: KeyboardEvent) {
+  function focusSearchResults() {
+    if (visibleNotes.length && stream) {
+      if (selectedSearchIndex === -1) setSelected(visibleNotes[0].id);
+      stream.focus({ preventScroll: true });
+      scrollSelection();
+    }
+  }
+  $effect(() => {
+    const pending = pendingSearchTab;
+    if (!pending) return;
+    if (
+      pending.query !== viewState.query ||
+      pending.scope !== viewState.location.scope ||
+      pending.epoch !== workspaceEpoch ||
+      pending.request !== interaction ||
+      selectionBlocked ||
+      document.activeElement !== pending.input
+    ) {
+      pendingSearchTab = null;
+    } else if (!viewState.searchPending) {
+      pendingSearchTab = null;
+      untrack(focusSearchResults);
+    }
+  });
+  function searchKey(
+    event: KeyboardEvent & { currentTarget: HTMLInputElement },
+  ) {
+    pendingSearchTab = null;
     if (event.isComposing) return;
     if (event.key === 'Escape') {
       event.preventDefault();
@@ -2731,14 +3666,20 @@
       !event.altKey &&
       !selectionBlocked &&
       viewState.query.trim() &&
-      visibleNotes.length &&
+      (viewState.searchPending || visibleNotes.length) &&
       stream
     ) {
       event.preventDefault();
-      ++interaction;
-      if (selectedSearchIndex === -1) setSelected(visibleNotes[0].id);
-      stream.focus({ preventScroll: true });
-      scrollSelection();
+      const request = ++interaction;
+      if (viewState.searchPending) {
+        pendingSearchTab = {
+          input: event.currentTarget,
+          query: viewState.query,
+          scope: viewState.location.scope,
+          request,
+          epoch: workspaceEpoch,
+        };
+      } else focusSearchResults();
     }
   }
   function traverseHistory(direction: -1 | 1) {
@@ -2906,9 +3847,13 @@
     {#if !sync || compact}{@render activity(compact)}{/if}
     {#if !compact || compactSince !== null}
       <p role="alert">
-        {viewState.captureFailure?.message ||
-          viewState.keyboardReorderError ||
-          viewState.error}
+        {viewState.catalogRecovery
+          ? viewState.catalogRecovery.length
+            ? 'Could not protect unsaved text. Retry or save the text as Markdown before closing.'
+            : 'The updated notes could not be opened. Retry to continue.'
+          : viewState.captureFailure?.message ||
+            viewState.keyboardReorderError ||
+            viewState.error}
       </p>
       {#if failedCapture && viewState.captureFailure}
         <button
@@ -2941,7 +3886,29 @@
             : 'Reset'} for {paletteRetry.label}.
         </p>
       {/if}
-      {#if viewState.keyboardReorderError}
+      {#if viewState.catalogRecovery}
+        <button
+          disabled={blocked}
+          onclick={() => void retryFromPanel(() => controller.flush())}
+          >Retry saving changes</button
+        >
+        {#each viewState.catalogRecovery as text, i (i)}
+          <button
+            data-recovery-export
+            onclick={() => void saveRecoverySource(text)}
+          >
+            {viewState.catalogRecovery.length > 1
+              ? 'Save unsaved text ' + (i + 1) + ' as Markdown…'
+              : 'Save unsaved text as Markdown…'}
+          </button>
+        {/each}
+        {#if recoveryExport === 'started'}<p role="status">
+            Markdown export started. Check the file before closing.
+          </p>
+        {:else if recoveryExport === 'failed'}<p role="alert">
+            Could not save the Markdown file. Your text is still here.
+          </p>{/if}
+      {:else if viewState.keyboardReorderError}
         {#if keyboardOrder}<button
             disabled={operationBlocked}
             aria-disabled={retryingKeyboardReorder}
@@ -3086,9 +4053,10 @@
       {:else}
         <p role="status">{viewState.status}</p>
       {/if}
-      {#if sync && (syncState.overflow || syncActionActive)}
+      {#if sync && (syncState.overflow || syncState.copyConflict || syncState.copyResolved || syncActionActive)}
         <SyncStatus
           {sync}
+          browserBackup={!!browserBackup}
           value={syncState}
           onactionchange={updateSyncAction}
           onmodalchange={(active) => (recoveryModal = active)}
@@ -3117,6 +4085,8 @@
             bind:this={search}
             value={viewState.query}
             oninput={(event) => updateSearchQuery(event.currentTarget.value)}
+            onblur={() => (pendingSearchTab = null)}
+            onpointerdown={() => (pendingSearchTab = null)}
             onkeydown={searchKey}
             disabled={modal}
           />
@@ -3151,8 +4121,8 @@
               : undefined}
             disabled={navigationBlocked}><Icon name="trash" /> Trash</button
           >
-          {#if browserBackup}<BrowserBackupActions
-              backup={browserBackup}
+          {#if browserBackup || desktopCatalogFiles}<BrowserBackupActions
+              backup={(browserBackup ?? desktopCatalogFiles)!}
               blocked={operationBlocked}
               {controller}
             />{:else}<button
@@ -3209,9 +4179,26 @@
             {@render webActions()}
           </div>
         {/if}
+        {#if showStorage}
+          <StorageView
+            {storage}
+            {localCatalog}
+            {showAllowance}
+            localKnown={!!usage}
+            trashKnown={!!usage && !!measured?.withTrash}
+            blocked={operationBlocked && !storageOpen}
+            dismissed={dismissal?.stage === storage.stage &&
+              dismissal.scope === syncState.scope}
+            ondismiss={() =>
+              (dismissal = { stage: storage.stage, scope: syncState.scope })}
+            onmodalchange={(open) => (storageOpen = open)}
+          />
+        {/if}
         {#if billing && authState.authenticated}
           <StagingAccount
             {billing}
+            {showAllowance}
+            savedMarkdownBytes={usage?.localBytes}
             blocked={operationBlocked}
             onmodalchange={(open) => (billingOpen = open)}
           />
@@ -3247,7 +4234,8 @@
                 ? 'Finish sync setup'
                 : authState.authenticated
                   ? 'Sign out'
-                  : billing && !authState.registrationAvailable
+                  : (billing || catalogBuild) &&
+                      !authState.registrationAvailable
                     ? 'Sign in'
                     : 'Sign in / sign up'}</button
             >
@@ -3279,13 +4267,27 @@
               class="command-hint stream-command-hint"
               aria-hidden="true">{streamCommandHint}</span
             >{/if}
-          {#if searchResults}
+          {#if viewState.windowError && !searchQuery}
+            <span role="alert">Could not load these notes.</span>
+            <button
+              disabled={blocked}
+              onclick={(event) => void retryVisiblePage(event.currentTarget)}
+              >Retry loading notes</button
+            >
+          {:else if viewState.searchPending}
+            <span role="status">Searching saved notes…</span>
+          {:else if viewState.searchError}
+            <span role="status">{viewState.searchError}</span>
+          {:else if searchResults}
             <span role="status"
               >{searchResults.total}
               {searchResults.total === 1 ? 'result' : 'results'} found · {visibleNotes.length}
               shown</span
             >
           {/if}
+          {#if preparingMove}<span role="status"
+              >Preparing move destinations…</span
+            >{/if}
           {#if moveToast}
             {@const move = moveToast}
             {#key move}
@@ -3328,10 +4330,12 @@
         >
           {#if selectedSearchIndex !== -1}
             {@const result = visibleNotes[selectedSearchIndex]}
-            Result {selectedSearchIndex + 1} of {visibleNotes.length}.
-            {itemLabel(result)}. {locationHierarchy.label(result.parentId)
-              .text}.
-          {:else}
+            {#if !('unloaded' in result)}
+              Result {selectedSearchIndex + 1} of {visibleNotes.length}.
+              {itemLabel(result)}. {locationHierarchy.label(result.parentId)
+                .text}.
+            {/if}
+          {:else if !viewState.searchPending}
             {mouseSelection.ids.length}
             {mouseSelection.ids.length === 1
               ? 'note selected'
@@ -3349,86 +4353,131 @@
         <section
           oncontextmenu={groupContextMenu}
           class="note-stream"
+          class:windowed-stream={!!streamLayout}
           aria-label="Note stream"
+          aria-busy={viewState.searchPending || undefined}
           aria-describedby={viewState.query.trim() && visibleNotes.length
             ? 'search-results-keys note-selection'
             : undefined}
           tabindex="0"
           bind:this={stream}
+          use:observeStream
+          onscroll={(event) => recordStreamScroll(event.currentTarget)}
+          onkeydown={streamTab}
           onclick={(event) => void clearStreamSelection(event)}
         >
-          {#each streamEntries as entry (entry.id)}
-            {@const item = 'pending' in entry ? null : entry}
-            <ItemCard
-              {commandLabel}
-              bind:this={noteBodies[entry.id]}
-              item={entry}
-              matchedLine={matchedLines.get(entry.id)}
-              reorderable={!viewState.query.trim()}
-              reorderDisabled={operationBlocked ||
-                (keyboardOrder !== null &&
-                  (!viewState.keyboardReorderIds?.includes(entry.id) ||
-                    !!viewState.keyboardReorderError))}
-              dragDisabled={keyboardOrder !== null}
-              selectionDisabled={selectionBlocked}
-              dropEdge={dragGuide?.id === entry.id &&
-              dragGuide.edge !== 'inside'
-                ? dragGuide.edge
-                : null}
-              ondragstart={(event) => startDrag(event, entry.id)}
-              ondragend={clearDrag}
-              ondragover={(event) => dragOver(event, entry.id)}
-              ondragleave={(event) => leaveDropTarget(event, entry.id)}
-              ondrop={(event) => dropItem(event, entry.id)}
-              onmovekey={(event) => moveKey(event, entry.id)}
-              selected={selectedIds.has(entry.id)}
-              primary={selected === entry.id}
-              permanent={scopes.get(entry.id) === 'trash'}
-              editing={viewState.activeKey === entry.id}
-              source={viewState.buffers[entry.id]?.source ?? entry.markdown}
-              baseline={editHeights[entry.id]}
-              states={editorStates}
-              readOnly={editorReadOnly}
-              disabled={blocked}
-              expanded={expandedNotes[entry.id] ?? false}
-              outsideSearch={viewState.activeKey === entry.id &&
-                !visibleNotes.some((x) => x.id === entry.id)}
-              location={item && viewState.query.trim()
-                ? locationHierarchy.label(item.parentId).text
-                : ''}
-              onselect={(event) => cardClick(event, entry.id)}
-              ondoubleclick={(event) => cardDoubleClick(event, entry.id)}
-              onselectbutton={(event) => selectCard(event, entry.id)}
-              onhandleselect={(event) => {
-                if (
-                  primaryModifier(event) ||
-                  event.shiftKey ||
-                  !selectedIds.has(entry.id)
-                )
-                  selectCard(event, entry.id);
-              }}
-              onselectionpointer={selectionPointer}
-              onedit={() => void edit(entry.id)}
-              ondelete={() => void remove(entry.id)}
-              oncopy={() => void copy(entry.id)}
-              oncopycode={(code) => void copyCode(code)}
-              ondone={() => {
-                if (item) void controller.setNoteDone(item.id, !item.done);
-              }}
-              onsource={(source) => controller.editContext(entry.id, source)}
-              onsubmit={() => void submit(entry.id)}
-              onfinish={() => void finishEdit()}
-              onblur={() => !overflow && leaveEdit(entry.id)}
-              onfocus={() => controller.retainEdit(entry.id)}
-              oncontext={(fenced) => {
-                inlineFenced = fenced;
-                selectedEditingContext = { id: entry.id, fenced };
-              }}
-              onopen={(url) => void open(url)}
-              onexpand={(expanded) => (expandedNotes[entry.id] = expanded)}
-            />
+          {#each streamSlots as slot (slot.key)}
+            {#if 'gap' in slot}
+              <div class="stream-gap" style:height={`${slot.gap.height}px`}>
+                <button
+                  type="button"
+                  data-gap-start={slot.gap.start}
+                  data-gap-end={slot.gap.end - 1}
+                  aria-label={`Show notes ${slot.gap.start + 1} through ${slot.gap.end}`}
+                  onfocus={(event) =>
+                    focusGap(
+                      event.currentTarget,
+                      event.relatedTarget,
+                      slot.gap.start,
+                      slot.gap.end,
+                    )}
+                  onclick={() => void visitGap(slot.gap.start)}
+                ></button>
+              </div>
+            {:else if 'unloaded' in slot.entry}
+              {@const ordinal = streamLayout?.indices.get(slot.entry.id)}
+              {@const height =
+                streamLayout && ordinal !== undefined
+                  ? streamLayout.offset(ordinal + 1) -
+                    streamLayout.offset(ordinal)
+                  : rowEstimate}
+              <div aria-hidden="true" style:height={`${height}px`}></div>
+            {:else}
+              {@const entry = slot.entry}
+              {@const item = 'pending' in entry ? null : entry}
+              <ItemCard
+                {commandLabel}
+                {observeCard}
+                bind:this={
+                  () => noteBodies.get(entry.id),
+                  (card) => bindCard(entry.id, card)
+                }
+                item={entry}
+                previews={savedSnapshot.window ? previews : undefined}
+                matchedLine={matchedLines.get(entry.id)}
+                reorderable={!viewState.query.trim()}
+                reorderDisabled={operationBlocked ||
+                  (keyboardOrder !== null &&
+                    (!viewState.keyboardReorderIds?.includes(entry.id) ||
+                      !!viewState.keyboardReorderError))}
+                dragDisabled={keyboardOrder !== null}
+                selectionDisabled={selectionBlocked}
+                dropEdge={dragGuide?.id === entry.id &&
+                dragGuide.edge !== 'inside'
+                  ? dragGuide.edge
+                  : null}
+                ondragstart={(event) => startDrag(event, entry.id)}
+                ondragend={clearDrag}
+                ondragover={(event) => dragOver(event, entry.id)}
+                ondragleave={(event) => leaveDropTarget(event, entry.id)}
+                ondrop={(event) => dropItem(event, entry.id)}
+                onmovekey={(event) => moveKey(event, entry.id)}
+                selected={selectedIds.has(entry.id)}
+                primary={selected === entry.id}
+                permanent={scopes.get(entry.id) === 'trash'}
+                editing={viewState.activeKey === entry.id}
+                source={viewState.buffers[entry.id]?.source ?? entry.markdown}
+                baseline={editHeights[entry.id]}
+                states={editorStates}
+                readOnly={editorReadOnly}
+                allowPlainPreview={!viewState.catalogRecovery}
+                disabled={blocked}
+                expanded={expandedNotes[entry.id] ?? false}
+                outsideSearch={viewState.activeKey === entry.id &&
+                  !viewState.searchPending &&
+                  !visibleOrdinals.has(entry.id)}
+                location={item && viewState.query.trim()
+                  ? locationHierarchy.label(item.parentId).text
+                  : ''}
+                onselect={(event) => cardClick(event, entry.id)}
+                ondoubleclick={(event) => cardDoubleClick(event, entry.id)}
+                onselectbutton={(event) => selectCard(event, entry.id)}
+                onhandleselect={(event) => {
+                  if (
+                    primaryModifier(event) ||
+                    event.shiftKey ||
+                    !selectedIds.has(entry.id)
+                  )
+                    selectCard(event, entry.id);
+                }}
+                onselectionpointer={selectionPointer}
+                onedit={() => !viewState.searchPending && void edit(entry.id)}
+                ondelete={() =>
+                  !viewState.searchPending && void remove(entry.id)}
+                oncopy={() => !viewState.searchPending && void copy(entry.id)}
+                oncopycode={(code) =>
+                  !viewState.searchPending && void copyCode(code)}
+                ondone={() => {
+                  if (item && !viewState.searchPending)
+                    void controller.setNoteDone(item.id, !item.done);
+                }}
+                onsource={(source) => controller.editContext(entry.id, source)}
+                onsubmit={() => void submit(entry.id)}
+                onfinish={() => void finishEdit()}
+                onblur={() => !overflow && leaveEdit(entry.id)}
+                onfocus={() => controller.retainEdit(entry.id)}
+                oncontext={(fenced) => {
+                  inlineFenced = fenced;
+                  selectedEditingContext = { id: entry.id, fenced };
+                }}
+                onopen={(url) => !viewState.searchPending && void open(url)}
+                onexpand={(expanded) => (expandedNotes[entry.id] = expanded)}
+              />
+            {/if}
           {/each}
-          {#if !streamEntries.length}<p class="empty-stream">
+          {#if !streamEntries.length && !viewState.searchPending && !viewState.searchError}<p
+              class="empty-stream"
+            >
               {viewState.query
                 ? 'No saved notes match your search.'
                 : 'Capture your first note below.'}
@@ -3522,7 +4571,7 @@
       </section>
       {#if groupsOpen}<NoteGroupsRail
           groups={noteGroups}
-          items={groupItems}
+          items={navigationById}
           {scopes}
           collapsed={collapsedGroups}
           currentItemId={viewState.location.itemId}
@@ -3926,8 +4975,40 @@
 {#if auth && authState.open}<SignInDialog
     supportFallback={linuxDesktop}
     browser={!!browserBackup}
-    staged={!!billing}
+    catalog={catalogBuild}
+    staged={!!billing || catalogBuild}
     {auth}
     value={authState}
     native={nativeChrome}
+    setupRestart={syncState.setupRestart}
+    onrestartsetup={sync?.restartSetup
+      ? () => void sync?.restartSetup?.()
+      : undefined}
   />{/if}
+
+<style>
+  .windowed-stream {
+    overflow-anchor: none;
+  }
+  .stream-gap {
+    position: relative;
+  }
+  .stream-gap button {
+    position: absolute;
+    inset: 0 auto auto 0;
+  }
+  .stream-gap button:focus::before {
+    content: attr(aria-label);
+    user-select: none;
+  }
+  .stream-gap button:not(:focus) {
+    width: 1px;
+    height: 1px;
+    margin: -1px;
+    padding: 0;
+    border: 0;
+    overflow: hidden;
+    clip-path: inset(50%);
+    white-space: nowrap;
+  }
+</style>

@@ -1,4 +1,9 @@
-import type { Item, Location, WorkspaceSnapshot } from './notes';
+import type {
+  Item,
+  NavigationEntry,
+  Location,
+  WorkspaceSnapshot,
+} from './notes';
 export const composeKey = (location: Location | string | null): string => {
   if (typeof location === 'object' && location !== null)
     return location.itemId === null
@@ -15,11 +20,19 @@ export function composeOwner(key: string): { ownerId: string | null } | null {
 }
 /** Exact IDs and an iterative, linear walk reject dangling parents and cycles. */
 type ParentEdge = Pick<Item, 'id' | 'parentId' | 'kind'>;
+function indexItems<T extends ParentEdge>(items: Iterable<T>) {
+  const index = new Map<string, T>();
+  for (const item of items) {
+    if (index.has(item.id)) throw new Error('Duplicate note.');
+    index.set(item.id, item);
+  }
+  return index;
+}
+
 export function hierarchyIndex<T extends ParentEdge>(
   items: readonly T[],
 ): Map<string, T> {
-  const byId = new Map(items.map((s) => [s.id, s]));
-  if (byId.size !== items.length) throw new Error('Duplicate note.');
+  const byId = indexItems(items);
   const done = new Set<string>();
   for (const item of items) {
     let id: string | null = item.id;
@@ -40,7 +53,17 @@ export function hierarchyIndex<T extends ParentEdge>(
   }
   return byId;
 }
-export function itemLabel(item: Item): string {
+export function navigationEntries(
+  snapshot: WorkspaceSnapshot,
+): NavigationEntry[] {
+  const pins = snapshot.window?.navigation;
+  if (!pins?.length) return snapshot.items;
+  const loaded = new Set(snapshot.items.map(({ id }) => id));
+  return [...snapshot.items, ...pins.filter(({ id }) => !loaded.has(id))];
+}
+
+export function itemLabel(item: NavigationEntry): string {
+  if (!('markdown' in item)) return item.label;
   const line = item.markdown.split(/\r\n|\r|\n/, 1)[0].trim();
   const points: string[] = [];
   for (const point of line || 'Untitled') {
@@ -50,33 +73,53 @@ export function itemLabel(item: Item): string {
   return points.join('');
 }
 type ScopeEdge = ParentEdge & Pick<Item, 'deletedAt'>;
-export function scopeIndex<T extends ScopeEdge>(
-  items: readonly T[],
-): Map<string, 'live' | 'trash'> {
-  const index = hierarchyIndex(items),
-    scopes = new Map<string, 'live' | 'trash'>();
-  for (const item of items) {
-    let x: T | undefined = item;
-    const pending: T[] = [];
-    while (x && !scopes.has(x.id)) {
-      pending.push(x);
-      if (x.deletedAt !== null) {
-        scopes.set(x.id, 'trash');
+export function scopedHierarchyIndex<T extends ScopeEdge>(items: Iterable<T>) {
+  const index = indexItems(items);
+  const scopes = new Map<string, Location['scope']>();
+  const active = new Set<string>();
+  const pending: T[] = [];
+  for (const item of index.values()) {
+    let current = item;
+    let scope: Location['scope'] = 'live';
+    while (true) {
+      const known = scopes.get(current.id);
+      if (known !== undefined) {
+        scope = known;
         break;
       }
-      x = x.parentId === null ? undefined : index.get(x.parentId);
+      if (active.has(current.id)) throw new Error('Note cycle.');
+      active.add(current.id);
+      pending.push(current);
+      // A deletion changes the inherited scope, but its parent edge still
+      // belongs to the graph and must be validated before resolving it.
+      if (current.parentId === null) break;
+      const parent = index.get(current.parentId);
+      if (!parent || parent.kind !== 'tree')
+        throw new Error('Invalid parent note.');
+      current = parent;
     }
-    const scope = x ? scopes.get(x.id)! : 'live';
-    for (const node of pending) scopes.set(node.id, scope);
+    while (pending.length) {
+      const node = pending.pop()!;
+      if (node.deletedAt !== null) scope = 'trash';
+      scopes.set(node.id, scope);
+      active.delete(node.id);
+    }
   }
-  return scopes;
+  return { index, scopes };
 }
-export function effectiveScope(items: Item[], id: string): 'live' | 'trash' {
+
+export function scopeIndex<T extends ScopeEdge>(items: Iterable<T>) {
+  return scopedHierarchyIndex(items).scopes;
+}
+export function effectiveScope(
+  items: NavigationEntry[],
+  id: string,
+): 'live' | 'trash' {
   const scope = scopeIndex(items).get(id);
   if (!scope) throw new Error('Missing note.');
   return scope;
 }
-export function itemLocation(items: Item[], id: string): Location {
+export function itemLocation(items: NavigationEntry[], id: string): Location {
   const item = items.find((x) => x.id === id);
   if (!item) throw new Error('Missing note.');
   return { scope: effectiveScope(items, id), itemId: item.parentId };
@@ -102,12 +145,14 @@ export function directEntries(
     );
 }
 export interface TreeRow {
-  tree: Item;
+  tree: NavigationEntry;
   depth: number;
   hasChildren: boolean;
 }
-function treeChildren(trees: Item[]): Map<string | null, Item[]> {
-  const children = new Map<string | null, Item[]>();
+function treeChildren(
+  trees: NavigationEntry[],
+): Map<string | null, NavigationEntry[]> {
+  const children = new Map<string | null, NavigationEntry[]>();
   for (const tree of trees) {
     const list = children.get(tree.parentId) ?? [];
     list.push(tree);
@@ -121,7 +166,7 @@ function treeChildren(trees: Item[]): Map<string | null, Item[]> {
   return children;
 }
 function visibleRows(
-  children: Map<string | null, Item[]>,
+  children: Map<string | null, NavigationEntry[]>,
   expanded: Set<string>,
 ): TreeRow[] {
   const pending = (children.get(null) ?? [])
@@ -146,23 +191,25 @@ export interface LocationLabel {
   abbreviated: boolean;
   depth: number;
 }
-export interface HierarchyPresentation {
-  readonly index: ReadonlyMap<string, Item>;
-  path(id: string | null): Item[];
+export interface HierarchyPresentation<
+  T extends NavigationEntry = NavigationEntry,
+> {
+  readonly index: ReadonlyMap<string, T>;
+  path(id: string | null): T[];
   label(id: string | null): LocationLabel;
   rows(expanded: Set<string>): TreeRow[];
 }
 /** Index once; cache only bounded labels, never every ancestor prefix/path string. */
-export function createHierarchyPresentation(
-  trees: Item[],
+export function createHierarchyPresentation<T extends NavigationEntry>(
+  trees: T[],
   rootLabel = 'Root',
-): HierarchyPresentation {
+): HierarchyPresentation<T> {
   const index = hierarchyIndex(trees),
     children = treeChildren(trees),
     depths = new Map<string, number>();
   for (const tree of trees) {
-    const pending: Item[] = [];
-    let current: Item | undefined = tree;
+    const pending: T[] = [];
+    let current: T | undefined = tree;
     while (current && !depths.has(current.id)) {
       pending.push(current);
       current =
@@ -175,7 +222,7 @@ export function createHierarchyPresentation(
   const labels = new Map<string | null, LocationLabel>([
     [null, { text: rootLabel, abbreviated: false, depth: 0 }],
   ]);
-  function lookup(id: string): Item {
+  function lookup(id: string): T {
     const tree = index.get(id);
     if (!tree) throw new Error('Missing tree.');
     return tree;
@@ -183,7 +230,7 @@ export function createHierarchyPresentation(
   return {
     index,
     path(id) {
-      const result: Item[] = [];
+      const result: T[] = [];
       while (id !== null) {
         const tree = lookup(id);
         result.push(tree);

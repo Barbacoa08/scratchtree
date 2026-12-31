@@ -1,4 +1,4 @@
-import type { Item, Location } from '../domain/notes';
+import type { NavigationEntry, Location } from '../domain/notes';
 import { itemLabel, scopeIndex } from '../domain/hierarchy';
 const sameLocation = (a: Location, b: Location) =>
   a.scope === b.scope && a.itemId === b.itemId;
@@ -59,7 +59,7 @@ export class NavigationHistory {
   }
 }
 export function historyLocationValidator(
-  items: Item[],
+  items: NavigationEntry[],
   scopes: ReadonlyMap<string, Location['scope']> = scopeIndex(items),
 ): (at: Location) => boolean {
   const trees = new Set(
@@ -75,7 +75,10 @@ export interface Breadcrumb {
   current?: boolean;
 }
 /** At most root, omission, parent, and current; stop at an explicit Trash root. */
-export function breadcrumbs(items: Item[], at: Location): Breadcrumb[] {
+export function breadcrumbs(
+  items: NavigationEntry[],
+  at: Location,
+): Breadcrumb[] {
   const root: Breadcrumb = {
     label: at.scope === 'trash' ? 'Trash' : 'Root',
     location: { scope: at.scope, itemId: null },
@@ -83,7 +86,7 @@ export function breadcrumbs(items: Item[], at: Location): Breadcrumb[] {
   };
   if (at.itemId === null) return [root];
   const index = new Map(items.map((x) => [x.id, x]));
-  const path: Item[] = [];
+  const path: NavigationEntry[] = [];
   let current = index.get(at.itemId);
   while (current) {
     path.push(current);

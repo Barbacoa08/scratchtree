@@ -1,4 +1,4 @@
-import { PREVIEW_ROWS } from '../domain/markdown';
+import { PREVIEW_PROBE_CHARS, PREVIEW_ROWS } from '../domain/markdown';
 
 /** Count up to the requested number of rendered rows, ignoring spacing and controls. */
 export function countRenderedRows(
@@ -21,6 +21,19 @@ export function countRenderedRows(
     } else if (!viewport && !node.textContent?.trim()) continue;
     const range = document.createRange();
     range.selectNodeContents(codeLine ?? node);
+    // Long paragraphs can wrap onto thousands of lines. Ask for a small
+    // prefix first, then measure the original range if the prefix isn't enough.
+    if (!viewport && !codeLine && range.endOffset > PREVIEW_PROBE_CHARS) {
+      const prefix = range.cloneRange();
+      prefix.setEnd(node, PREVIEW_PROBE_CHARS);
+      let rows = count;
+      let edge = bottom;
+      for (const rect of prefix.getClientRects()) {
+        if (!rect.width || !rect.height) continue;
+        if (rect.top >= edge - 1 && ++rows >= maxRows) return rows;
+        edge = Math.max(edge, rect.bottom);
+      }
+    }
     const textRects = range.getClientRects();
     // A numbered code row still occupies space when it has no measurable text.
     const rects =
@@ -87,7 +100,13 @@ function firstRow(root: Element, mode: 'preview' | 'edit') {
     if (glyph?.height) {
       // WebKit rounds a glyph and the containing text run differently.
       // Preserve the run for clipping and the first glyph for the control.
-      if (mode === 'preview') range.selectNodeContents(node);
+      if (mode === 'preview') {
+        range.selectNodeContents(node);
+        // The first text run supplies the clipping geometry. Avoid asking
+        // the browser to enumerate every other line of a large paragraph.
+        if (range.endOffset > offset + PREVIEW_PROBE_CHARS)
+          range.setEnd(node, offset + PREVIEW_PROBE_CHARS);
+      }
       return {
         center: center(code?.getBoundingClientRect() ?? glyph),
         clip: mode === 'preview' ? (range.getClientRects()[0] ?? glyph) : glyph,

@@ -2,7 +2,7 @@
   import { tick, untrack } from 'svelte';
   import NativeKeychainNotice from './NativeKeychainNotice.svelte';
   import { openExternal } from '../platform/actions';
-  import type { AuthPort, AuthState } from '../sync/service-types';
+  import type { AuthPort, AuthState, SyncState } from '../sync/service-types';
   let {
     auth,
     value,
@@ -10,6 +10,9 @@
     supportFallback = false,
     browser = false,
     staged = false,
+    catalog = false,
+    setupRestart,
+    onrestartsetup,
   }: {
     auth: AuthPort;
     value: AuthState;
@@ -17,6 +20,9 @@
     supportFallback?: boolean;
     browser?: boolean;
     staged?: boolean;
+    catalog?: boolean;
+    setupRestart?: SyncState['setupRestart'];
+    onrestartsetup?: () => void;
   } = $props();
   let supportError = $state(false);
   async function openSupport() {
@@ -39,6 +45,7 @@
   let syncStatus = $state<HTMLElement>();
   let joinButton = $state<HTMLButtonElement>();
   let retryButton = $state<HTMLButtonElement>();
+  let restartButton = $state<HTMLButtonElement>();
   let emailValid = $state(false);
   let submitting = false;
   let priorPhase = untrack(() => value.phase);
@@ -54,8 +61,9 @@
   function focusCurrent() {
     if (value.phase === 'syncing') {
       if (!value.canCancel || value.pendingRecovery) syncStatus?.focus();
-      else if (value.join) joinButton?.focus();
-      else if (value.error) retryButton?.focus();
+      else if (restartButton) restartButton.focus();
+      else if (value.join && !setupRestart) joinButton?.focus();
+      else if (value.error) (retryButton ?? syncStatus)?.focus();
       else syncStatus?.focus();
     } else if (value.phase === 'verifying') verificationStatus?.focus();
     else if (value.phase === 'code') codeInput?.focus();
@@ -79,6 +87,7 @@
     const canCancel = value.canCancel;
     const join = value.join;
     const error = value.error;
+    const restart = setupRestart;
     const pendingRecovery = value.pendingRecovery;
     if (phase === 'syncing') {
       void tick().then(() => {
@@ -87,6 +96,7 @@
           value.canCancel === canCancel &&
           value.join === join &&
           value.error === error &&
+          setupRestart === restart &&
           value.pendingRecovery === pendingRecovery &&
           (dialog?.contains(document.activeElement) ||
             document.activeElement === document.body)
@@ -143,6 +153,9 @@
   class="auth-dialog account-dialog sign-in"
   use:mount
   aria-labelledby="auth-title"
+  aria-describedby={value.join && !setupRestart
+    ? 'join-counts join-policy'
+    : undefined}
   onkeydown={keydown}
   oncancel={(e) => {
     e.preventDefault();
@@ -228,34 +241,50 @@
             ? 'Sign-in is still pending. Close to keep working locally. A late response will not sign you in after closing.'
             : 'Finishing sign in. Please wait.'}
         </p>{/if}
-      {#if value.phase === 'syncing' && (!value.join || !value.canCancel || value.pendingRecovery)}<p
+      {#if value.phase === 'syncing' && (!value.join || setupRestart || !value.canCancel || value.pendingRecovery)}<p
           role="status"
           tabindex="-1"
           bind:this={syncStatus}
         >
-          {value.pendingRecovery
-            ? 'Sync is still pending. You can close this dialog to return to your notes. The submitted change may still finish.'
-            : value.join
-              ? 'Merging notes. Please wait.'
-              : staged
-                ? 'Email verified. Preparing your synced notes.'
-                : 'Signed in. Initial sync is pending.'}
+          {value.restartingSetup
+            ? 'Restarting sync setup. Canceling stops further sync. The setup window may already have restarted.'
+            : value.pendingRecovery
+              ? 'Sync is still pending. You can close this dialog to return to your notes. The submitted change may still finish.'
+              : value.join && !setupRestart
+                ? 'Merging notes. Please wait.'
+                : staged
+                  ? value.error && value.canCancel
+                    ? 'Email verified. Sync setup is paused.'
+                    : 'Email verified. Preparing your synced notes.'
+                  : 'Signed in. Initial sync is pending.'}
         </p>{/if}
       {#if value.phase === 'sending-code'}<p role="status">
           Preparing sign-in…
         </p>{/if}
-      {#if value.join}
-        <p>
+      {#if setupRestart === 'over-limit' && value.phase === 'syncing'}
+        <p>Reduce saved text to 36 MB or less before restarting sync setup.</p>
+      {/if}
+      {#if value.join && !setupRestart}
+        <p id="join-counts">
           {browser
             ? 'This browser'
             : supportFallback
               ? 'This device'
               : 'This Mac'} has
-          {value.join.localNotes} notes. Synced notes: {value.join.cloudNotes}.
+          {value.join.localNotes}
+          {value.join.localNotes === 1 ? 'note' : 'notes'}. Synced notes: {value
+            .join.cloudNotes}.
         </p>
-        <p>
-          Both sets of notes will sync to your account. If a note is in both
-          sets, the most recently changed version is kept.
+        <p id="join-policy">
+          {#if catalog}
+            Both sets will be combined here. If both have a copy of the same
+            note, the latest saved edit wins. The synced copy wins a tie. Sync
+            pauses if the combined notes exceed 36 MB. You can keep writing
+            locally.
+          {:else}
+            Both sets of notes will sync to your account. If a note is in both
+            sets, the most recently changed version is kept.
+          {/if}
         </p>
       {/if}
       {#if supportFallback}
@@ -284,12 +313,23 @@
       {#if value.canCancel}<button type="button" onclick={dismiss}
           >{first || value.phase === 'code' ? 'Cancel' : 'Close'}</button
         >{/if}
-      {#if staged && value.phase === 'syncing' && value.authenticated && value.canCancel && !value.pendingRecovery && (value.error || value.join)}
+      {#if staged && value.phase === 'syncing' && value.authenticated && value.canCancel && !value.pendingRecovery && (value.error || value.join || value.restartingSetup)}
         <button type="button" onclick={() => void auth.signOut()}
           >Cancel sync setup</button
         >
       {/if}
-      {#if value.join}
+      {#if value.phase === 'syncing' && value.error && setupRestart && onrestartsetup}
+        {#if !value.join}<button
+            type="button"
+            bind:this={retryButton}
+            onclick={() => void auth.retrySync()}>Retry sync</button
+          >{/if}
+        {#if setupRestart === 'available'}<button
+            type="button"
+            bind:this={restartButton}
+            onclick={onrestartsetup}>Restart sync setup</button
+          >{/if}
+      {:else if value.join}
         <button
           type="button"
           bind:this={joinButton}

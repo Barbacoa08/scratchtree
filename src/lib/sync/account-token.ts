@@ -20,7 +20,7 @@ export function refreshCredentials(login: UserLogin, now: number) {
 }
 
 /** Obtain a credential for an account request without opening Dexie sync. */
-export async function renewAccountToken(
+export async function renewAccountTokenWithExpiry(
   databaseUrl: string,
   login: UserLogin,
   checkBinding: () => void,
@@ -78,13 +78,20 @@ export async function renewAccountToken(
   const value = await response.json();
   signal.throwIfAborted();
   checkBinding();
+  const expiresAt = new Date(value?.accessTokenExpiration).getTime();
   if (
     value?.type !== 'tokens' ||
     value.claims?.sub !== login.userId ||
     typeof value.accessToken !== 'string' ||
     !value.accessToken ||
-    !(new Date(value.accessTokenExpiration).getTime() > Date.now())
+    !(expiresAt > Date.now())
   )
     throw expired();
-  return value.accessToken as string;
+  return { token: value.accessToken as string, expiresAt };
+}
+
+export async function renewAccountToken(
+  ...args: Parameters<typeof renewAccountTokenWithExpiry>
+): Promise<string> {
+  return (await renewAccountTokenWithExpiry(...args)).token;
 }

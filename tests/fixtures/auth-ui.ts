@@ -5,6 +5,7 @@ import type {
 import type {
   AuthPort,
   AuthState,
+  OverflowSelection,
   SyncPort,
   SyncState,
 } from '../../src/lib/sync/service-types';
@@ -32,7 +33,7 @@ let finishRecovery: (() => void) | undefined;
 let failSignOut = false;
 let signOutAttempts = 0;
 let replaceAfterPurge = false;
-let lastPurge: { epoch: string; ids: string[] } | null = null;
+let lastPurge: OverflowSelection | null = null;
 let overflowEpoch = 'captured-epoch';
 let overflowRows = [
   {
@@ -122,6 +123,22 @@ export const sync: SyncPort = {
   async retry() {
     setSync({ state: 'syncing' });
   },
+  async prepareCopyRecovery() {
+    return {
+      file: new Blob(['{"synthetic":"both copies"}']),
+      async archive() {
+        if (failRecovery) throw Error('Stale review');
+        setSync({
+          copyConflict: false,
+          copyResolved: true,
+          hasCopyArchives: true,
+        });
+      },
+    };
+  },
+  async exportCopyArchives() {
+    return { file: new Blob(['{"synthetic":"archived copies"}']) };
+  },
   async exportRecovery() {
     await recoveryDelay;
     if (failRecovery) throw new Error('Synthetic export failure');
@@ -132,7 +149,26 @@ export const sync: SyncPort = {
     setSync({ detail: 'Full raw library export requested.' });
   },
   async inspectOverflow() {
-    return { epoch: overflowEpoch, overflow: true, rows: overflowRows };
+    return {
+      libraryId: 'fixture-account',
+      epoch: overflowEpoch,
+      overflow: true,
+      rows: overflowRows.map((row) => ({
+        ...row,
+        epoch: overflowEpoch,
+        kind: 'note',
+        color: null,
+        done: false,
+        createdAt: 1,
+        updatedAt: 1,
+        placement: {
+          parentId: null,
+          deletedAt: null,
+          restoreParentId: null,
+          restoreIndex: null,
+        },
+      })),
+    };
   },
   async purgeOverflow(request) {
     lastPurge = structuredClone(request);
@@ -142,7 +178,9 @@ export const sync: SyncPort = {
       overflowRows = [{ id: overflowRows[0].id, markdown: 'New epoch note' }];
       return;
     }
-    overflowRows = overflowRows.filter((row) => !request.ids.includes(row.id));
+    overflowRows = overflowRows.filter(
+      (row) => !request.rows.some((selected) => selected.id === row.id),
+    );
     setSync({ detail: 'Selected raw notes removed.', overflow: undefined });
   },
 };
@@ -151,6 +189,24 @@ export function install() {
     authUiFixture: {
       setAuth,
       setSync,
+      async setStorageUsage(localBytes: number | undefined, trashBytes = 0) {
+        const { attachSavedUsage } =
+          await import('../../src/lib/domain/saved-usage');
+        const { repo, controller } = (window as any).__test;
+        const original = repo.loadWorkspace;
+        repo.loadWorkspace = async () => {
+          const snapshot = await original.call(repo);
+          attachSavedUsage(snapshot, () =>
+            localBytes === undefined ? undefined : { localBytes, trashBytes },
+          );
+          return snapshot;
+        };
+        try {
+          await controller.start();
+        } finally {
+          repo.loadWorkspace = original;
+        }
+      },
       setGrant(patch: Partial<StagingGrant>) {
         currentGrant = { ...currentGrant, ...patch };
         for (const listener of grantListeners) listener(currentGrant);

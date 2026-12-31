@@ -1,21 +1,51 @@
+import { liveCatalogStorage } from '../src/lib/sync/production.ts';
 import { createHash } from 'node:crypto';
 import { readFileSync, readdirSync, unlinkSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { connectPolicy, diagnosticsConfig } from './diagnostics.mjs';
-import { liveSyncConfig, stagingSyncConfig } from './staging-sync.mjs';
+import {
+  catalogSyncConfig,
+  liveSyncConfig,
+  stagingSyncConfig,
+} from './staging-sync.mjs';
 
 const output = resolve(process.argv[2] ?? 'public-web-dist');
-const mode = JSON.parse(
+const version = JSON.parse(
   readFileSync(join(output, '_app/version.json'), 'utf8'),
 ).version;
-if (!['public-web', 'public-web-staging', 'public-web-sync'].includes(mode))
+const mode =
+  /^(public-web-(?:catalog|sync))\.[a-f0-9]{64}$/.exec(version)?.[1] ?? version;
+const releaseCatalog = mode === 'public-web-sync';
+if (
+  ![
+    'public-web',
+    'public-web-staging',
+    'public-web-sync',
+    'public-web-catalog',
+  ].includes(mode)
+)
   throw new Error('Expected an editor build.');
-const staging =
-  mode === 'public-web-staging' ? stagingSyncConfig(process.env) : null;
+const catalog = mode === 'public-web-catalog';
+const storage = catalog
+  ? 'synthetic-catalog-v1'
+  : releaseCatalog
+    ? liveCatalogStorage
+    : 8;
+const workerFile = catalog ? 'catalog-worker.js' : 'offline-worker.js';
+const staging = catalog
+  ? catalogSyncConfig(process.env)
+  : mode === 'public-web-staging'
+    ? stagingSyncConfig(process.env)
+    : null;
 if (mode === 'public-web-staging' && !staging)
   throw new Error('The staging editor requires staging service URLs.');
 const account =
   mode === 'public-web-sync' ? liveSyncConfig(process.env) : staging;
+if (
+  (catalog || releaseCatalog) &&
+  version !== (account ? mode + '.' + account.policy.id : mode)
+)
+  throw Error('Catalog policy changed after compilation. Rebuild the editor.');
 const digest = (bytes) => createHash('sha256').update(bytes).digest('hex');
 const immutable = '_app/immutable';
 const shell = join(output, 'index.html');
@@ -54,11 +84,17 @@ if (account) {
   const socket = account.databaseUrl.replace('https:', 'wss:');
   headers = headers.replace(
     "connect-src 'self';",
-    `connect-src 'self' ${account.databaseUrl} ${socket} ${account.accountUrl};`,
+    `connect-src 'self' ${account.databaseUrl}${catalog ? ' ' + account.accountUrl : ' ' + socket + ' ' + account.accountUrl};`,
   );
 }
-const reporting = staging ? null : diagnosticsConfig(process.env);
-headers = connectPolicy(headers, reporting);
+const reporting =
+  staging || mode === 'public-web-catalog'
+    ? null
+    : diagnosticsConfig(process.env);
+headers = connectPolicy(headers, reporting).replace(
+  '/offline-worker.js',
+  '/' + workerFile,
+);
 const policy =
   '<meta name="scratchtree-headers" content="' + digest(headers) + '">';
 const marker = '<meta name="scratchtree-release" content="">';
@@ -87,20 +123,37 @@ writeFileSync(shell, html);
 files.find(({ path }) => path === '/index.html').sha256 = digest(html);
 writeFileSync(
   join(output, 'app-release.json'),
-  JSON.stringify({ release, storage: 8, protocol: 1, files }),
+  JSON.stringify({
+    release,
+    storage,
+    protocol: 1,
+    files,
+  }),
 );
 writeFileSync(join(output, '_headers'), headers);
 let worker = readFileSync(
   new URL('../deploy/web/offline-worker.js', import.meta.url),
   'utf8',
 );
+if (catalog || releaseCatalog) {
+  const marker = '/* SHELL_STORAGE */ 8';
+  if (!worker.includes(marker)) throw Error('Missing offline storage guard.');
+  worker = worker.replace(marker, JSON.stringify(storage));
+}
+if (catalog) {
+  // A browser can fetch a service worker update before any page code runs.
+  // Keep the test worker off the editor's update URL and on loopback only.
+  worker =
+    `if (self.location.hostname !== '127.0.0.1' || self.location.pathname !== '/catalog-worker.js') throw Error('Disposable origin required.');\n` +
+    worker.replaceAll('scratchtree-shell-', 'scratchtree-catalog-shell-');
+}
 if (reporting)
   worker = worker.replace(
     '/* DIAGNOSTIC_ENDPOINTS */ []',
     JSON.stringify(Object.values(reporting)),
   );
 writeFileSync(
-  join(output, 'offline-worker.js'),
+  join(output, workerFile),
   account
     ? worker.replace(
         '/* STAGING_NETWORK_POLICY */ null',

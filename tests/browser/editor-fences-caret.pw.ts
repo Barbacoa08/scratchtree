@@ -14,7 +14,7 @@ const source = (page: Page, inline = false) =>
 
 async function caret(editor: Locator) {
   return editor.evaluate(async (node) => {
-    const path = '/node_modules/.vite/deps/@codemirror_view.js';
+    const path = '/src/lib/editor/codemirror.fixture.ts';
     const { EditorView } = await import(path);
     const view = EditorView.findFromDOM(node);
     await new Promise((resolve) =>
@@ -89,25 +89,48 @@ for (const inline of [false, true]) {
 
 test('single typed triple input pairs, while paste and direct longer input stay literal', async ({
   page,
+  browserName,
 }) => {
   const editor = capture(page);
   await editor.focus();
-  await page.keyboard.insertText('```');
+  if (browserName === 'firefox') {
+    // Playwright's Firefox insertText uses IME composition. That input
+    // must stay literal. Exercise single typed transactions separately.
+    await page.keyboard.insertText('```');
+    await expect.poll(() => source(page)).toBe('```');
+    await editor.fill('');
+  }
+  async function typeChunk(input: string) {
+    if (browserName !== 'firefox') return page.keyboard.insertText(input);
+    await expect.poll(() => source(page)).toBe('');
+    await editor.evaluate(async (node, text) => {
+      const path = '/src/lib/editor/codemirror.fixture.ts';
+      const { EditorView } = await import(path);
+      const view = EditorView.findFromDOM(node);
+      view.dispatch({
+        ...view.state.replaceSelection(text),
+        userEvent: 'input.type',
+      });
+    }, input);
+  }
+  await typeChunk('```');
   await expect.poll(() => source(page)).toBe('```\n```');
   await editor.fill('');
-  await page.keyboard.insertText('````');
+  await typeChunk('````');
   await expect.poll(() => source(page)).toBe('````');
   await editor.fill('');
   await editor.evaluate((node) => {
     const data = new DataTransfer();
     data.setData('text/plain', '```');
-    node.dispatchEvent(
-      new ClipboardEvent('paste', {
-        bubbles: true,
-        cancelable: true,
-        clipboardData: data,
-      }),
-    );
+    const event = new ClipboardEvent('paste', {
+      bubbles: true,
+      cancelable: true,
+      clipboardData: data,
+    });
+    // Firefox can omit supplied data on a synthetic clipboard event.
+    if (!event.clipboardData?.types.includes('text/plain'))
+      Object.defineProperty(event, 'clipboardData', { value: data });
+    node.dispatchEvent(event);
   });
   await expect.poll(() => source(page)).toBe('```');
 });
@@ -247,10 +270,8 @@ test('inline/list/quote/fenced/selection contexts, IME, and read-only do not pai
   await editor.dispatchEvent('compositionend');
   await editor.fill('``');
   await editor.evaluate(async (node) => {
-    const viewPath = '/node_modules/.vite/deps/@codemirror_view.js';
-    const statePath = '/node_modules/.vite/deps/@codemirror_state.js';
-    const { EditorView } = await import(viewPath);
-    const { EditorState, StateEffect, Prec } = await import(statePath);
+    const path = '/src/lib/editor/codemirror.fixture.ts';
+    const { EditorView, EditorState, StateEffect, Prec } = await import(path);
     const view = EditorView.findFromDOM(node);
     view.dispatch({
       effects: StateEffect.appendConfig.of(

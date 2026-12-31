@@ -6,7 +6,12 @@ import { defineConfig } from 'vite';
 import { sveltekit } from '@sveltejs/kit/vite';
 import adapter from '@sveltejs/adapter-static';
 import { diagnosticsConfig } from './scripts/diagnostics.mjs';
-import { liveSyncConfig, stagingSyncConfig } from './scripts/staging-sync.mjs';
+import {
+  catalogSyncConfig,
+  nativeCatalogSyncConfig,
+  liveSyncConfig,
+  stagingSyncConfig,
+} from './scripts/staging-sync.mjs';
 
 function timingSource() {
   const git = (...args: string[]) =>
@@ -46,15 +51,30 @@ function timingSource() {
   };
 }
 
-export default defineConfig(({ mode }) => {
+export default defineConfig(({ mode, command }) => {
+  const nativeCatalog = mode === 'native-catalog';
+  const macRelease = mode === 'mac-sync';
+  if (mode === 'scratchtree-transfer-operator')
+    throw Error('The transfer operator is not an editor build.');
+  if (
+    (nativeCatalog || macRelease || mode === 'public-web-sync') &&
+    command !== 'build'
+  )
+    throw Error('This profile requires a compiled build.');
   const stagingWeb = mode === 'public-web-staging';
   const syncWeb = mode === 'public-web-sync';
-  const publicWeb = mode === 'public-web' || stagingWeb || syncWeb;
+  const catalog = mode === 'public-web-catalog';
+  const publicWeb = catalog || mode === 'public-web' || stagingWeb || syncWeb;
   if (mode === 'mac-sync' && process.platform !== 'darwin')
     throw Error('The direct-download sync profile requires macOS.');
   const nativeProbe = mode === 'native-sync-probe';
-  const staging =
-    stagingWeb || nativeProbe ? stagingSyncConfig(process.env) : null;
+  const staging = nativeCatalog
+    ? nativeCatalogSyncConfig(process.env)
+    : catalog
+      ? catalogSyncConfig(process.env)
+      : stagingWeb || nativeProbe
+        ? stagingSyncConfig(process.env)
+        : null;
   if ((stagingWeb || nativeProbe) && !staging)
     throw new Error('The staging build requires staging service URLs.');
   const account =
@@ -65,7 +85,10 @@ export default defineConfig(({ mode }) => {
   // SvelteKit's postbuild workers resolve this file again using MODE.
   // Keep their generated-file paths aligned with the initiating timing build.
   if (timing) process.env.MODE = mode;
-  const reporting = !timing && !staging ? diagnosticsConfig(process.env) : null;
+  const reporting =
+    !catalog && mode !== 'native-catalog' && !timing && !staging
+      ? diagnosticsConfig(process.env)
+      : null;
   return {
     define: {
       SCRATCHTREE_SYNC_PROFILE: JSON.stringify(account),
@@ -113,16 +136,25 @@ export default defineConfig(({ mode }) => {
         adapter: adapter({
           fallback: 'index.html',
           pages:
-            timing || stagingWeb || syncWeb
+            timing || stagingWeb || syncWeb || catalog || nativeCatalog
               ? `.projects/${mode}-dist`
               : publicWeb
                 ? 'public-web-dist'
                 : 'build',
         }),
         prerender: { entries: [] },
-        ...((publicWeb || timing) && {
+        ...((publicWeb || timing || nativeCatalog || macRelease) && {
           serviceWorker: { register: false },
-          version: { name: mode, pollInterval: 0 },
+          version: {
+            name: macRelease
+              ? 'native-catalog-release'
+              : nativeCatalog && account
+                ? 'native-catalog-sync'
+                : (catalog || syncWeb) && account
+                  ? mode + '.' + account.policy.id
+                  : mode,
+            pollInterval: 0,
+          },
         }),
       }),
     ],
