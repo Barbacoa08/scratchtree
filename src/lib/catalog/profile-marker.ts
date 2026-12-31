@@ -57,9 +57,17 @@ async function readTransferOrigin(db: CatalogDatabase, name: string) {
 export async function verifyTransferCompanion(
   db: CatalogDatabase,
   name: string,
+  reviewed?: { source: string; account: string },
 ) {
   await db.transaction('r', db.manifest, async () => {
     const row = await readTransferOrigin(db, name);
+    if (reviewed)
+      check(
+        row.sourceName === name &&
+          row.source === reviewed.source &&
+          row.account === reviewed.account,
+        'The reviewed V8 transfer does not match this catalog.',
+      );
     if (row.sourceName !== name) {
       const source = await readTransferOrigin(db, row.sourceName);
       check(
@@ -74,7 +82,10 @@ export async function verifyTransferCompanion(
       .table<Pick<Origin, 'epoch' | 'source'>, string>('manifest')
       .get('profile-transfer-v8-v1');
     check(
-      origin && origin.epoch === row.epoch && origin.source === row.source,
+      origin &&
+        fields(origin, ['key', 'epoch', 'source']) &&
+        origin.epoch === row.epoch &&
+        origin.source === row.source,
       'Transfer records disagree.',
     );
     const current = await db.manifest.get('active');

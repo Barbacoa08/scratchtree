@@ -73,10 +73,14 @@ async function origin(
 
 export function transferV8Profile(
   db: CatalogDatabase,
-  options: ProfileTransfer,
+  options: ProfileTransfer & { expectedSource?: string },
 ): Promise<Manifest> {
-  const { account, signal, sourceName } = options;
+  const { account, signal, sourceName, expectedSource } = options;
   return withSource(db, options, async (source) => {
+    check(
+      expectedSource === undefined || expectedSource === source.stamp,
+      'The reviewed V8 profile changed.',
+    );
     const current = await db.manifest.get('active');
     if (current) {
       // A reply may have been lost after the atomic publication. Only
