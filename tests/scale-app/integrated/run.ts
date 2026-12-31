@@ -86,7 +86,7 @@ function contentType(path: string) {
 
 async function run() {
   building = buildEditor(root, size === 'tiny', synced, guard.signal, log);
-  const { directory, fixture, policy, source } = await building;
+  const { directory, fixture, storageId, source } = await building;
   guard.signal.throwIfAborted();
   const release: {
     release: string;
@@ -244,14 +244,15 @@ async function run() {
     });
     let completed = false;
     try {
-      if (size === 'quota') await quotaTrial(page, probe, origin, policy, mock);
+      if (size === 'quota')
+        await quotaTrial(page, probe, origin, storageId, mock);
       else {
         const seeded = await stage(
           'Scale seed',
           full ? 10 * 60_000 : 60_000,
           probe.evaluate(
-            ({ mib, policy }) => window.scaleFixture.seed(mib, policy),
-            { mib: sizeMiB, policy },
+            ({ mib, storageId }) => window.scaleFixture.seed(mib, storageId),
+            { mib: sizeMiB, storageId },
           ),
         );
         log({ seeded });
@@ -307,9 +308,9 @@ async function run() {
           'Reload verification',
           90_000,
           probe.evaluate(
-            ({ mib, policy, epoch, ids }) =>
-              window.scaleFixture.verify(mib, policy, epoch, ids),
-            { mib: sizeMiB, policy, epoch: seeded.epoch, ids },
+            ({ mib, storageId, epoch, ids }) =>
+              window.scaleFixture.verify(mib, storageId, epoch, ids),
+            { mib: sizeMiB, storageId, epoch: seeded.epoch, ids },
           ),
         );
         log({ verification });
@@ -426,15 +427,15 @@ async function quotaTrial(
   page: Page,
   probe: Page,
   origin: string,
-  policy: string,
+  storageId: string,
   mock: ReturnType<typeof mockAccount>,
 ) {
   await stage(
     'Quota seed',
     60_000,
     probe.evaluate(
-      (policy) => window.scaleFixture.seedStorageLimit(false, policy),
-      policy,
+      (storageId) => window.scaleFixture.seedStorageLimit(false, storageId),
+      storageId,
     ),
   );
   const release = await page.request
@@ -480,9 +481,9 @@ async function quotaTrial(
   if (synced) await button(page, 'Sign out').waitFor();
   await expect(card).toHaveAttribute('data-entry-id', id);
   const localBytes = await probe.evaluate(
-    ({ policy, id, source }) =>
-      window.scaleFixture.verifyCapacity(policy, id, source),
-    { policy, id, source },
+    ({ storageId, id, source }) =>
+      window.scaleFixture.verifyCapacity(storageId, id, source),
+    { storageId, id, source },
   );
   log({
     quota: {

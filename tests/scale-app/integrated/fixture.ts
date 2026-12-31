@@ -10,18 +10,21 @@ import { expected, queries } from '../../performance/catalog/reference';
 import { params, uuid, workload } from '../../performance/catalog/workload';
 
 const profile = { kind: 'local' } as const;
-function database(policy: string) {
-  if (location.hostname !== '127.0.0.1' || !/^(?:[a-f0-9]{64})?$/.test(policy))
+function database(storageId: string) {
+  if (
+    location.hostname !== '127.0.0.1' ||
+    !/^(?:[a-f0-9]{64})?$/.test(storageId)
+  )
     throw Error('Expected a disposable catalog origin.');
   return new CatalogDatabase(
-    'scratchtree-synthetic-catalog-editor' + (policy ? '-' + policy : ''),
+    'scratchtree-synthetic-catalog-editor' + (storageId ? '-' + storageId : ''),
   );
 }
 
 export { expected, seedStorageLimit };
 
-export async function seed(scale: number, policy: string) {
-  const db = database(policy);
+export async function seed(scale: number, storageId: string) {
+  const db = database(storageId);
   try {
     const { N, Q, B, F, W } = params(scale);
     const now = Date.now();
@@ -70,11 +73,11 @@ export async function seed(scale: number, policy: string) {
 
 export async function verify(
   scale: number,
-  policy: string,
+  storageId: string,
   epoch: string,
   ids: string[],
 ) {
-  const db = database(policy);
+  const db = database(storageId);
   try {
     const { N, Q, W } = params(scale);
     const session = await CatalogSession.open(db, profile);
@@ -162,11 +165,11 @@ export async function verify(
 }
 
 export async function verifyCapacity(
-  policy: string,
+  storageId: string,
   id: string,
   source: string,
 ) {
-  const db = database(policy);
+  const db = database(storageId);
   try {
     const session = await CatalogSession.open(db, profile);
     const [entry] = await session.lookup([id]);

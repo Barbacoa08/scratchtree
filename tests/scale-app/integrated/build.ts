@@ -177,7 +177,9 @@ export async function buildEditor(
   return {
     directory,
     fixture: readFileSync(join(root, 'scale-fixture.js'), 'utf8'),
-    policy: config?.policy.id ?? '',
+    // The network policy can rotate while the editor keeps the same catalog.
+    // Seed and verify exactly the storage namespace opened by the app.
+    storageId: config?.storageId ?? '',
     source,
   };
 }
