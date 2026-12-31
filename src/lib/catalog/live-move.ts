@@ -2,6 +2,7 @@
 // stays attached, and neither ancestry may cross a deletion marker. Include
 // both complete sibling lists and the exact ancestors that prove this. Never
 // use this projection for a Trash transition, purge, or full replacement.
+import Dexie from 'dexie';
 import type { Location, Item, WorkspaceSnapshot } from '../domain/notes';
 import {
   ChangedHistory,
@@ -16,6 +17,7 @@ import {
   type Order,
 } from './database';
 import { catalogStructure } from './structure';
+import { rootIndex } from './root-index';
 import { integer } from './transfer-validation';
 import { MAX_SOURCE } from '../domain/notes';
 
@@ -132,52 +134,67 @@ export async function liveMoveRows(
     } = h;
     items.push({ ...meta, position, markdown: '' });
   }
-  // A valid-looking order can still omit a child. Count actual edges
-  // in the same transaction before treating either list as complete.
-  // IndexedDB excludes null keys, so all non-root children are indexed
-  // and the two roots together account for the rest of the manifest.
-  async function countChildren(owner: string) {
-    const parents = db.headers.where('[epoch+parentId]');
-    if (owner !== 'root:live') return parents.equals([epoch, owner]).count();
-    const [count, nested, trash] = await Promise.all([
-      db.headers.where('epoch').equals(epoch).count(),
-      parents.between([epoch, ''], [epoch, []]).count(),
-      order('root:trash'),
-    ]);
-    requireLive(count === m.items);
-    if (!trash) return count - nested;
-    // A duplicate or misplaced Trash ID must not compensate for a
-    // missing live root. Only distinct, physically deleted roots count.
-    requireLive(new Set(trash.ids).size === trash.ids.length);
-    for (let start = 0; start < trash.ids.length; start += 512) {
-      const ids = trash.ids.slice(start, start + 512);
-      const rows = await db.headers.bulkGet(
-        ids.map((id) => [epoch, exactKey(id)]),
-      );
-      for (const [i, h] of rows.entries()) {
+  // Match both root orders against the sparse index maintained by header
+  // writes. The full export validation also checks physical rows and totals.
+  async function rootRows(live: Order | undefined) {
+    const trash = await order('root:trash');
+    const remainingLive = new Set(live?.ids);
+    const remainingTrash = new Set(trash?.ids);
+    requireLive(
+      remainingLive.size === (live?.ids.length ?? 0) &&
+        remainingTrash.size === (trash?.ids.length ?? 0) &&
+        remainingLive.size + remainingTrash.size <= m.items,
+    );
+    const rows = new Map<string, Header>();
+    let after = '';
+    for (;;) {
+      const limit = Math.min(512, remainingLive.size + remainingTrash.size + 1);
+      const page = await db.headers
+        .where(rootIndex)
+        .between([epoch, after], [epoch, Dexie.maxKey], false, true)
+        .limit(limit)
+        .toArray();
+      for (const header of page) {
         requireLive(
-          h &&
-            h.id === ids[i] &&
-            h.epoch === epoch &&
-            h.key === exactKey(h.id) &&
-            h.parentId === null &&
-            integer(h.deletedAt),
+          header.epoch === epoch &&
+            header.key === exactKey(header.id) &&
+            header.key > after &&
+            header.parentId === null,
         );
+        if (header.deletedAt === null) {
+          requireLive(remainingLive.delete(header.id));
+          rows.set(header.id, header);
+        } else {
+          requireLive(
+            integer(header.deletedAt) && remainingTrash.delete(header.id),
+          );
+        }
+        after = header.key;
       }
+      if (page.length < limit) break;
     }
-    return count - nested - trash.ids.length;
+    requireLive(!remainingLive.size && !remainingTrash.size);
+    return rows;
   }
   for (const owner of owners) {
     const row = await order(owner);
-    requireLive((row?.ids.length ?? 0) === (await countChildren(owner)));
+    const roots = owner === 'root:live' ? await rootRows(row) : undefined;
+    if (!roots)
+      requireLive(
+        (row?.ids.length ?? 0) ===
+          (await db.headers
+            .where('[epoch+parentId]')
+            .equals([epoch, owner])
+            .count()),
+      );
     if (!row) continue;
     orders.set(owner, row);
     let last = -1;
     for (let start = 0; start < row.ids.length; start += 512) {
       const ids = row.ids.slice(start, start + 512);
-      const rows = await db.headers.bulkGet(
-        ids.map((id) => [epoch, exactKey(id)]),
-      );
+      const rows = roots
+        ? ids.map((id) => roots.get(id))
+        : await db.headers.bulkGet(ids.map((id) => [epoch, exactKey(id)]));
       for (const [i, id] of ids.entries()) {
         const rank = row.positions ? row.positions[start + i] : start + i;
         requireLive(integer(rank) && rank > last);

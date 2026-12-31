@@ -78,7 +78,7 @@ export async function seed(profile: Profile = { kind: 'local' }) {
 export async function copyToEarlierCatalog(
   source: CatalogDatabase,
   name: string,
-  version: 2 | 3,
+  version: 2 | 3 | 4,
 ) {
   if (
     name === source.name ||
@@ -88,7 +88,9 @@ export async function copyToEarlierCatalog(
   const old = new Dexie(name, { addons: [] });
   old.version(version).stores({
     manifest: 'key',
-    headers: '[epoch+key],epoch,[epoch+kind],[epoch+deletedAt]',
+    headers:
+      '[epoch+key],epoch,[epoch+kind],[epoch+deletedAt]' +
+      (version === 4 ? ',[epoch+parentId]' : ''),
     sources: '[epoch+key],epoch',
     orders: '[epoch+owner],epoch',
     drafts: '[epoch+key],epoch',

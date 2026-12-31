@@ -14,6 +14,12 @@ import { itemLabel } from '../domain/hierarchy';
 import { utf8Bytes } from '../domain/utf8';
 import { uuid } from '../domain/validation';
 import type { GroupCatalogChange, NoteMetadataChange } from './metadata';
+import {
+  catalogRootIndex,
+  logicalHeader,
+  rootIndex,
+  upgradeCatalogRootIndex,
+} from './root-index';
 
 export const LIMITS = {
   bytes: 1280 * 1024 * 1024,
@@ -251,7 +257,7 @@ export function splitItem(
     { epoch, key, id: item.id, markdown, version },
   ];
 }
-const schema = 4;
+const schema = 5;
 
 // Dexie can retry VersionError without a version and repair missing stores
 // before its ready event. Keep every open pinned, including that retry.
@@ -289,18 +295,23 @@ export class CatalogDatabase extends Dexie {
       addons: [],
       ...(factory && { indexedDB: catalogFactory(factory) }),
     });
-    // Existing header and body pairs remain valid without rewriting Markdown.
-    this.version(schema).stores({
-      manifest: 'key',
-      headers:
-        '[epoch+key],epoch,[epoch+kind],[epoch+deletedAt],[epoch+parentId]',
-      sources: '[epoch+key],epoch',
-      orders: '[epoch+owner],epoch',
-      drafts: '[epoch+key],epoch',
-      tombstones: '[epoch+key],epoch',
-      receipts: '[epoch+id],&[epoch+sequence],epoch',
-      holds: '[epoch+id],epoch',
-      recovery: '[epoch+id],epoch',
-    });
+    // Keep the root backfill on the v5 step when adding later schemas.
+    this.version(5)
+      .stores({
+        manifest: 'key',
+        headers:
+          '[epoch+key],epoch,[epoch+kind],[epoch+deletedAt],[epoch+parentId],&' +
+          rootIndex,
+        sources: '[epoch+key],epoch',
+        orders: '[epoch+owner],epoch',
+        drafts: '[epoch+key],epoch',
+        tombstones: '[epoch+key],epoch',
+        receipts: '[epoch+id],&[epoch+sequence],epoch',
+        holds: '[epoch+id],epoch',
+        recovery: '[epoch+id],epoch',
+      })
+      .upgrade(upgradeCatalogRootIndex);
+    this.use(catalogRootIndex);
+    this.headers.hook('reading', logicalHeader);
   }
 }
