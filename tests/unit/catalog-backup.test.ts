@@ -42,13 +42,18 @@ beforeEach(() => {
 
 function setup(native = false) {
   const files = catalogFiles(
-    {} as CatalogDatabase,
+    {
+      table: () => ({ get: async () => undefined }),
+    } as unknown as CatalogDatabase,
     { kind: 'local' },
     native ? saveNativeCatalog : undefined,
   );
   const repo = Object.assign(
     new MemoryRepository(),
-    files.bind({} as CatalogSession, vi.fn()),
+    files.bind(
+      { bound: { epoch: 'active', revision: 0 } } as CatalogSession,
+      vi.fn(),
+    ),
   );
   return { files, repo };
 }

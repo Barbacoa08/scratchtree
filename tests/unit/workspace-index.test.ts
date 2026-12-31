@@ -4,6 +4,7 @@ import type {
   TransitionLocation,
   WindowHydration,
 } from '../../src/lib/platform/workspace';
+import { createMoveDestinationCatalog } from '../../src/lib/move-search/destinations';
 import { WorkspaceController } from '../../src/lib/workspace/controller';
 import type {
   WorkspaceIndex,
@@ -157,7 +158,16 @@ it('reruns the active query after a content revision or scope change and isolate
     expect(controller.state.error).toBe('');
     controller.setQuery('');
     expect(controller.state.searchError).toBe('');
-    await controller.openIndexedMove([distant.id]);
+    const choices = {
+      destinations: createMoveDestinationCatalog([], new Map()).capture([
+        distant.id,
+      ]),
+      search: async () => [],
+    };
+    openMove.mockResolvedValueOnce(choices);
+    await expect(controller.openIndexedMove([distant.id])).resolves.toBe(
+      choices,
+    );
     expect(openMove).toHaveBeenCalledWith([distant.id], 2);
   } finally {
     controller.dispose();
