@@ -37,11 +37,17 @@ fn matches_catalog(identifier: &str, sync: bool) -> bool {
     })
 }
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum CatalogAccess {
+    Unavailable,
+    Probe,
+    Release,
+}
+
 fn require_catalog(app: &tauri::AppHandle) -> Result<()> {
-    if cfg!(debug_assertions) && catalog_identity(&app.config().identifier) {
-        Ok(())
-    } else {
-        Err(error("file_error", "Use a disposable catalog test app."))
+    match *app.state::<CatalogAccess>() {
+        CatalogAccess::Probe | CatalogAccess::Release => Ok(()),
+        CatalogAccess::Unavailable => Err(error("file_error", "Catalog access is unavailable.")),
     }
 }
 
@@ -72,6 +78,8 @@ fn claim_profile(
 ) -> Result<bool> {
     if catalog == Some(true) {
         require_catalog(&app)?;
+    } else if *app.state::<CatalogAccess>() == CatalogAccess::Release {
+        return Err(error("file_error", "Use the catalog to open this profile."));
     }
     let directory = app.path().app_data_dir().map_err(storage_error)?;
     match owner.claim(&directory) {
@@ -303,30 +311,43 @@ fn reveal_main_window(app: &tauri::AppHandle) {
 }
 
 // Check the embedded SvelteKit build before Tauri creates windows or reads
-// window preferences. A catalog must never claim an ordinary profile.
-fn compatible_frontend(version: Option<&[u8]>, identifier: &str, debug: bool) -> bool {
+// window preferences. Only a verified catalog frontend receives catalog IPC.
+fn frontend_catalog_access(
+    version: Option<&[u8]>,
+    identifier: &str,
+    debug: bool,
+    mac_release_target: bool,
+) -> Option<CatalogAccess> {
     let Some(version) = version else {
-        return tauri::is_dev() && !catalog_identity(identifier);
+        return (tauri::is_dev() && !catalog_identity(identifier))
+            .then_some(CatalogAccess::Unavailable);
     };
-    let Ok(manifest) = serde_json::from_slice::<serde_json::Value>(version) else {
-        return false;
-    };
-    match manifest.get("version").and_then(|v| v.as_str()) {
-        Some("native-catalog") => debug && matches_catalog(identifier, false),
-        Some("native-catalog-sync") => debug && matches_catalog(identifier, true),
-        Some(mode)
-            if mode.starts_with("public-web-catalog") || mode.starts_with("native-catalog") =>
-        {
-            false
+    let manifest = serde_json::from_slice::<serde_json::Value>(version).ok()?;
+    match manifest.get("version")?.as_str()? {
+        "native-catalog" => {
+            (debug && matches_catalog(identifier, false)).then_some(CatalogAccess::Probe)
         }
-        Some("") | None => false,
-        Some(_) => !catalog_identity(identifier),
+        "native-catalog-sync" => {
+            (debug && matches_catalog(identifier, true)).then_some(CatalogAccess::Probe)
+        }
+        "native-catalog-release" => {
+            (mac_release_target && !debug && identifier == "tech.barbajoe.scratchtree")
+                .then_some(CatalogAccess::Release)
+        }
+        mode if mode.starts_with("public-web-catalog") || mode.starts_with("native-catalog") => {
+            None
+        }
+        "" => None,
+        _ => (!catalog_identity(identifier)).then_some(CatalogAccess::Unavailable),
     }
 }
 
 #[cfg(test)]
 #[test]
 fn refuse_mismatched_catalog_before_native_setup() {
+    let compatible_frontend = |version: Option<&[u8]>, identifier: &str, debug| {
+        frontend_catalog_access(version, identifier, debug, true).is_some()
+    };
     let catalog = Some(br#"{"version":"native-catalog"}"#.as_slice());
     let ordinary = "tech.barbajoe.scratchtree";
     let probe = "tech.barbajoe.scratchtree.scale0123456789abcdef0123456789abcdef";
@@ -370,21 +391,68 @@ fn refuse_mismatched_catalog_before_native_setup() {
     ));
 }
 
+#[cfg(test)]
+#[test]
+fn catalog_release_requires_exact_frontend_host_and_identity() {
+    let release = Some(br#"{"version":"native-catalog-release"}"#.as_slice());
+    let mac_id = "tech.barbajoe.scratchtree";
+    assert_eq!(
+        frontend_catalog_access(release, mac_id, false, true),
+        Some(CatalogAccess::Release),
+    );
+    for (id, debug, mac_release_target) in [
+        (mac_id, true, true),
+        (mac_id, false, false),
+        ("tech.barbajoe.scratchtree.preview", false, true),
+        (
+            "tech.barbajoe.scratchtree.catalogsync0123456789abcdef0123456789abcdef",
+            true,
+            true,
+        ),
+        (
+            "tech.barbajoe.scratchtree.scale0123456789abcdef0123456789abcdef",
+            true,
+            true,
+        ),
+    ] {
+        assert_eq!(
+            frontend_catalog_access(release, id, debug, mac_release_target),
+            None,
+        );
+    }
+    for marker in [
+        br#"{"version":"native-catalog-release-other"}"#.as_slice(),
+        br#"{"version":"native-catalog-release"#.as_slice(),
+    ] {
+        assert_eq!(
+            frontend_catalog_access(Some(marker), mac_id, false, true),
+            None,
+        );
+    }
+    assert_eq!(
+        frontend_catalog_access(Some(br#"{"version":"1798645978359"}"#), mac_id, false, true,),
+        Some(CatalogAccess::Unavailable),
+    );
+}
+
 pub fn run() {
-    let builder = tauri::Builder::default().manage(profile_lock::ProfileLock::default());
     #[allow(unused_mut)]
     let mut context = tauri::generate_context!();
-    if !compatible_frontend(
+    let Some(catalog_access) = frontend_catalog_access(
         context
             .assets()
             .get(&"/_app/version.json".into())
             .as_deref(),
         &context.config().identifier,
         cfg!(debug_assertions),
-    ) {
+        cfg!(all(target_os = "macos", target_arch = "aarch64")) && !tauri::is_dev(),
+    ) else {
         eprintln!("Scratchtree refused an incompatible frontend before opening a profile.");
         return;
-    }
+    };
+    let builder = tauri::Builder::default()
+        .manage(profile_lock::ProfileLock::default())
+        .manage(catalog_access);
     #[cfg(target_os = "macos")]
     for window in &mut context.config_mut().app.windows {
         if window.label == "main" {
