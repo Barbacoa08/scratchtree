@@ -1,4 +1,5 @@
 import Dexie from 'dexie';
+import { disposableV8 } from './profile-marker';
 import { uuid } from '../domain/validation';
 import { MAX_ENVELOPE } from '../domain/notes';
 import { utf8Bytes } from '../domain/utf8';
@@ -38,11 +39,7 @@ export interface DetachedSource {
 }
 const key = 'catalog-rollback-v1';
 function disposable(name: string) {
-  check(
-    typeof name === 'string' &&
-      /^scratchtree-synthetic-v8-[a-z0-9-]+$/.test(name),
-    'Select a disposable V8 profile.',
-  );
+  check(disposableV8(name), 'Select a disposable V8 profile.');
   return new ScratchtreeDatabase({ name });
 }
 
@@ -220,6 +217,24 @@ async function recordReplacement(
     fingerprint: await Dexie.waitFor(digest({ epoch, command })),
     digest: await Dexie.waitFor(digest({ command, expected })),
   });
+}
+
+// Inspect only the explicitly selected, disposable destination. Use the
+// existing schema and recheck every table inside the actual write transaction.
+export async function emptyDestination(name: string) {
+  check(disposableV8(name));
+  if (!(await Dexie.exists(name))) return true;
+  const target = new Dexie(name);
+  try {
+    await target.open();
+    if (!target.tables.length) return true;
+    return await target.transaction('r', target.tables, async () => {
+      for (const table of target.tables) if (await table.count()) return false;
+      return true;
+    });
+  } finally {
+    target.close();
+  }
 }
 
 export async function restoreProfile(

@@ -334,7 +334,7 @@ async function seedAtLimit(page: Page) {
     SCRATCHTREE_CATALOG_SYNC: '1',
     SCRATCHTREE_STAGING_DATABASE_URL: issuer,
     SCRATCHTREE_STAGING_ACCOUNT_URL: 'https://catalog.invalid',
-  })!.policy;
+  })!;
   await installCatalogProbe(page, './catalog-local.ts');
   await page.evaluate(
     (id) =>
@@ -343,7 +343,7 @@ async function seedAtLimit(page: Page) {
           probe: typeof import('../fixtures/catalog-local');
         }
       ).probe.seedStorageLimit(false, id),
-    policy.id,
+    policy.storageId,
   );
   await page.unrouteAll();
 }
@@ -1102,4 +1102,145 @@ test.describe('test-only Catalog trial setup', () => {
       cloud.close();
     }
   });
+});
+
+type V8Probe = { probe: typeof import('../fixtures/profile-transfer') };
+test('an interrupted detached upgrade reaches a second editor and rolls back without losing the original journal', async ({
+  page,
+  browser,
+  baseURL,
+}) => {
+  test.setTimeout(100000);
+  const cloud = trial(baseURL!);
+  const other = await browser.newPage({ baseURL });
+  const profile = catalogSyncConfig({
+    SCRATCHTREE_CATALOG_SYNC: '1',
+    SCRATCHTREE_STAGING_DATABASE_URL: issuer,
+    SCRATCHTREE_STAGING_ACCOUNT_URL: 'https://catalog.invalid',
+  })!;
+  const name = 'scratchtree-synthetic-catalog-editor-' + profile.storageId;
+  async function inspect(p: Page, rollback: boolean) {
+    const context = p.context();
+    await button(p, 'Sign out').click();
+    await expect(button(p, 'Sign in')).toBeVisible({ timeout: 15000 });
+    await p.evaluate(async () => {
+      for (const worker of await navigator.serviceWorker.getRegistrations())
+        await worker.unregister();
+    });
+    await p.goto('about:blank');
+    const reader = p;
+    await context.unrouteAll();
+    try {
+      await installCatalogProbe(reader, './profile-transfer.ts');
+      return await reader.evaluate(
+        ({ name, account, rollback }) =>
+          (window as unknown as V8Probe).probe.inspectEditor(
+            name,
+            account,
+            rollback,
+          ),
+        { name, account, rollback },
+      );
+    } finally {
+      await reader.unrouteAll();
+    }
+  }
+  const confirmed = (p: Page) =>
+    expect(p.getByText('Up to date', { exact: true })).toBeVisible({
+      timeout: 20000,
+    });
+  try {
+    await installCatalogProbe(page, './profile-transfer.ts');
+    const original = await page.evaluate(
+      async ({ name, account }) => {
+        const f = (window as unknown as V8Probe).probe;
+        const source = await f.seed(account);
+        const db = new f.CatalogDatabase(name);
+        db.manifest.hook('creating', (key) => {
+          if (key === 'active') {
+            db.close();
+            throw Error('Interrupted before activation');
+          }
+        });
+        await f.transferV8Profile(db, { ...f.options(), account }).then(
+          () => {
+            throw Error('Activation unexpectedly succeeded');
+          },
+          () => {},
+        );
+        return source;
+      },
+      { name, account },
+    );
+    await page.unrouteAll();
+    await installCatalogProbe(page, './profile-transfer.ts');
+    const result = await page.evaluate(
+      async ({ name, account }) => {
+        const f = (window as unknown as V8Probe).probe;
+        const db = new f.CatalogDatabase(name);
+        try {
+          if (await db.manifest.get('active'))
+            throw Error('Premature activation');
+          const staged = await db.sources.count();
+          const options = { ...f.options(), account };
+          const first = await f.transferV8Profile(db, options);
+          const replay = await f.transferV8Profile(db, options);
+          return { first, replay, staged };
+        } finally {
+          db.close();
+        }
+      },
+      { name, account },
+    );
+    expect(result.staged).toBe(original.library.items.length);
+    expect(result.replay).toEqual(result.first);
+    await page.unrouteAll();
+    await cloud.install(page);
+    await expect(saved(page, 'Parent')).toBeVisible();
+    await save(page, 'After upgrade');
+    await login(page);
+    await confirmed(page);
+    await cloud.install(other);
+    await login(other);
+    await confirmed(other);
+    await expect(saved(other, 'After upgrade')).toBeVisible();
+    await save(other, 'From peer');
+    await expect
+      .poll(async () => (await cloud.port.head())?.revision, { timeout: 20000 })
+      .toBe(2);
+    await confirmed(other);
+    await page.reload();
+    await expect(saved(page, 'From peer')).toBeVisible({ timeout: 20000 });
+    await confirmed(page);
+    const peer = await inspect(other, false);
+    const local = await inspect(page, true);
+    await cloud.install(page);
+    await expect(saved(page, 'From peer')).toBeVisible();
+    expect(local.library).toEqual(peer.library);
+    expect(local.purges).toEqual(peer.purges);
+    expect(local.ledger?.baseline).toEqual(await cloud.port.head());
+    expect(peer.ledger?.baseline).toEqual(await cloud.port.head());
+    expect(peer.device.drafts).toEqual([]);
+    expect(peer.device.recovery).toEqual([]);
+    expect(local.device.drafts).toEqual(original.device.drafts);
+    expect(local.device.recovery).toEqual(original.device.recovery);
+    expect(local.library.items).toHaveLength(original.library.items.length + 2);
+    expect(local.library.items).toEqual(
+      expect.arrayContaining(original.library.items),
+    );
+    expect(local.library.groups).toEqual(original.library.groups);
+    expect(local.library.purgedIds).toEqual(original.library.purgedIds);
+    if (!('restored' in local)) throw Error('Expected rollback');
+    expect(local.old).toEqual(original);
+    expect(local.restored.library).toEqual(local.library);
+    expect(local.restored.device).toEqual(local.device);
+    expect(local.restored.pending.slice(0, original.pending.length)).toEqual(
+      original.pending,
+    );
+    expect(local.restored.pending.at(-1)?.command.kind).toBe('replaceLibrary');
+    expect(cloud.unexpected).toEqual([]);
+  } finally {
+    await other.close();
+    cloud.close();
+  }
 });

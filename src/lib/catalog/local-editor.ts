@@ -1,3 +1,4 @@
+import { disposableV8, verifyTransferCompanion } from './profile-marker';
 import { CatalogDatabase } from './database';
 import type { Profile } from './database';
 import { catalogFiles } from './browser-files';
@@ -34,26 +35,30 @@ export async function openLocalCatalog(
     'scratchtree-synthetic-catalog-editor' +
     (account ? '-' + (account.storageId ?? account.policy.id) : '');
   const issuer = account ? new URL(account.databaseUrl).hostname : undefined;
-  if (
-    import.meta.env.MODE === 'public-web-catalog' &&
-    (!indexedDB.databases ||
-      (await indexedDB.databases()).some(
-        (db) =>
-          db.name !== name &&
-          db.name?.startsWith('scratchtree-') &&
-          !(
-            issuer &&
-            (db.name === catalogIdentityName(issuer) ||
-              isPublicationName(db.name, issuer))
-          ),
-      ))
-  )
-    throw Error('Open this test build on a separate browser origin.');
+  const companions: string[] = [];
+  if (import.meta.env.MODE === 'public-web-catalog') {
+    const separate = 'Open this test build on a separate browser origin.';
+    if (!indexedDB.databases) throw Error(separate);
+    const names = (await indexedDB.databases()).map((db) => db.name);
+    for (const other of names) {
+      if (other === name || !other?.startsWith('scratchtree-')) continue;
+      if (
+        issuer &&
+        (other === catalogIdentityName(issuer) ||
+          isPublicationName(other, issuer))
+      )
+        continue;
+      if (!issuer || !names.includes(name) || !disposableV8(other))
+        throw Error(separate);
+      companions.push(other);
+    }
+  }
   const db = new CatalogDatabase(name);
   const profile: Profile = { kind: 'local' };
   const backup = catalogFiles(db, profile, saveFile);
   try {
     await db.open();
+    for (const name of companions) await verifyTransferCompanion(db, name);
     signal.throwIfAborted();
     await reclaimInterruptedTransfers(db, profile);
     signal.throwIfAborted();

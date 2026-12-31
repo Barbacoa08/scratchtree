@@ -498,3 +498,82 @@ test('rollback preserves Undo across reopening a sparse Trash order', async ({
   });
   expect(ids[0]).toEqual(ids[1]);
 });
+
+test('only the original disposable V8 source can coexist with its verified catalog account', async ({
+  page,
+}) => {
+  await page.evaluate(async () => {
+    await probe.seed();
+    const db = probe.catalog();
+    const check = async (name: string) => {
+      try {
+        await probe.verifyTransferCompanion(db, name);
+      } catch {
+        return;
+      }
+      throw Error('Allowed a mismatched transfer');
+    };
+    try {
+      await check(probe.sourceName);
+      await probe.transferV8Profile(db, probe.options());
+      await probe.verifyTransferCompanion(db, probe.sourceName);
+      await check('scratchtree-synthetic-v8-different');
+      await check('scratchtree-local');
+      const table = db.table('manifest');
+      const original = await table.get(
+        'profile-companion-v1:' + probe.sourceName,
+      );
+      for (const change of [
+        { account: 'other' },
+        { source: '0'.repeat(64) },
+        { epoch: crypto.randomUUID() },
+      ]) {
+        await table.put({ ...original, ...change });
+        await check(probe.sourceName);
+      }
+      await table.put(original);
+      await table.delete(original.key);
+      await check(probe.sourceName);
+      const expected = await probe.transferV8Profile(db, probe.options());
+      await probe.verifyTransferCompanion(db, probe.sourceName);
+      const existing = new probe.ScratchtreeDatabase({
+        name: probe.targetName,
+      });
+      await existing.open();
+      existing.close();
+      await check(probe.targetName);
+      await probe.rollbackV8Profile(db, {
+        ...probe.options(),
+        targetName: probe.targetName,
+        expected,
+      });
+      await probe.verifyTransferCompanion(db, probe.targetName);
+      await table.bulkDelete([
+        original.key,
+        'profile-companion-v1:' + probe.targetName,
+      ]);
+      await check(probe.targetName);
+      await probe.rollbackV8Profile(db, {
+        ...probe.options(),
+        targetName: probe.targetName,
+        expected,
+      });
+      await probe.verifyTransferCompanion(db, probe.targetName);
+      const ledger = await table.get('catalog-account-v1');
+      await table.put({ ...ledger, pending: { invalid: true } });
+      await probe.verifyTransferCompanion(db, probe.sourceName);
+      await probe.readLedger(db, probe.account, expected).then(
+        () => {
+          throw Error('Accepted a damaged upload');
+        },
+        () => {},
+      );
+      await table.put({ ...ledger, account: 'other' });
+      await check(probe.sourceName);
+      await table.delete('catalog-account-v1');
+      await check(probe.sourceName);
+    } finally {
+      db.close();
+    }
+  });
+});

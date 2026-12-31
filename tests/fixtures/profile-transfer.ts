@@ -28,9 +28,11 @@ import { reconcileTransfer } from '../../src/lib/sync/rejoin';
 import { MAX_ENVELOPE, MAX_SOURCE } from '../../src/lib/domain/notes';
 import { readV8Profile } from '../../src/lib/catalog/export-v8';
 
-export { transferV8Profile, rollbackV8Profile };
+export { transferV8Profile, rollbackV8Profile, CatalogDatabase };
 
-export { readLedger } from '../../src/lib/catalog/cloud-journal';
+import { readLedger } from '../../src/lib/catalog/cloud-journal';
+export { readLedger, verifyTransferCompanion };
+import { verifyTransferCompanion } from '../../src/lib/catalog/profile-marker';
 export { CatalogSession, readActivation, setActivation, ScratchtreeDatabase };
 
 export const account = 'synthetic-owner';
@@ -66,8 +68,8 @@ export function openV8(localName: string) {
   });
 }
 
-export async function seed() {
-  const identity = await libraryIdForUser(account);
+export async function seed(subject = account) {
+  const identity = await libraryIdForUser(subject);
   const db = new ScratchtreeDatabase({ name: sourceName });
   const epoch = crypto.randomUUID();
   const source: Transfer = {
@@ -390,10 +392,17 @@ export async function overCapacity() {
       updatedAt: 20,
       markdown: 'y'.repeat(room - 128),
     });
+    // Preexisting empty destinations also need the reservation before
+    // writing V8. An empty schema can outlive an aborted transaction.
+    const destination = new ScratchtreeDatabase({ name: targetName });
+    await destination.open();
+    destination.close();
+    await db.manifest.delete('profile-companion-v1:' + targetName);
     const journal = await rollback().catch((error) => error.message);
     const empty = new ScratchtreeDatabase({ name: targetName });
     const leftover = await Promise.all(empty.tables.map((t) => t.count()));
     empty.close();
+    await verifyTransferCompanion(db, targetName);
     await s.discardDraft('compose');
     await rollback();
     const target = await readV8(targetName);
@@ -404,6 +413,41 @@ export async function overCapacity() {
       leftover,
       size: target.library.items.filter((n) => n.markdown === text).length,
       items: target.library.items.length,
+    };
+  } finally {
+    db.close();
+  }
+}
+
+export async function inspectEditor(
+  name: string,
+  subject: string,
+  rollback: boolean,
+) {
+  const db = new CatalogDatabase(name);
+  try {
+    const active = (await db.manifest.get('active'))!;
+    const { backup, purges } = await readV8Profile(db, active);
+    const ledger = await readLedger(db, subject, active);
+    const snapshot = {
+      library: backup.library,
+      device: backup.device,
+      purges,
+      ledger,
+    };
+    if (!rollback) return snapshot;
+    const request = {
+      ...options(),
+      account: subject,
+      expected: active,
+      targetName,
+    };
+    await rollbackV8Profile(db, request);
+    await rollbackV8Profile(db, request);
+    return {
+      ...snapshot,
+      old: await readV8(sourceName),
+      restored: await readV8(targetName),
     };
   } finally {
     db.close();
