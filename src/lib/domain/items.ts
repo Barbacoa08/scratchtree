@@ -23,6 +23,7 @@ import {
   directEntries,
   effectiveScope,
   itemLocation,
+  scopedHierarchyIndex,
 } from './hierarchy';
 import { uuid, validateSnapshot } from './validation';
 import { pruneGroupMemberships } from './groups';
@@ -33,14 +34,21 @@ function find(s: WorkspaceSnapshot, id: string): Item {
   if (!x) throw new Error('This note is unavailable. Your input is retained.');
   return x;
 }
-function location(s: WorkspaceSnapshot, at: Location, allowNote = false) {
+function location(
+  s: WorkspaceSnapshot,
+  at: Location,
+  allowNote = false,
+  hierarchy?: ReturnType<typeof scopedHierarchyIndex<Item>>,
+) {
   if (!at || !['live', 'trash'].includes(at.scope))
     throw new Error('Invalid location.');
   if (at.itemId !== null) {
-    const x = find(s, at.itemId);
+    const x = hierarchy?.index.get(at.itemId) ?? find(s, at.itemId);
     if (
       (!allowNote && x.kind !== 'tree') ||
-      effectiveScope(s.items, x.id) !== at.scope
+      (hierarchy
+        ? hierarchy.scopes.get(x.id)
+        : effectiveScope(s.items, x.id)) !== at.scope
     )
       throw new Error('Invalid location.');
   }
@@ -410,10 +418,9 @@ export function transitionLocation(
   )
     find(s, r.from.itemId).kind = 'note';
 }
-function deletionDates(s: WorkspaceSnapshot): Map<string, number | null> {
-  const index = new Map(s.items.map((x) => [x.id, x])),
-    dates = new Map<string, number | null>();
-  for (const x of s.items) {
+function deletionDates(index: ReadonlyMap<string, Item>) {
+  const dates = new Map<string, number | null>();
+  for (const x of index.values()) {
     let current: Item | undefined = x;
     const pending: string[] = [];
     while (current && !dates.has(current.id)) {
@@ -430,9 +437,15 @@ function deletionDates(s: WorkspaceSnapshot): Map<string, number | null> {
   }
   return dates;
 }
-function applyMove(s: WorkspaceSnapshot, r: MoveItems, initial = false) {
-  location(s, r.from);
-  location(s, r.to, true);
+function applyMove(
+  s: WorkspaceSnapshot,
+  r: MoveItems,
+  initial = false,
+  hierarchy = scopedHierarchyIndex(s.items),
+) {
+  const { index } = hierarchy;
+  location(s, r.from, false, hierarchy);
+  location(s, r.to, true, hierarchy);
   if (!r.ids.length) throw stale();
   const selected = uniqueIds(r.ids);
   for (const ids of [r.beforeFrom, r.beforeTo, r.afterFrom, r.afterTo])
@@ -440,7 +453,8 @@ function applyMove(s: WorkspaceSnapshot, r: MoveItems, initial = false) {
   const without = (ids: string[]) => ids.filter((id) => !selected.has(id));
   const only = (ids: string[]) => ids.filter((id) => selected.has(id));
   if (!sameIds(only(r.beforeFrom), r.ids)) throw stale();
-  if (sameLocation(r.from, r.to)) {
+  const sameGroup = sameLocation(r.from, r.to);
+  if (sameGroup) {
     if (
       !sameIds(r.beforeFrom, r.beforeTo) ||
       !sameIds(r.afterFrom, r.afterTo) ||
@@ -462,14 +476,13 @@ function applyMove(s: WorkspaceSnapshot, r: MoveItems, initial = false) {
       throw stale();
   }
   // Walk one destination ancestry instead of rebuilding a subtree for each selected root.
-  const index = new Map(s.items.map((x) => [x.id, x]));
   let parent = r.to.itemId;
   while (parent !== null) {
     if (selected.has(parent)) throw stale();
     parent = index.get(parent)?.parentId ?? null;
   }
-  const from = directEntries(s, r.from).map((x) => x.id),
-    to = directEntries(s, r.to).map((x) => x.id);
+  const from = directEntries(s, r.from).map((x) => x.id);
+  const to = sameGroup ? from : directEntries(s, r.to).map((x) => x.id);
   if (sameIds(from, r.afterFrom) && sameIds(to, r.afterTo)) {
     if (initial && (!sameIds(from, r.beforeFrom) || !sameIds(to, r.beforeTo)))
       throw stale();
@@ -481,17 +494,19 @@ function applyMove(s: WorkspaceSnapshot, r: MoveItems, initial = false) {
     s.undoDeleteIds = s.undoDeleteIds.filter((id) => !selected.has(id));
   }
   if (r.to.itemId !== null) index.get(r.to.itemId)!.kind = 'tree';
-  const dates = deletionDates(s);
+  const dates =
+    !sameGroup && r.from.scope === 'trash' && r.to.scope === 'trash'
+      ? deletionDates(index)
+      : undefined;
   const destinationDate =
-    r.to.itemId === null ? null : (dates.get(r.to.itemId) ?? null);
+    r.to.itemId === null ? null : (dates?.get(r.to.itemId) ?? null);
   const oldPositions = new Map(r.beforeFrom.map((id, i) => [id, i])),
     newPositions = new Map(r.afterTo.map((id, i) => [id, i]));
   for (const id of r.ids) {
     const oldIndex = oldPositions.get(id)!,
       newIndex = newPositions.get(id)!;
-    if (sameLocation(r.from, r.to) && oldIndex === newIndex) continue;
-    const x = index.get(id)!,
-      date = dates.get(id) ?? null;
+    if (sameGroup && oldIndex === newIndex) continue;
+    const x = index.get(id)!;
     if (r.from.scope === 'live' && r.to.scope === 'trash') {
       if (!Number.isSafeInteger(r.deletedAt) || r.deletedAt! < 0) throw stale();
       x.deletedAt = r.deletedAt!;
@@ -502,15 +517,13 @@ function applyMove(s: WorkspaceSnapshot, r: MoveItems, initial = false) {
       x.restoreParentId = null;
       x.restoreIndex = null;
     }
-    if (
-      r.to.scope === 'trash' &&
-      r.from.scope === 'trash' &&
-      x.deletedAt === null &&
-      (r.to.itemId === null || date !== destinationDate)
-    ) {
-      x.deletedAt = date;
-      x.restoreParentId = x.parentId;
-      x.restoreIndex = oldIndex;
+    if (dates && x.deletedAt === null) {
+      const date = dates.get(id) ?? null;
+      if (r.to.itemId === null || date !== destinationDate) {
+        x.deletedAt = date;
+        x.restoreParentId = x.parentId;
+        x.restoreIndex = oldIndex;
+      }
     }
     x.parentId = r.to.itemId;
     touch(x);
@@ -520,7 +533,7 @@ function applyMove(s: WorkspaceSnapshot, r: MoveItems, initial = false) {
   if (r.from.scope === 'live' && r.to.scope === 'trash')
     s.undoDeleteIds = [...r.ids];
   normalize(r.afterFrom.map((id) => index.get(id)!));
-  normalize(r.afterTo.map((id) => index.get(id)!));
+  if (!sameGroup) normalize(r.afterTo.map((id) => index.get(id)!));
   if (r.from.scope === 'trash' && r.to.scope === 'live')
     normalize(directEntries(s, { scope: 'trash', itemId: null }));
 }
@@ -707,18 +720,14 @@ export function captureMoveProof(
   r: MoveItems,
   policy: StructuralPolicy = v8Structure,
 ): MoveItems {
-  const index = new Map(s.items.map((x) => [x.id, x]));
-  const request = {
-    ...r,
-    ...(r.from.scope === 'live' && r.to.scope === 'trash'
-      ? {
-          deletedAt: r.ids.reduce(
-            (time, id) => Math.max(time, index.get(id)!.updatedAt + 1),
-            Date.now(),
-          ),
-        }
-      : {}),
-  };
+  const request = { ...r };
+  if (r.from.scope === 'live' && r.to.scope === 'trash') {
+    const index = new Map(s.items.map((x) => [x.id, x]));
+    request.deletedAt = r.ids.reduce(
+      (time, id) => Math.max(time, index.get(id)!.updatedAt + 1),
+      Date.now(),
+    );
+  }
   return {
     ...request,
     proof: proofFor(policy, s, (x) => applyMove(x, request)),
@@ -748,7 +757,10 @@ export function applyInitialStructure(
     applyMove(s, request, true);
     return;
   }
-  const byId = new Map(s.items.map((item) => [item.id, item]));
+  const hierarchy =
+    'from' in request ? scopedHierarchyIndex(s.items) : undefined;
+  const byId =
+    hierarchy?.index ?? new Map(s.items.map((item) => [item.id, item]));
   function verify(records: StructuralItem[]) {
     if (records.length !== byId.size) throw stale();
     let previous = '';
@@ -769,7 +781,7 @@ export function applyInitialStructure(
     }
   }
   verify(proof.before);
-  if ('from' in request) applyMove(s, request, true);
+  if ('from' in request) applyMove(s, request, true, hierarchy);
   else {
     if (!sameIds(s.undoDeleteIds, request.ids)) throw stale();
     restoreGroup(s, request.ids);

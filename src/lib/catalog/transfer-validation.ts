@@ -265,9 +265,9 @@ export class TransferValidation {
     return size;
   }
   finish(epoch: string): Order[] {
-    return this.validateTransfer(epoch).orders;
+    return this.validateOrders(epoch).orders;
   }
-  validateTransfer(epoch: string) {
+  private validateOrders(epoch: string) {
     const { groups, undoDeleteIds } = this.metadata;
     if (groups) {
       check(groups[0]?.id === FAVORITES_GROUP_ID);
@@ -284,19 +284,9 @@ export class TransferValidation {
       check(this.edges.get(id)?.deletedAt != null && !deleted.has(id));
       deleted.add(id);
     }
-    const scopes = scopeIndex([...this.edges.values()]);
-    let trees = 0,
-      trash = 0;
-    const pinned = new Set<string>();
-    for (const group of groups ?? [])
-      for (const id of group.itemIds) pinned.add(id);
+    const scopes = scopeIndex(this.edges.values());
     const lists = new Map<string, Edge[]>();
     for (const edge of this.edges.values()) {
-      if (edge.kind === 'tree') {
-        pinned.add(edge.id);
-        trees++;
-      }
-      if (scopes.get(edge.id) === 'trash') trash++;
       if (edge.deletedAt !== null && edge.parentId !== null)
         check(scopes.get(edge.parentId) === 'trash');
       if (edge.restoreParentId !== null)
@@ -325,6 +315,23 @@ export class TransferValidation {
         ids,
         ...(sparse && { positions: list.map((x) => x.position) }),
       });
+    }
+    return { orders, scopes };
+  }
+  validateTransfer(epoch: string) {
+    const { orders, scopes } = this.validateOrders(epoch);
+    const { groups } = this.metadata;
+    let trees = 0,
+      trash = 0;
+    const pinned = new Set<string>();
+    for (const group of groups ?? [])
+      for (const id of group.itemIds) pinned.add(id);
+    for (const edge of this.edges.values()) {
+      if (edge.kind === 'tree') {
+        pinned.add(edge.id);
+        trees++;
+      }
+      if (scopes.get(edge.id) === 'trash') trash++;
     }
     return {
       orders,

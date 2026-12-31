@@ -20,11 +20,19 @@ export function composeOwner(key: string): { ownerId: string | null } | null {
 }
 /** Exact IDs and an iterative, linear walk reject dangling parents and cycles. */
 type ParentEdge = Pick<Item, 'id' | 'parentId' | 'kind'>;
+function indexItems<T extends ParentEdge>(items: Iterable<T>) {
+  const index = new Map<string, T>();
+  for (const item of items) {
+    if (index.has(item.id)) throw new Error('Duplicate note.');
+    index.set(item.id, item);
+  }
+  return index;
+}
+
 export function hierarchyIndex<T extends ParentEdge>(
   items: readonly T[],
 ): Map<string, T> {
-  const byId = new Map(items.map((s) => [s.id, s]));
-  if (byId.size !== items.length) throw new Error('Duplicate note.');
+  const byId = indexItems(items);
   const done = new Set<string>();
   for (const item of items) {
     let id: string | null = item.id;
@@ -65,26 +73,43 @@ export function itemLabel(item: NavigationEntry): string {
   return points.join('');
 }
 type ScopeEdge = ParentEdge & Pick<Item, 'deletedAt'>;
-export function scopeIndex<T extends ScopeEdge>(
-  items: readonly T[],
-): Map<string, 'live' | 'trash'> {
-  const index = hierarchyIndex(items),
-    scopes = new Map<string, 'live' | 'trash'>();
-  for (const item of items) {
-    let x: T | undefined = item;
-    const pending: T[] = [];
-    while (x && !scopes.has(x.id)) {
-      pending.push(x);
-      if (x.deletedAt !== null) {
-        scopes.set(x.id, 'trash');
+export function scopedHierarchyIndex<T extends ScopeEdge>(items: Iterable<T>) {
+  const index = indexItems(items);
+  const scopes = new Map<string, Location['scope']>();
+  const active = new Set<string>();
+  const pending: T[] = [];
+  for (const item of index.values()) {
+    let current = item;
+    let scope: Location['scope'] = 'live';
+    while (true) {
+      const known = scopes.get(current.id);
+      if (known !== undefined) {
+        scope = known;
         break;
       }
-      x = x.parentId === null ? undefined : index.get(x.parentId);
+      if (active.has(current.id)) throw new Error('Note cycle.');
+      active.add(current.id);
+      pending.push(current);
+      // A deletion changes the inherited scope, but its parent edge still
+      // belongs to the graph and must be validated before resolving it.
+      if (current.parentId === null) break;
+      const parent = index.get(current.parentId);
+      if (!parent || parent.kind !== 'tree')
+        throw new Error('Invalid parent note.');
+      current = parent;
     }
-    const scope = x ? scopes.get(x.id)! : 'live';
-    for (const node of pending) scopes.set(node.id, scope);
+    while (pending.length) {
+      const node = pending.pop()!;
+      if (node.deletedAt !== null) scope = 'trash';
+      scopes.set(node.id, scope);
+      active.delete(node.id);
+    }
   }
-  return scopes;
+  return { index, scopes };
+}
+
+export function scopeIndex<T extends ScopeEdge>(items: Iterable<T>) {
+  return scopedHierarchyIndex(items).scopes;
 }
 export function effectiveScope(
   items: NavigationEntry[],
