@@ -1,6 +1,6 @@
 # Scratchtree Scale tree shapes
 
-Run these loopback-only Chromium diagnostics in a disposable browser profile. The fixture uses short Markdown to isolate shape and record counts within a 1 GiB disk allowance. The timings are diagnostic. Use the full [Scale workloads](../README.md) for acceptance.
+Run these loopback-only Chromium diagnostics in a disposable browser profile. By default, the fixture uses short Markdown to isolate shape and record counts within a 1 GiB disk allowance. The timings are diagnostic. Use the full [Scale workloads](../README.md) for acceptance.
 
 ```sh
 node tests/scale-app/shapes/run.mjs tiny operators
@@ -41,6 +41,15 @@ The timings cover controller capture, move and history recording, Undo, Redo, an
 
 The catalog reads both complete sibling lists and their ancestor paths during capture and inside the move and history write transactions. The controller reads the same scoped structure after each fresh move to record history. A move to or from Root checks that both root orders agree exactly with the live and Trash headers in the sparse index maintained by catalog writes. A full validated export also detects a missing unrelated header or a root omitted from both the index and its order. The captured proof contains 14 rows for `tree` and 12 rows for `tree-root`, counting the live entries before and after each move. Both checks exercise the local catalog-backed controller and IndexedDB.
 
-Run one fixture at a time. Each run builds an in-memory bundle and passes the output through Playwright request interception. Its fresh profile lives under the ignored `.projects/scale/shapes/` directory and is removed on exit. The launcher samples the profile once per second and at completion. It fails above 950 MiB. Sampling cannot cap usage between checks.
+Run one fixture at a time. Each run builds an in-memory bundle and passes the output through Playwright request interception. Its fresh profile lives under the ignored `.projects/scale/shapes/` directory and is normally removed on exit. The launcher samples the profile once per second and at completion. The short-source checks fail above 950 MiB. The full-size variant below has a separate limit. Sampling cannot cap usage between checks.
 
 Each measurement follows the preceding checks in the same profile. Auditing saved rows can warm caches before later steps. These timings cover the controller and local storage. They exclude the Move dialog and rendering.
+
+## Move a tree at full source size
+
+```sh
+node tests/scale-app/shapes/run.mjs initial tree-root-full
+node tests/scale-app/shapes/run.mjs long-term tree-root-full
+```
+
+Run one at a time. The full check needs at least 12.5 GB of free space to start. It samples the disposable profile once per second and stops around 4,200 MiB of profile data or below 8.25 GB free. A stalled check times out after 20 minutes. If the browser cannot close or cleanup fails, the command exits unsuccessfully and reports the retained path. The same Root move, history, and reopen checks run with 100 MiB or 1 GiB of saved UTF-8 Markdown. One descendant holds 1 MiB. The rest use evenly sized synthetic text. Scale supplies the usual draft and permanent deletion counts. These checks verify the counts and one exact draft inside the moved tree after each move and reopen. The controller opens directly, without the editor’s background search index. Individual timings measure local operations on a narrow Root. Row audits between operations can warm subsequent reads. They do not simulate pending receipts, a signed-in account, or an upload. Measure input and paint separately in the integrated editor.

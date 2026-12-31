@@ -7,10 +7,14 @@ import {
 } from '../../../src/lib/catalog/database';
 import { stageLibrary } from '../../../src/lib/catalog/transfer';
 import { openCatalogProfile } from '../../../src/lib/catalog/workspace';
-import type { Item, Location } from '../../../src/lib/domain/notes';
+import {
+  MAX_SOURCE,
+  type Item,
+  type Location,
+} from '../../../src/lib/domain/notes';
 import { utf8Bytes } from '../../../src/lib/domain/utf8';
 import { WorkspaceController } from '../../../src/lib/workspace/controller';
-import { uuid } from '../../performance/catalog/workload';
+import { params, uuid, workload } from '../../performance/catalog/workload';
 
 const database = 'scratchtree-synthetic-catalog-tree-move';
 const profile = { kind: 'local' } as const;
@@ -56,7 +60,30 @@ function sameOrder(
   );
 }
 
-function treeFixture(total: number, descendants: number, crossRoot: boolean) {
+function treeFixture(
+  total: number,
+  descendants: number,
+  crossRoot: boolean,
+  bytes?: number,
+) {
+  // Keep a maximum-sized note inside the moving subtree. Distribute all
+  // remaining bytes deterministically so each independent audit can regenerate
+  // a single exact source without retaining the whole fixture in memory.
+  const large = firstDescendant + descendants - 1;
+  function savedText(n: number) {
+    const text = `## Synthetic tree move ${n}\r\n\r\n> **雪** 🧭\r\n\r\n~~~txt\r\n  sample  \r\n~~~\r\n`;
+    if (!bytes) return text;
+    const max = MAX_SOURCE;
+    const offset = n < large ? n : n - 1;
+    const length =
+      n === large
+        ? max
+        : Math.floor((bytes - max) / (total - 1)) +
+          Number(offset < (bytes - max) % (total - 1));
+    const rest = length - utf8Bytes(text);
+    const line = 'Verify the saved Markdown after moving this tree.\r\n';
+    return text + line.repeat(Math.ceil(rest / line.length)).slice(0, rest);
+  }
   const firstBackground = firstDescendant + descendants;
   const trashItems = crossRoot ? descendants : 0;
   const firstTrash = total - trashItems;
@@ -125,7 +152,7 @@ function treeFixture(total: number, descendants: number, crossRoot: boolean) {
       kind: children(n, false).length ? 'tree' : 'note',
       parentId: parentId === null ? null : uuid(parentId),
       position,
-      markdown: `## Synthetic tree move ${n}\r\n\r\n> **雪** 🧭\r\n\r\n~~~txt\r\n  sample  \r\n~~~\r\n`,
+      markdown: savedText(n),
       createdAt: createdAt + n,
       updatedAt: isTrashRoot ? deletedAt : createdAt + n + 1,
       deletedAt: isTrashRoot ? deletedAt : null,
@@ -158,12 +185,38 @@ function treeFixture(total: number, descendants: number, crossRoot: boolean) {
 }
 
 export async function auditTreeMove(
-  total: number,
-  descendants: number,
+  options:
+    | { scale: 100 | 1024 }
+    | { total: number; descendants: number; crossRoot: boolean },
   step: <T>(label: string, work: () => Promise<T>) => Promise<T>,
-  crossRoot = false,
 ) {
-  const fixture = treeFixture(total, descendants, crossRoot);
+  const { total, descendants, crossRoot, dimensions, extra } = (() => {
+    if (!('scale' in options))
+      return { ...options, dimensions: undefined, extra: undefined };
+    const dimensions = params(options.scale);
+    return {
+      total: dimensions.N,
+      descendants: dimensions.W,
+      crossRoot: true,
+      dimensions,
+      extra: workload(options.scale, createdAt + 1_000_000),
+    };
+  })();
+  const branchDraft = {
+    key: uuid(firstDescendant),
+    markdown: 'Unsubmitted draft 雪',
+    revision: 2,
+    updatedAt: createdAt + 1000000,
+  };
+  async function* drafts() {
+    if (!extra) return;
+    let first = true;
+    for await (const draft of extra.drafts) {
+      yield first ? branchDraft : draft;
+      first = false;
+    }
+  }
+  const fixture = treeFixture(total, descendants, crossRoot, dimensions?.B);
   const name = crossRoot ? database + '-root' : database;
   const seed = new CatalogDatabase(name);
   const manifest = await step('stage synthetic tree move fixture', async () => {
@@ -173,8 +226,8 @@ export async function auditTreeMove(
         profile,
         {
           items: fixture.items(),
-          drafts: [],
-          purgedIds: [],
+          drafts: drafts(),
+          purgedIds: extra?.purgedIds ?? [],
           undoDeleteIds: [],
         },
         null,
@@ -183,6 +236,13 @@ export async function auditTreeMove(
       seed.close();
     }
   });
+  if (dimensions)
+    check(
+      manifest.bytes === dimensions.B &&
+        manifest.drafts === dimensions.F &&
+        manifest.purges === dimensions.N,
+      'Wrong full tree dimensions',
+    );
   const { epoch } = manifest;
   const key = (n: number): [string, string] => [epoch, exactKey(uuid(n))];
   const trashIds = fixture.trashRoots.map(uuid);
@@ -237,6 +297,24 @@ export async function auditTreeMove(
       sameOrder(trashOrder, epoch, 'root:trash', trashIds),
       'Trash order changed',
     );
+    if (dimensions) {
+      check(
+        equalRows(await db.drafts.get([epoch, branchDraft.key]), {
+          ...branchDraft,
+          epoch,
+        }),
+        'The moved branch lost its draft',
+      );
+      check(
+        active.drafts === dimensions.F &&
+          active.purges === dimensions.N &&
+          (await db.drafts.where('epoch').equals(epoch).count()) ===
+            dimensions.F &&
+          (await db.tombstones.where('epoch').equals(epoch).count()) ===
+            dimensions.N,
+        'Private draft or permanent deletion counts changed',
+      );
+    }
     // Verify each affected sibling group, every descendant, and every retained
     // Trash entry. Use bounded exact-key reads even when the library is larger.
     async function verifyBatch(ids: number[]) {
@@ -470,6 +548,8 @@ export async function auditTreeMove(
     descendants,
     fanOut,
     bytes: manifest.bytes,
+    drafts: manifest.drafts,
+    purges: manifest.purges,
     proofRows,
     receiptBytes,
     ...(crossRoot && {

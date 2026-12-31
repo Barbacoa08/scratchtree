@@ -131,18 +131,30 @@ function fixture(
 
 async function audit(
   size: 'tiny' | 'initial' | 'long-term',
-  mode: 'operators' | 'retention' | 'requests' | 'tree' | 'tree-root',
+  mode:
+    | 'operators'
+    | 'retention'
+    | 'requests'
+    | 'tree'
+    | 'tree-root'
+    | 'tree-root-full',
 ) {
   if (mode === 'requests') return auditRequests();
+  const scale = size === 'initial' ? 100 : 1024;
+  if (mode === 'tree-root-full') {
+    if (size === 'tiny') throw Error('Choose initial or long-term.');
+    return auditTreeMove({ scale }, step);
+  }
   const {
     N: total,
     W: width,
     F: draftCount,
-  } = size === 'tiny'
-    ? { N: 512, W: 40, F: 100 }
-    : params(size === 'initial' ? 100 : 1024);
+  } = size === 'tiny' ? { N: 512, W: 40, F: 100 } : params(scale);
   if (mode === 'tree' || mode === 'tree-root')
-    return auditTreeMove(total, width, step, mode === 'tree-root');
+    return auditTreeMove(
+      { total, descendants: width, crossRoot: mode === 'tree-root' },
+      step,
+    );
   const depth = size === 'tiny' ? 64 : size === 'initial' ? 1024 : 2048;
   const fixtureData = fixture(total, width, depth, draftCount);
   const db = new CatalogDatabase(name);

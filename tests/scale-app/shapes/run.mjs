@@ -1,15 +1,24 @@
+import { deadline } from '../integrated/resources.ts';
 import { chromium, webkit } from '@playwright/test';
 import { build } from 'vite';
 import { execFileSync, spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { mkdirSync, mkdtempSync, rmSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, rmSync, statfsSync, writeSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const [size, mode, engine = 'chromium'] = process.argv.slice(2);
 if (
   !['tiny', 'initial', 'long-term'].includes(size) ||
-  !['operators', 'retention', 'requests', 'tree', 'tree-root'].includes(mode) ||
+  ![
+    'operators',
+    'retention',
+    'requests',
+    'tree',
+    'tree-root',
+    'tree-root-full',
+  ].includes(mode) ||
+  (mode === 'tree-root-full' && size === 'tiny') ||
   !['chromium', 'webkit'].includes(engine)
 )
   throw Error(
@@ -35,27 +44,20 @@ const files = new Map(
 );
 const evidence = resolve('.projects/scale/shapes');
 mkdirSync(evidence, { recursive: true });
-const dir = mkdtempSync(resolve(evidence, 'browser-'));
+const full = mode === 'tree-root-full';
+const budgetKiB = full ? 4200 * 1024 : 950 * 1024;
+function freeBytes() {
+  const { bavail, bsize } = statfsSync(evidence, { bigint: true });
+  return bavail * bsize;
+}
+if (full && freeBytes() < 12_500_000_000n)
+  throw Error('Full tree checks require at least 12.5 GB free.');
 const port = process.env.SCRATCHTREE_SHAPES_PORT ?? '4674';
 if (!/^\d{1,5}$/.test(port) || Number(port) > 65535 || Number(port) === 0)
   throw Error('SCRATCHTREE_SHAPES_PORT must be a valid port.');
 const origin = 'http://127.0.0.1:' + port;
 const hash = createHash('sha256');
 for (const [path, bytes] of files) hash.update(path).update('\0').update(bytes);
-console.info(
-  JSON.stringify({
-    engine,
-    size,
-    mode,
-    origin,
-    storage: dir,
-    bundle: hash.digest('hex'),
-    head: execFileSync('git', ['rev-parse', 'HEAD'], {
-      encoding: 'utf8',
-    }).trim(),
-  }),
-);
-
 const browser = engine === 'webkit' ? webkit : chromium;
 /** @type {import('@playwright/test').BrowserContext | undefined} */
 let context;
@@ -64,11 +66,23 @@ let peakBrowserRSSKiB = 0;
 let exceeded = false;
 function sample() {
   // LevelDB compaction may remove a file between du's readdir and stat.
-  const disk = spawnSync('du', ['-sk', dir], { encoding: 'utf8' });
+  const measure = () =>
+    spawnSync('du', ['-sk', dir], { encoding: 'utf8', timeout: 5000 });
+  let disk = measure();
+  if (disk.status !== 0) disk = measure();
+  if (disk.status !== 0)
+    throw disk.error ?? Error('Could not measure browser profile.');
   const diskKiB = parseInt(disk.stdout, 10);
-  if (Number.isFinite(diskKiB)) peakKiB = Math.max(peakKiB, diskKiB);
+  if (!Number.isFinite(diskKiB)) throw Error('Invalid disk usage sample.');
+  peakKiB = Math.max(peakKiB, diskKiB);
+  if (diskKiB > budgetKiB || (full && freeBytes() < 8_250_000_000n)) {
+    exceeded = true;
+    throw Error('Stopping at the storage safety limit.');
+  }
   const ps = execFileSync('ps', ['-axo', 'pid=,ppid=,rss=,command='], {
     encoding: 'utf8',
+    timeout: 5000,
+    maxBuffer: 4 * 1024 * 1024,
   });
   const processes = ps
     .trim()
@@ -92,21 +106,10 @@ function sample() {
     0,
   );
   peakBrowserRSSKiB = Math.max(rss, peakBrowserRSSKiB);
-  if (diskKiB > 950 * 1024 && !exceeded) {
-    exceeded = true;
-    console.error('Stopping before the 1 GiB storage budget.');
-    void context?.close().catch(() => {});
-  }
 }
 
-let monitor;
-try {
-  context = await browser.launchPersistentContext(dir, {
-    headless: true,
-    serviceWorkers: 'block',
-    ...(engine === 'chromium' && { args: ['--disable-background-networking'] }),
-  });
-  monitor = setInterval(sample, 1000);
+/** @param {import('@playwright/test').BrowserContext} context */
+async function run(context) {
   await context.route('**/*', (route) => {
     const url = new URL(route.request().url());
     if (url.origin !== origin) return route.abort();
@@ -126,23 +129,99 @@ try {
   await page.waitForFunction(() => typeof window.shapeAudit === 'function');
   const input = {
     size: /** @type {'tiny' | 'initial' | 'long-term'} */ (size),
-    mode: /** @type {'operators' | 'retention' | 'requests' | 'tree' | 'tree-root'} */ (
+    mode: /** @type {'operators' | 'retention' | 'requests' | 'tree' | 'tree-root' | 'tree-root-full'} */ (
       mode
     ),
   };
-  const result = await page.evaluate(
+  return page.evaluate(
     ({ size, mode }) => window.shapeAudit(size, mode),
     input,
   );
+}
+
+let monitor;
+let timeout;
+const head = execFileSync('git', ['rev-parse', 'HEAD'], {
+  encoding: 'utf8',
+  timeout: 5000,
+}).trim();
+const signals = ['SIGINT', 'SIGTERM', 'SIGHUP'];
+const interrupted = new AbortController();
+/** @param {NodeJS.Signals} signal */
+function stop(signal) {
+  interrupted.abort(Error('Tree check interrupted by ' + signal + '.'));
+}
+const dir = mkdtempSync(resolve(evidence, 'browser-'));
+try {
+  for (const signal of signals) process.on(signal, stop);
+  console.info(
+    JSON.stringify({
+      engine,
+      size,
+      mode,
+      origin,
+      storage: dir,
+      bundle: hash.digest('hex'),
+      head,
+    }),
+  );
+
+  context = await browser.launchPersistentContext(dir, {
+    headless: true,
+    handleSIGINT: false,
+    handleSIGTERM: false,
+    handleSIGHUP: false,
+    serviceWorkers: 'block',
+    ...(engine === 'chromium' && { args: ['--disable-background-networking'] }),
+  });
+  // Use one shutdown path for a test failure, resource limit, and timeout.
+  interrupted.signal.throwIfAborted();
+  const guard = new Promise((_, reject) => {
+    interrupted.signal.addEventListener(
+      'abort',
+      () => reject(interrupted.signal.reason),
+      { once: true },
+    );
+    timeout = setTimeout(
+      () => reject(Error('Tree check exceeded 20 minutes.')),
+      20 * 60_000,
+    );
+    monitor = setInterval(() => {
+      try {
+        sample();
+      } catch (error) {
+        reject(error);
+      }
+    }, 1000);
+  });
+  const result = await Promise.race([run(context), guard]);
   sample();
-  if (exceeded)
-    throw Error('The disposable profile exceeded its disk threshold.');
   console.info(JSON.stringify({ ...result, peakKiB, peakBrowserRSSKiB }));
+} catch (error) {
+  console.error(error);
+  process.exitCode = 1;
 } finally {
   clearInterval(monitor);
-  if (context) await context.close();
-  rmSync(dir, { recursive: true, force: true });
-  console.info(
-    JSON.stringify({ peakKiB, peakBrowserRSSKiB, disposed: true, exceeded }),
-  );
+  clearTimeout(timeout);
+  let disposed = false;
+  try {
+    if (context)
+      await deadline('Closing the disposable browser', 40_000, context.close());
+    rmSync(dir, { recursive: true, force: true, maxRetries: 3 });
+    disposed = true;
+  } catch (error) {
+    console.error('Could not clean up the disposable browser.', error);
+  } finally {
+    for (const signal of signals) process.off(signal, stop);
+    if (interrupted.signal.aborted) process.exitCode = 1;
+    console.info(
+      JSON.stringify({ peakKiB, peakBrowserRSSKiB, disposed, exceeded }),
+    );
+  }
+  if (!disposed) {
+    // Preserve a profile if shutdown was uncertain. Playwright's process exit
+    // hook can close a stalled browser. Flush the retained path before exit.
+    writeSync(2, JSON.stringify({ disposed, disposablePath: dir }) + '\n');
+    process.exit(1);
+  }
 }
