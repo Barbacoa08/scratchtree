@@ -7,14 +7,16 @@ import {
   activationId,
   resolutionId,
 } from './cloud-activation';
-import { libraryIdForUser } from '../sync/intents';
+import { canonicalJson, digest, libraryIdForUser } from '../sync/intents';
 import type { CatalogStorage, Slot } from './cloud-dexie';
 import {
   CATALOG_SLOT_BYTES,
   catalogSlotKey,
   catalogSlotId,
   privateCatalogRow,
+  validateCatalogSlot,
 } from './cloud-head';
+import { validateCloudReceipt } from './cloud-release';
 import { cloudConfiguration } from '../sync/configuration';
 import { CHUNK_BYTES, validCatalogAccount } from './cloud-protocol';
 import {
@@ -79,9 +81,9 @@ export function catalogStorage(access: Access): CatalogStorage & {
     method: 'GET' | 'POST' | 'DELETE' | 'HEAD',
     bytes?: Uint8Array,
     cleanup?: AbortSignal,
-    purpose?: 'transfer',
+    purpose?: 'transfer' | 'release',
   ) {
-    const coordinated = purpose === 'transfer';
+    const coordinated = purpose !== undefined;
     if (table === 'libraries')
       check(method === 'GET' && key === (await legacyKey));
     else if (coordinated) {
@@ -136,17 +138,11 @@ export function catalogStorage(access: Access): CatalogStorage & {
     }
     try {
       check(!res.redirected && (!res.url || res.url === endpoint));
-      if (table === 'libraries' && !coordinated) {
-        // Unprepared stations must never adopt a V8 library.
-        if (res.status === 200) throw new LegacyLibraryPresent();
-        check(
-          res.status === 404 &&
-            !res.headers.has('content-range') &&
-            !res.headers.has('link'),
-        );
-        return null;
-      }
-      if (coordinated || (table === 'catalogSlots' && method === 'GET'))
+      if (
+        coordinated ||
+        table === 'libraries' ||
+        (table === 'catalogSlots' && method === 'GET')
+      )
         check(!res.headers.has('content-range') && !res.headers.has('link'));
       if (res.status === 404 && method !== 'POST') return null;
       if (method === 'HEAD') {
@@ -163,16 +159,63 @@ export function catalogStorage(access: Access): CatalogStorage & {
           : CATALOG_SLOT_BYTES,
         signal,
       );
-      const row = JSON.parse(
-        new TextDecoder('utf-8', { fatal: true }).decode(raw),
-      );
-      return privateCatalogRow(row, key, account);
+      try {
+        const row = JSON.parse(
+          new TextDecoder('utf-8', { fatal: true }).decode(raw),
+        );
+        return privateCatalogRow(row, key, account);
+      } catch (failure) {
+        if ((table === 'libraries' && !coordinated) || purpose === 'release')
+          throw new LegacyLibraryPresent();
+        throw failure;
+      }
     } finally {
       if (res.body && !res.bodyUsed) void res.body.cancel().catch(() => {});
     }
   }
-  function transferRow(table: 'catalogSlots' | 'libraries', id: string) {
+  function transferRow(
+    table: 'catalogSlots' | 'libraries',
+    id: string,
+  ): Promise<unknown> {
     return call(table, id, 'GET', undefined, undefined, 'transfer');
+  }
+  async function releasedSeed(namespace: string, pointer: unknown) {
+    const prepared = preparationId(namespace);
+    const released = resolutionId(namespace);
+    // Classify only the response data. An outage or expired credential
+    // during discovery must retain the ordinary retry path.
+    const read = (id: string): Promise<unknown> =>
+      call('catalogSlots', id, 'GET', undefined, undefined, 'release');
+    const preparation = await read(prepared);
+    try {
+      validateCloudReceipt(preparation, url, prepared);
+      check(
+        canonicalJson(pointer) ===
+          canonicalJson({ id: namespace, epoch: preparation.epoch }),
+      );
+    } catch {
+      throw new LegacyLibraryPresent();
+    }
+    const release = await read(released);
+    if (release === null) throw new LegacyLibraryPresent();
+    for (const id of [readinessId(namespace), activationId(namespace)])
+      if ((await read(id)) !== null) throw new LegacyLibraryPresent();
+    const first = catalogSlotId(namespace, 1);
+    const seed = await read(first);
+    try {
+      validateCloudReceipt(release, url, released);
+      check(
+        canonicalJson(release) ===
+          canonicalJson({ ...preparation, id: released }),
+      );
+      validateCatalogSlot(seed, first, 1, account);
+      check(seed.sources.every((source) => source === seed.head.id));
+    } catch {
+      throw new LegacyLibraryPresent();
+    }
+    if ((await digest(seed)) !== preparation.seed)
+      throw new LegacyLibraryPresent();
+    return seed;
   }
   return {
     readControl: (id) => transferRow('catalogSlots', id),
@@ -182,9 +225,10 @@ export function catalogStorage(access: Access): CatalogStorage & {
         (await stationActivation(access.station, account, url));
       if (!pin) {
         const namespace = await legacyKey;
-        await call('libraries', namespace, 'GET');
-        // A hidden pointer must not admit a third station, including while
-        // the first upload is still awaiting review or after withdrawal.
+        const pointer = await call('libraries', namespace, 'GET');
+        if (pointer !== null) return releasedSeed(namespace, pointer);
+        // A hidden pointer cannot authorize a transfer. Any transfer control
+        // also blocks ordinary head discovery while the pointer is hidden.
         for (const id of controlIds(namespace)) {
           if ((await transferRow('catalogSlots', id)) !== null)
             throw new LegacyLibraryPresent();

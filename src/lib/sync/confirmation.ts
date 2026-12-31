@@ -274,6 +274,8 @@ function placement(
 }
 export interface RemoteReadOptions {
   databaseUrl: string;
+  // A migration of the private library must never absorb shared realm rows.
+  privateAccount?: string;
   token: string;
   fetch?: typeof fetch;
   signal?: AbortSignal;
@@ -444,7 +446,19 @@ export async function readRemoteEpochRows(
     throw new ConfirmationResponseError('Invalid server library.');
   if (values.some((value) => !record(value) || value.epoch !== epoch))
     throw new ConfirmationResponseError('Invalid server epoch filter.');
-  return values.map(applicationFields);
+  return values.map((value) => scopedFields(value, options));
+}
+
+function scopedFields(value: unknown, options: RemoteReadOptions) {
+  const account = options.privateAccount;
+  if (
+    account !== undefined &&
+    (!record(value) ||
+      value.realmId !== account ||
+      (Object.hasOwn(value, 'owner') && value.owner !== account))
+  )
+    throw new ConfirmationResponseError('Expected private account data.');
+  return applicationFields(value);
 }
 
 function validated<T>(read: () => T): T {
@@ -465,8 +479,9 @@ export async function readRemoteLibrary(
 ): Promise<
   RemoteLibrary & { shared: SharedEnvelope; notices: ProjectionNotice[] }
 > {
-  const pointer = applicationFields(
+  const pointer = scopedFields(
     await readRemoteRow(options, 'libraries', options.libraryId),
+    options,
   );
   if (
     !record(pointer) ||
@@ -482,7 +497,7 @@ export async function readRemoteLibrary(
   for (const table of ['notes', 'orders', 'purges'] as const)
     rows.push(await readRemoteEpochRows(options, table, epoch));
   const groupRow = await readRemoteRow(options, 'libraries', groupRowId(epoch));
-  const metadata = groupRow && applicationFields(groupRow);
+  const metadata = groupRow && scopedFields(groupRow, options);
   // projectLibrary checks every raw field before any checked cast below can escape.
   const projected = validated(() =>
     projectLibrary(
@@ -503,8 +518,9 @@ export async function readRemoteLibrary(
       device: { drafts: [], undoDeleteIds: [], recovery: [] },
     }),
   );
-  const after = applicationFields(
+  const after = scopedFields(
     await readRemoteRow(options, 'libraries', options.libraryId),
+    options,
   );
   if (!equal(pointer, after))
     throw new Error('The server library changed during confirmation.');

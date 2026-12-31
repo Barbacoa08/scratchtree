@@ -2,6 +2,7 @@ import { test, expect, vi } from 'vitest';
 import type { CatalogDatabase } from '../../src/lib/catalog/database';
 import {
   preparationFor,
+  preparationId,
   readinessFor,
   stationKey,
   activationId,
@@ -115,11 +116,11 @@ test('a prepared station rechecks authority on warm heads even after seed blocks
   await expect(f.port.head()).rejects.toThrow();
   await expect(f.store.authority()).rejects.toThrow();
 });
-test('a cloud receipt alone never admits an unprepared station', async () => {
+test('a paired release never admits a profile without its station pin', async () => {
   const f = await fixture();
   f.get.mockResolvedValue(undefined);
   await expect(f.port.head()).rejects.toThrow('earlier sync format');
-  expect(f.reads).toEqual([f.namespace]);
+  expect(f.reads).toEqual([f.namespace, preparationId(f.namespace)]);
 });
 test('a missing, changed, or redirected source, activation, or seed holds the prepared station', async () => {
   const f = await fixture();

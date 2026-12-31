@@ -2,6 +2,7 @@ import { uuid } from '../domain/validation';
 import { canonicalJson, digest, libraryIdForUser } from '../sync/intents';
 import type { CatalogDatabase } from './database';
 import { catalogSlotId, validateCatalogSlot } from './cloud-head';
+import { validateCloudReceipt, type CloudReceipt } from './cloud-release';
 import { check, fields } from './transfer-validation';
 
 // Only the two explicitly prepared stations have this pin. The first slot
@@ -86,6 +87,7 @@ export function validateActivation(
 
 export type UpgradeControl =
   | Activation
+  | CloudReceipt
   | ReturnType<typeof preparationFor>
   | {
       id: string;
@@ -115,6 +117,12 @@ export function validateUpgradeControl(
   issuer: string,
   namespace: string,
 ) {
+  if ('mode' in row) {
+    check(
+      row.id === preparationId(namespace) || row.id === resolutionId(namespace),
+    );
+    return validateCloudReceipt(row, issuer, row.id);
+  }
   if (row.id === activationId(namespace))
     return validateActivation(row, issuer, namespace);
   if (row.id === readinessId(namespace))
