@@ -121,6 +121,29 @@ function portable(value: unknown): void {
   for (const child of Object.values(value)) portable(child);
 }
 
+// Account for every exact identity and portable record before deciding
+// whether a reviewed batch can join the ordinary recovery archive.
+export class RecoveryValidation {
+  private ids = new Set<string>();
+  private bytes = 0;
+
+  accept(record: RecoveryRecord) {
+    const text = encodeCloudBackup({
+      library: { items: [], purgedIds: [] },
+      device: { drafts: [], undoDeleteIds: [], recovery: [record] },
+    });
+    portable(record);
+    unique(this.ids, record.id);
+    const size = utf8Bytes(text);
+    this.bytes += size;
+    return size;
+  }
+
+  get fits() {
+    return this.bytes <= MAX_METADATA;
+  }
+}
+
 /** Keep the relationship graph and counters, never the note or draft text. */
 export class TransferValidation {
   readonly counts: Counts = {
@@ -134,8 +157,7 @@ export class TransferValidation {
   private edges = new Map<string, Edge>();
   private identities = new Set<string>();
   private draftKeys = new Set<string>();
-  private recoveryIds = new Set<string>();
-  private recoveryBytes = 0;
+  private recovery = new RecoveryValidation();
   private phase = 0;
   constructor(readonly metadata: Metadata) {
     check(
@@ -241,22 +263,11 @@ export class TransferValidation {
         check(integer(row[2]) && ++this.counts.purges <= LIMITS.purges);
         unique(this.identities, exactKey(row[1]));
         break;
-      case 'recovery': {
-        // Each recovery object keeps the current portable V8 policy, including
-        // validation of its independent snapshot and scoped draft references.
-        const record = row[1];
-        const text = encodeCloudBackup({
-          library: { items: [], purgedIds: [] },
-          device: { drafts: [], undoDeleteIds: [], recovery: [record] },
-        });
-        portable(record);
-        size = utf8Bytes(text);
-        this.recoveryBytes += size;
-        check(this.recoveryBytes <= MAX_METADATA);
-        unique(this.recoveryIds, record.id);
+      case 'recovery':
+        size = this.recovery.accept(row[1]);
+        check(this.recovery.fits);
         this.counts.recovery++;
         break;
-      }
     }
     check(
       this.counts.bytes + this.counts.draftBytes <= LIMITS.bytes,

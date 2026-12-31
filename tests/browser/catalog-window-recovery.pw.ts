@@ -35,6 +35,9 @@ test('an interrupted capture can be reviewed, archived, and reopened after closi
   const result = await fresh.evaluate(() => window.full.recovery());
   expect(result.holds).toHaveLength(0);
   expect(result.recovery).toHaveLength(1);
+  await expect(
+    fresh.evaluate(() => window.recoveryProbe.interruptedFile()),
+  ).rejects.toThrow(/No interrupted work/);
   expect(result.recovery[0].record).toMatchObject({
     kind: 'source',
     markdown: 'hold 1 雪\r\n',
@@ -348,4 +351,150 @@ test('an outdated recovery download cannot authorize archiving a newer hold', as
   const current = await page.evaluate(() => window.full.recovery());
   expect(current.holds).toHaveLength(2);
   expect(current.recovery).toHaveLength(0);
+});
+
+test('a full recovery archive keeps the entire interrupted batch separately across restarts and replacement', async ({
+  page,
+}) => {
+  await visit(page, '/workspace.html?recovery-' + crypto.randomUUID());
+  await page.evaluate(() => window.recoveryProbe.nearCapacity());
+  await expect(page.evaluate(() => window.full.open())).rejects.toThrow(
+    /interrupted/i,
+  );
+  await page.getByRole('button', { name: 'Prepare recovery file' }).click();
+  const [file] = await Promise.all([
+    page.waitForEvent('download'),
+    page.getByRole('link', { name: 'Download recovery file' }).click(),
+  ]);
+  const { readFile } = await import('node:fs/promises');
+  const { bound, holds, recovery } = JSON.parse(
+    await readFile(await file.path(), 'utf8'),
+  );
+  expect(recovery).toHaveLength(31);
+  expect(holds).toHaveLength(2);
+  expect(holds[0].queuedAt).toBeDefined();
+  expect(Buffer.byteLength(holds[0].command.change.request.markdown)).toBe(
+    1024 * 1024,
+  );
+  const expected = {
+    format: 'scratchtree-interrupted-archive',
+    version: 1,
+    entries: holds.map((hold: unknown) => ({ bound, hold })),
+  };
+  await page.getByRole('checkbox', { name: /saved and checked/ }).check();
+  await page.getByRole('button', { name: 'Archive and open notes' }).click();
+  await expect(
+    page.getByRole('textbox', { name: 'New note Markdown' }),
+  ).toBeEditable();
+  await page.reload();
+  expect(await page.evaluate(() => window.full.open())).toMatchObject({
+    epoch: bound.epoch,
+    revision: bound.revision + 1,
+    sequence: bound.sequence,
+    recovery: 31,
+    pending: 0,
+  });
+  expect(
+    await page.evaluate(() => window.recoveryProbe.afterArchive()),
+  ).toMatchObject({
+    holds: [],
+    count: 31,
+    preserved: true,
+    available: true,
+  });
+  expect(await page.evaluate(() => window.full.state().snapshot)).toMatchObject(
+    {
+      items: [{ markdown: 'saved' }],
+      drafts: [{ markdown: 'newer draft', revision: 5 }],
+    },
+  );
+  await expect(
+    page.evaluate(() => window.recoveryProbe.interruptedFile(true)),
+  ).rejects.toThrow(/changed/);
+  expect(
+    await page.evaluate(() => window.recoveryProbe.interruptedFile()),
+  ).toEqual(expected);
+  await page.reload();
+  expect(await page.evaluate(() => window.recoveryProbe.replace())).toBe(31);
+  await page.reload();
+  expect(await page.evaluate(() => window.full.open())).toMatchObject({
+    recovery: 0,
+    items: 0,
+  });
+  expect(
+    await page.evaluate(() => window.recoveryProbe.afterArchive()),
+  ).toMatchObject({ available: true });
+  expect(
+    await page.evaluate(() => window.recoveryProbe.interruptedFile()),
+  ).toEqual(expected);
+});
+
+for (const [fault, error] of [
+  ['duplicate', /duplicate/i],
+  ['receipt', /inconsistent/i],
+  ['malformed', /inconsistent/i],
+  ['invalid archive', /invalid/i],
+  ['stale', /changed/i],
+  ['quota', /quota/i],
+] as const) {
+  test(`a near-capacity archive preserves all interrupted work on ${fault} failure`, async ({
+    page,
+  }) => {
+    await visit(page, '/workspace.html?recovery-' + crypto.randomUUID());
+    const result = await page.evaluate(async (fault) => {
+      const probe = window.recoveryProbe;
+      if (fault === 'quota' || fault === 'stale') {
+        await probe.nearCapacity();
+        return probe.rejectedBatch(fault);
+      }
+      await probe.nearCapacity(fault);
+      return probe.rejectedBatch();
+    }, fault);
+    expect(result).toEqual({
+      error: expect.stringMatching(error),
+      writes: fault === 'quota' ? 2 : 0,
+      available: false,
+      preserved: true,
+    });
+  });
+}
+
+test('an append during a separate recovery export rejects the partial result', async ({
+  page,
+}) => {
+  await visit(page, '/workspace.html?recovery-' + crypto.randomUUID());
+  await page.evaluate(async () => {
+    await window.recoveryProbe.nearCapacity();
+    await window.full.archiveInterrupted(await window.full.recovery());
+  });
+  await expect(
+    page.evaluate(() => window.recoveryProbe.appendDuringExport()),
+  ).rejects.toThrow(/interrupted work changed/i);
+  expect(
+    await page.evaluate(
+      async () => (await window.recoveryProbe.interruptedFile()).entries.length,
+    ),
+  ).toBe(3);
+});
+test('archiving a later small hold rejects a separately archived identity', async ({
+  page,
+}) => {
+  await visit(page, '/workspace.html?recovery-' + crypto.randomUUID());
+  const before = await page.evaluate(async () => {
+    await window.recoveryProbe.nearCapacity();
+    await window.full.archiveInterrupted(await window.full.recovery());
+    return window.recoveryProbe.interruptedFile();
+  });
+  await page.evaluate(() => window.recoveryProbe.reserveReusedId());
+  expect(
+    await page.evaluate(() => window.recoveryProbe.rejectedBatch()),
+  ).toEqual({
+    error: expect.stringMatching(/duplicate/i),
+    writes: 0,
+    available: true,
+    preserved: true,
+  });
+  expect(
+    await page.evaluate(() => window.recoveryProbe.interruptedFile()),
+  ).toEqual(before);
 });
