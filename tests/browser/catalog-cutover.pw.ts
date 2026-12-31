@@ -350,6 +350,27 @@ test('only the two reviewed stations can activate the seed and a terminal withdr
     await table.put({ ...ledger, replacing: true });
     await fails(lead.withdraw(peer.confirm), 'pending peer work');
     await table.put(ledger);
+    // Losing the baseline after the first proof but before the final
+    // insertion check must leave a reversible transfer reversible.
+    let confirmations = 0;
+    await fails(
+      lead.openEditors(async (...args) => {
+        if (++confirmations === 2)
+          await table.delete('catalog-account-v1:' + active.id + ':0');
+        return peer.confirm(...args);
+      }),
+      'peer baseline changed before insertion',
+      'Incomplete catalog journal.',
+    );
+    if (confirmations !== 2 || f.keys().includes('r1'))
+      throw Error('Expected an interrupted final check without a decision.');
+    await fails(
+      lead.openEditors(peer.confirm),
+      'missing peer baseline',
+      'Incomplete catalog journal.',
+    );
+    await fails(f.admit(a), 'lead after final check failure');
+    await fails(f.admit(b), 'peer after final check failure');
     f.loseReply('r1');
     await fails(lead.withdraw(peer.confirm), 'withdrawal', 'Lost reply');
     await lead.withdraw(peer.confirm);
@@ -430,9 +451,53 @@ test('restarted editors confirm an edit after the original transfer blocks retir
     if (join.status !== 'merge') throw Error('Expected review');
     await b.seed(seed.head, join.review);
     await b.seed(seed.head);
+    const blockKey = 'catalog-account-v1:' + seed.head.id + ':0';
+    async function withDamagedSeed(
+      station: typeof left,
+      damage: 'missing' | 'changed',
+      attempt: () => Promise<unknown>,
+    ) {
+      const blocks = station.db.table<
+        { key: string; bytes: Uint8Array },
+        string
+      >('manifest');
+      const saved = await blocks.get(blockKey);
+      if (!saved?.bytes.length) throw Error('Missing fixture block');
+      if (damage === 'missing') await blocks.delete(blockKey);
+      else {
+        const changed = structuredClone(saved);
+        changed.bytes[0] ^= 1;
+        await blocks.put(changed);
+      }
+      const before = f.keys().join();
+      const failure = await attempt().then(
+        () => '',
+        (error) => String(error),
+      );
+      const expected =
+        damage === 'missing'
+          ? 'Incomplete catalog journal.'
+          : 'Invalid catalog block.';
+      if (!failure.includes(expected))
+        throw Error('Expected local seed refusal, got ' + failure);
+      if (before !== f.keys().join())
+        throw Error('Unexpected publication during refusal');
+      await f.admit(station).then(
+        () => {
+          throw Error('Editor opened with damaged baseline');
+        },
+        () => {},
+      );
+      // Only the synthetic test restores the exact pre-fault block.
+      await blocks.put(saved);
+    }
+    await withDamagedSeed(left, 'missing', () => a.ready());
     await a.ready();
     await b.ready();
+    await withDamagedSeed(right, 'changed', () => a.activate(b.confirm));
     const active = await a.activate(b.confirm);
+    await withDamagedSeed(right, 'missing', () => a.openEditors(b.confirm));
+    await withDamagedSeed(left, 'changed', () => a.openEditors(b.confirm));
     f.delay('r1');
     const late = await a.openEditors(b.confirm).then(
       () => '',
@@ -479,6 +544,7 @@ test('restarted editors confirm an edit after the original transfer blocks retir
       left.db.close();
       await left.db.open();
       const resumed = await f.upgrade(left, x);
+      await withDamagedSeed(left, 'changed', () => resumed.admitEditor());
       await resumed.admitEditor();
       await f.admit(left);
     });

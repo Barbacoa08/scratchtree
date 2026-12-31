@@ -326,7 +326,10 @@ export async function upgradeStation(
 
   // This read never changes the local pin. In particular a timed-out SDK
   // insertion cannot complete a pin after its owner has stopped waiting.
-  async function review(attempt: AbortSignal): Promise<Activation> {
+  async function review(
+    attempt: AbortSignal,
+    phase: Phase | 'ready' = 'ready',
+  ): Promise<Activation> {
     check(own === (await stationId(db, false)));
     check(equal(await read(preparation.id, attempt), preparation));
     const raw = await read(first, attempt);
@@ -341,6 +344,14 @@ export async function upgradeStation(
       checkpoint,
       view,
     );
+    // A valid remote copy and matching head do not prove this device can
+    // load its merge base once another editor retires the initial blocks.
+    // Withdrawal instead returns to the unchanged V8 copies.
+    if (phase !== 'withdraw' && phase !== 'withdrawn') {
+      current(attempt);
+      await stored(db, head);
+      current(attempt);
+    }
     await verifyNoAbandonedUploads(db, account);
     check(equal(head, raw.head) && equal(await read(first, attempt), raw));
     const receipt = {
@@ -375,7 +386,7 @@ export async function upgradeStation(
   async function checkPhase(phase: Phase, attempt: AbortSignal) {
     if (phase === 'withdraw' || phase === 'withdrawn')
       await checkWithdrawalAllowed(db);
-    const receipt = await review(attempt);
+    const receipt = await review(attempt, phase);
     check(equal(await stationActivation(db, account, issuer), receipt));
     const peerReady = readinessFor(receipt, namespace);
     check(equal(await read(peerReady.id, attempt), peerReady));
@@ -452,12 +463,16 @@ export async function upgradeStation(
     check(own === lead);
     if ((await read(resolutionId(namespace))) === null) {
       const receipt = await both('active', relay, signal);
-      await chooseTransfer(db, evidence(receipt), 'opening', signal);
       await write(
         resolutionFor(receipt, namespace, 'open'),
         async (attempt) => {
           check(equal(receipt, await both('active', relay, attempt)));
           await unrevoked(attempt);
+          // Keep withdrawal possible until the last paired check passes.
+          // From this point an insert might succeed without a reply. The
+          // durable choice must precede enqueue and can never be reversed.
+          current(attempt);
+          await chooseTransfer(db, evidence(receipt), 'opening', attempt);
         },
       );
     }
@@ -478,6 +493,9 @@ export async function upgradeStation(
     );
     const seed = await storage().authority();
     check(seed && equal(ledger?.baseline, seed.head) && !ledger?.pending);
+    current();
+    // Admission can happen in a new process long after the paired review.
+    await stored(db, seed.head);
     current();
     await chooseTransfer(db, evidence(receipt), 'open', signal);
   }

@@ -127,8 +127,9 @@ async function insertOnce({
       const prior = await table.get(slot.id);
       current();
       if (!prior) {
-        // The guard is read-only. Cancellation stops its requests and
-        // releases the lock even when the peer cannot respond.
+        // The guard can record an irreversible local decision after its
+        // final checks. It cannot enqueue remote changes. Cancellation
+        // releases the issuer lock even when a peer cannot respond.
         await beforeInsert?.(signal);
         current();
         await table.add(slot);
