@@ -32,6 +32,7 @@ export interface PassRequest {
   account: string;
   url: string;
   consent?: JoinReview;
+  sweepAt?: number;
 }
 export type WorkerRequest =
   | { kind: 'start'; request: PassRequest }

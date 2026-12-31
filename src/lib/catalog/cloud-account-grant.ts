@@ -269,6 +269,7 @@ export function catalogGrantService(
       signal,
       current,
       setup: grant.state === 'setup',
+      serverTime: Date.parse(grant.serverTime),
       async ready(head: Head, proofCurrent: () => boolean) {
         current();
         if (grant.state !== 'setup' || head.account !== account)

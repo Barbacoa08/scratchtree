@@ -72,7 +72,11 @@ export async function prepareIncoming(
     if (priorFacts.get(fact.id) !== fact.purgedAt)
       facts.push({ ...fact, epoch, key: exactKey(fact.id) });
   }
-  for (const entry of recovery) validation.accept(['recovery', entry]);
+  try {
+    for (const entry of recovery) validation.accept(['recovery', entry]);
+  } catch (cause) {
+    throw Error('Review competing note changes.', { cause });
+  }
   const orders = validation
     .finish(epoch)
     .filter((order) => touched.has(order.owner));
@@ -107,8 +111,9 @@ export async function prepareIncoming(
       if (orders.length) await db.orders.bulkPut(orders);
       if (facts.length) await db.tombstones.bulkPut(facts);
       for (const [offset, record] of additions.entries()) {
-        check(record.kind === 'draft');
-        await db.drafts.delete([epoch, record.draftKey]);
+        check(record.kind === 'source' || record.kind === 'draft');
+        if (record.kind === 'draft')
+          await db.drafts.delete([epoch, record.draftKey]);
         await db.recovery.add({
           epoch,
           id: record.id,

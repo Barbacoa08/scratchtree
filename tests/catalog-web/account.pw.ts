@@ -53,6 +53,8 @@ function trial(origin: string) {
     denied: 0,
     grants: 0,
     failNextSlot: false,
+    beforePublisher: undefined as (() => Promise<void>) | undefined,
+    serverOffset: 0,
     slotAttempts: 0,
     parts: 0,
   };
@@ -129,7 +131,7 @@ function trial(origin: string) {
           control.setup = false;
           if (control.lostReady) return r.abort();
         }
-        const now = Date.now();
+        const now = Date.now() + control.serverOffset;
         const expired = control.setup && control.setupExpired;
         const accessUntil = new Date(
           now + (expired ? -1000 : 3600000),
@@ -202,6 +204,15 @@ function trial(origin: string) {
         const body = req.postDataJSON();
         if (url.pathname === '/sync') {
           if (
+            control.beforePublisher &&
+            body.schema?.catalogSlots &&
+            !body.changes?.length
+          ) {
+            const hook = control.beforePublisher;
+            control.beforePublisher = undefined;
+            await hook();
+          }
+          if (
             Object.keys(body.schema).some((k) =>
               /notes|items|drafts|purges|catalogParts/.test(k),
             )
@@ -271,7 +282,14 @@ function trial(origin: string) {
     expect(calls).toBe(0);
     return () => calls;
   }
-  return { install, port, unexpected, control, close: () => rows.clear() };
+  return {
+    install,
+    port,
+    unexpected,
+    control,
+    history: () => [...slots.values()],
+    close: () => rows.clear(),
+  };
 }
 test('two compiled editors publish local changes, reopen, sign out, and retain detached notes', async ({
   page,
@@ -1373,6 +1391,106 @@ test('an interrupted detached upgrade reaches a second editor and rolls back wit
     expect(cloud.unexpected).toEqual([]);
   } finally {
     await other.close();
+    cloud.close();
+  }
+});
+
+test('synced Trash waits through sign-out and catches up only with a fresh authorized clock', async ({
+  page,
+  baseURL,
+}) => {
+  test.setTimeout(85000);
+  const cloud = trial(baseURL!);
+  const text = 'A tree in Trash';
+  const head = () => cloud.port.head();
+  try {
+    const calls = await cloud.install(page);
+    await save(page, text);
+    await login(page);
+    await expect
+      .poll(async () => (await head())?.revision, { timeout: 15000 })
+      .toBe(1);
+    await expect(page.getByText('Up to date', { exact: true })).toBeVisible({
+      timeout: 15000,
+    });
+    await saved(page, text).click();
+    await page.keyboard.press('Meta+Backspace');
+    await expect(saved(page, text)).toHaveCount(0);
+    await expect
+      .poll(async () => (await head())?.revision, { timeout: 15000 })
+      .toBe(2);
+    const trashed = await head();
+    expect(trashed?.bytes).toBe(text.length);
+    await button(page, 'Sign out').click();
+    await expect(button(page, 'Sign in')).toBeVisible({ timeout: 12000 });
+    const offline = calls();
+    cloud.control.serverOffset = 181 * 86_400_000;
+    await page.reload();
+    await expect(button(page, 'Sign in')).toBeVisible();
+    expect(calls()).toBe(offline);
+    expect(await head()).toEqual(trashed);
+    cloud.control.serverOffset = 179 * 86_400_000;
+    await login(page);
+    await expect(page.getByText('Up to date', { exact: true })).toBeVisible({
+      timeout: 15000,
+    });
+    expect(await head()).toEqual(trashed);
+    cloud.control.serverOffset = 181 * 86_400_000;
+    await page.reload();
+    await expect
+      .poll(async () => (await head())?.bytes, { timeout: 30000 })
+      .toBe(0);
+    await expect(page.getByText('Up to date', { exact: true })).toBeVisible({
+      timeout: 15000,
+    });
+    expect((await head())?.revision).toBe(3);
+    expect(cloud.unexpected).toEqual([]);
+  } finally {
+    cloud.close();
+  }
+});
+
+test('a new save during SDK startup supersedes automatic cleanup before its insert', async ({
+  page,
+  baseURL,
+}) => {
+  test.setTimeout(60000);
+  const cloud = trial(baseURL!);
+  let resume!: () => void;
+  const wait = new Promise<void>((resolve) => (resume = resolve));
+  try {
+    await cloud.install(page);
+    await save(page, 'Old deleted text');
+    await login(page);
+    const confirmed = page.getByText('Up to date', { exact: true });
+    await expect(confirmed).toBeVisible({ timeout: 15000 });
+    await saved(page, 'Old deleted text').click();
+    await page.keyboard.press('Meta+Backspace');
+    await expect
+      .poll(async () => (await cloud.port.head())?.revision, { timeout: 15000 })
+      .toBe(2);
+    const previous = await cloud.port.head();
+    const attempts = cloud.control.slotAttempts;
+    cloud.control.serverOffset = 181 * 86_400_000;
+    cloud.control.beforePublisher = () => wait;
+    await page.reload();
+    await expect
+      .poll(() => !!cloud.control.beforePublisher, { timeout: 12000 })
+      .toBe(false);
+    await save(page, 'Local checkpoint during cleanup');
+    resume();
+    await expect
+      .poll(async () => (await cloud.port.head())?.revision, { timeout: 20000 })
+      .toBeGreaterThan(2);
+    // The first new revision must include the later local save before any
+    // re-evaluated cleanup can run. An empty sweep here was stale.
+    expect(cloud.history()[2]?.head.bytes).toBe(
+      previous!.bytes + 'Local checkpoint during cleanup'.length,
+    );
+    expect(cloud.control.slotAttempts).toBeGreaterThan(attempts);
+    expect(cloud.unexpected).toEqual([]);
+  } finally {
+    resume();
     cloud.close();
   }
 });

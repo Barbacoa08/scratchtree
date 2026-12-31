@@ -20,7 +20,12 @@ const requestDeadline = 30_000;
 const loginDeadline = 5 * 60_000;
 
 export interface CatalogIdentity {
-  addSlot(account: string, slot: Slot, signal: AbortSignal): Promise<void>;
+  addSlot(
+    account: string,
+    slot: Slot,
+    signal: AbortSignal,
+    beforeInsert?: () => Promise<void>,
+  ): Promise<void>;
   login: CloudLogin;
   subject(): string | null;
   token(account: string, signal: AbortSignal, force?: boolean): Promise<string>;
@@ -308,7 +313,7 @@ export async function openCatalogIdentity(
       },
     },
     subject,
-    async addSlot(account, slot, caller) {
+    async addSlot(account, slot, caller, beforeInsert) {
       const ownership = new AbortController();
       const request = budget(
         requestDeadline,
@@ -350,6 +355,7 @@ export async function openCatalogIdentity(
           credential,
           signal: request,
           check: current,
+          beforeInsert,
         });
         current();
       } finally {

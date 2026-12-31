@@ -151,7 +151,7 @@ export function dexieCatalog(
       await storage.put(key, bytes);
       // Verify after all puts, immediately before submitting the slot.
     },
-    async publish(p, bytes) {
+    async publish(p, bytes, beforeInsert) {
       check(typeof bytes === 'number' && integer(bytes) && bytes <= ALLOWANCE);
       const { previous, sources } = await plan(p);
       const revision = p.base + 1;
@@ -176,6 +176,7 @@ export function dexieCatalog(
         checked.add(key);
       }
       // The SDK can decorate its input with owner and realm metadata.
+      await beforeInsert?.();
       await storage.add(structuredClone(expected));
       const actual = await read(revision);
       check(actual, 'Publication has not been verified.');

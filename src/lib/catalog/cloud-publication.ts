@@ -18,6 +18,7 @@ interface Publication {
   credential: { token: string; expiresAt: number };
   signal: AbortSignal;
   check(): void;
+  beforeInsert?(): Promise<void>;
 }
 
 // Take the same issuer lock for publication and crash cleanup. Never open an
@@ -54,6 +55,7 @@ async function insertOnce({
   credential,
   signal: owner,
   check,
+  beforeInsert,
 }: Publication) {
   owner.throwIfAborted();
   check();
@@ -119,13 +121,15 @@ async function insertOnce({
       )
         throw unavailable();
       const table = db.table<Slot, string>('catalogSlots');
-      await db.transaction('rw', table, async () => {
+      // The issuer lock owns this disposable database. Keep the unrelated
+      // editor read outside the SDK transaction, after its initial pull.
+      const prior = await table.get(slot.id);
+      current();
+      if (!prior) {
+        await beforeInsert?.();
         current();
-        const prior = await table.get(slot.id);
-        current();
-        if (!prior) await table.add(slot);
-        current();
-      });
+        await table.add(slot);
+      }
       current();
       await cloud.sync({ purpose: 'push', wait: true });
       current();

@@ -14,6 +14,7 @@ async function run({
   account,
   url,
   consent,
+  sweepAt,
   expectedEpoch,
 }: PassRequest) {
   const db = new CatalogDatabase(name);
@@ -41,6 +42,7 @@ async function run({
     const result = await syncCatalog(db, account, port, {
       signal,
       consent,
+      sweepAt,
       expectedEpoch,
       adopt: async (commit) => {
         const allowed = await new Promise<boolean>((resolve) => {

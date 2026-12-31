@@ -278,9 +278,10 @@ export function catalogHttp({
         bytes,
       );
     },
-    async publish(proposal) {
+    async publish(proposal, _sourceBytes, beforeInsert) {
       validateProposal(proposal, account);
       const captured = { ...proposal, chunks: proposal.chunks.slice() };
+      await beforeInsert?.();
       const value = await post('publish', { proposal: captured }, readJson);
       validatePublishResult(value, captured);
       return value;

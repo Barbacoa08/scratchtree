@@ -1,3 +1,4 @@
+import { assemble, freeze, segment } from '../../src/lib/catalog/cloud-journal';
 import { test, expect } from '@playwright/test';
 import { DatabaseSync } from 'node:sqlite';
 import { installCatalogProbe } from '../fixtures/catalog-probe';
@@ -21,6 +22,8 @@ function pair(page: Page, baseURL: string | undefined, interrupt = false) {
     puts = 0,
     cut = interrupt,
     lost = false;
+  let refusePublish = false;
+  let competingWrite: (() => Promise<void>) | undefined;
   const load = async () => {
     await page.unrouteAll();
     await installCatalogProbe(page, './cloud-device.ts');
@@ -28,6 +31,15 @@ function pair(page: Page, baseURL: string | undefined, interrupt = false) {
       calls++;
       const req = r.request();
       const data = req.postDataBuffer()!;
+      if (competingWrite && data.toString('utf8', 0, 100).includes('publish')) {
+        const race = competingWrite;
+        competingWrite = undefined;
+        await race();
+      }
+      if (refusePublish && data.toString('utf8', 0, 100).includes('publish')) {
+        refusePublish = false;
+        return r.abort();
+      }
       const response = await handler(
         new Request(req.url(), {
           method: 'POST',
@@ -65,6 +77,12 @@ function pair(page: Page, baseURL: string | undefined, interrupt = false) {
     load,
     port,
     close: () => db.close(),
+    beforePublish: (write: () => Promise<void>) => {
+      competingWrite = write;
+    },
+    stopBeforePublication: () => {
+      refusePublish = true;
+    },
     lostReply: () => {
       lost = true;
     },
@@ -509,3 +527,186 @@ for (const committed of [false, true])
       });
     },
   );
+
+const expiredAt = 181 * 86_400_000;
+async function sweep(page: Page) {
+  return page.evaluate(
+    (at) => probe.run('a', 'synthetic', undefined, undefined, at),
+    expiredAt,
+  );
+}
+
+test('online cleanup retries a lost receipt without deleting locally before adoption', async ({
+  page,
+  baseURL,
+}) => {
+  const trial = pair(page, baseURL);
+  try {
+    await trial.load();
+    const id = await page.evaluate(() => probe.seedExpired('a'));
+    expect((await sweep(page)).status).toBe('confirmed');
+    await page.evaluate(() => probe.seed('b', 0, 0));
+    expect((await page.evaluate(() => probe.run('b'))).status).toBe(
+      'confirmed',
+    );
+    trial.lostReply();
+    await expect(sweep(page)).rejects.toThrow();
+    expect((await trial.port.head())?.revision).toBe(2);
+    await trial.load();
+    expect(await page.evaluate(() => probe.trashState('a'))).toMatchObject({
+      baseline: 1,
+      maintenance: true,
+      pending: true,
+      shared: { items: [{ id }], purges: [] },
+    });
+    expect((await sweep(page)).status).toBe('pending');
+    expect(await page.evaluate(() => probe.trashState('a'))).toMatchObject({
+      baseline: 1,
+      maintenance: false,
+      pending: false,
+      shared: { items: [{ id }] },
+    });
+    await trial.load();
+    expect((await sweep(page)).status).toBe('confirmed');
+    await page.evaluate(async (id) => {
+      await probe.childInTrash('b', id);
+      await probe.edit('b', id, 20);
+      await probe.checkpoint('b', id);
+    }, id);
+    expect((await page.evaluate(() => probe.run('b'))).status).toBe(
+      'confirmed',
+    );
+    await trial.load();
+    for (const name of ['a', 'b']) {
+      expect(
+        await page.evaluate((name) => probe.trashState(name), name),
+      ).toMatchObject({
+        baseline: 2,
+        pending: false,
+        shared: { items: [], purges: [{ id, purgedAt: expiredAt }] },
+      });
+    }
+    expect(await page.evaluate(() => probe.privateDrafts('b'))).toMatchObject({
+      drafts: 0,
+      recovery: expect.arrayContaining([
+        'Unpublished child 雪',
+        'Change'.padEnd(20, 'a'),
+        'Original unsent draft',
+      ]),
+    });
+    expect((await trial.port.head())?.revision).toBe(2);
+  } finally {
+    trial.close();
+  }
+});
+
+test('online cleanup loses its slot to an intervening restore and keeps the live note', async ({
+  page,
+  baseURL,
+}) => {
+  const trial = pair(page, baseURL);
+  try {
+    await trial.load();
+    const id = await page.evaluate(() => probe.seedExpired('a'));
+    await sweep(page);
+    const port = trial.port;
+    trial.beforePublish(async () => {
+      const h = (await port.head())!;
+      const { data } = await assemble(h, (i) => port.get(h, i));
+      Object.assign(data.items[0], {
+        deletedAt: null,
+        restoreIndex: null,
+        restoreParentId: null,
+      });
+      const { proposal, bytes } = await freeze(
+        h.account,
+        h.library,
+        h.revision,
+        data,
+      );
+      for (const i of await port.prepare(proposal))
+        await port.put(proposal, i, segment(bytes, i, proposal));
+      expect((await port.publish(proposal, h.bytes)).status).toBe('accepted');
+    });
+    expect((await sweep(page)).status).toBe('pending');
+    await trial.load();
+    expect((await sweep(page)).status).toBe('confirmed');
+    expect(await page.evaluate(() => probe.trashState('a'))).toMatchObject({
+      baseline: 2,
+      pending: false,
+      shared: { items: [{ id, deletedAt: null }], purges: [] },
+    });
+    expect((await port.head())?.revision).toBe(2);
+  } finally {
+    trial.close();
+  }
+});
+
+for (const interruption of ['retry', 'upload'] as const) {
+  test(
+    'online cleanup respects a draft saved during ' + interruption,
+    async ({ page, baseURL }) => {
+      const trial = pair(page, baseURL);
+      try {
+        await trial.load();
+        const id = await page.evaluate(() => probe.seedExpired('a'));
+        await sweep(page);
+        if (interruption === 'retry') {
+          trial.stopBeforePublication();
+          await expect(sweep(page)).rejects.toThrow();
+          await trial.load();
+          await page.evaluate((id) => probe.checkpoint('a', id), id);
+        } else {
+          await expect(
+            page.evaluate(
+              ({ id, at }) =>
+                probe.run('a', 'synthetic', undefined, undefined, at, id),
+              { id, at: expiredAt },
+            ),
+          ).rejects.toThrow(/Local notes changed/);
+        }
+        expect((await sweep(page)).status).toBe('pending');
+        expect((await sweep(page)).status).toBe('confirmed');
+        expect((await trial.port.head())?.revision).toBe(1);
+        expect(await page.evaluate(() => probe.trashState('a'))).toMatchObject({
+          baseline: 1,
+          pending: false,
+          shared: { items: [{ id }], purges: [] },
+        });
+        expect(await page.evaluate(() => probe.privateDrafts('a'))).toEqual({
+          drafts: 1,
+          recovery: [],
+        });
+      } finally {
+        trial.close();
+      }
+    },
+  );
+}
+
+test('online cleanup cannot resubmit a staged deletion after a local restore', async ({
+  page,
+  baseURL,
+}) => {
+  const trial = pair(page, baseURL);
+  try {
+    await trial.load();
+    const id = await page.evaluate(() => probe.seedExpired('a'));
+    await sweep(page);
+    trial.stopBeforePublication();
+    await expect(sweep(page)).rejects.toThrow();
+    await trial.load();
+    await page.evaluate((id) => probe.restoreTree('a', id), id);
+    expect((await sweep(page)).status).toBe('pending');
+    expect((await trial.port.head())?.revision).toBe(1);
+    expect((await sweep(page)).status).toBe('confirmed');
+    await page.evaluate(() => probe.seed('b', 0, 0));
+    await page.evaluate(() => probe.run('b'));
+    expect(await page.evaluate(() => probe.trashState('b'))).toMatchObject({
+      baseline: 2,
+      shared: { items: [{ id, deletedAt: null }], purges: [] },
+    });
+  } finally {
+    trial.close();
+  }
+});

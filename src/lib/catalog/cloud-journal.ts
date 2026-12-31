@@ -30,6 +30,9 @@ export interface Ledger {
   replacing?: true;
   // A local restore may have superseded a still-unresolved publication.
   priorUpload?: true;
+  // A cleanup proposal was never written into the local notes. Its accepted
+  // result must still arrive through a normal incoming reconciliation.
+  maintenanceRevision?: number;
 }
 export interface Frozen {
   proposal: Proposal;
@@ -173,9 +176,19 @@ export async function readLedger(
       'stamp',
       'baseline',
       'pending',
+      ...(Object.hasOwn(l, 'maintenanceRevision')
+        ? ['maintenanceRevision']
+        : []),
       ...(Object.hasOwn(l, 'priorUpload') ? ['priorUpload'] : []),
       ...(Object.hasOwn(l, 'replacing') ? ['replacing'] : []),
     ]) &&
+      (!Object.hasOwn(l, 'maintenanceRevision') ||
+        (integer(l.maintenanceRevision) &&
+          l.maintenanceRevision! <= m.revision &&
+          l.baseline &&
+          l.pending &&
+          !l.priorUpload &&
+          !l.replacing)) &&
       (!Object.hasOwn(l, 'priorUpload') ||
         (l.priorUpload === true && l.pending !== null)) &&
       (!Object.hasOwn(l, 'replacing') || l.replacing === true) &&

@@ -3,6 +3,7 @@ import { attachCatalogAccount } from '../../src/lib/catalog/cloud-account';
 import type { CatalogIdentity } from '../../src/lib/catalog/cloud-identity';
 import type { CatalogDatabase, Manifest } from '../../src/lib/catalog/database';
 import type { Head } from '../../src/lib/catalog/cloud-protocol';
+import type { PassRequest } from '../../src/lib/catalog/cloud-pass';
 import type { JoinReview, SyncResult } from '../../src/lib/catalog/cloud-sync';
 import type { AuthState, SyncState } from '../../src/lib/sync/service-types';
 import type { WorkspaceController } from '../../src/lib/workspace/controller';
@@ -12,13 +13,7 @@ const mocks = vi.hoisted(() => ({
   prepare: vi.fn(async (_policy: string) => {}),
   pass: vi.fn<
     (
-      request: {
-        account: string;
-        url: string;
-        name: string;
-        expectedEpoch: string;
-        consent?: JoinReview;
-      },
+      request: PassRequest,
       signal: AbortSignal,
       identity: CatalogIdentity,
       adopt: (activate: () => Promise<Manifest>) => Promise<boolean>,
@@ -777,10 +772,17 @@ test('overage stays pending while local saves continue, and a later first join r
 test('draft-only changes are local, unchanged heads poll cheaply, and reconnect checks for new work', async () => {
   const f = fixture();
   const editor = await f.open();
+  vi.setSystemTime(new Date('2026-07-02T12:00:00Z'));
   await editor.signIn();
+  // The initial upload has no common baseline yet. One full check on the
+  // next grant makes overdue Trash eligible before cheap polling begins.
   f.change({ revision: 1, drafts: 1 });
   await advance(60000);
-  expect(mocks.pass).toHaveBeenCalledTimes(1);
+  expect(mocks.pass).toHaveBeenCalledTimes(2);
+  expect(mocks.pass.mock.calls[0][0]).not.toHaveProperty('sweepAt');
+  expect(mocks.pass.mock.calls[1][0].sweepAt).toBe(
+    Date.parse('2026-07-02T12:00:30Z'),
+  );
   expect(mocks.head).toHaveBeenCalledWith(
     expect.anything(),
     account,
@@ -800,7 +802,7 @@ test('draft-only changes are local, unchanged heads poll cheaply, and reconnect 
   });
   window.dispatchEvent(new Event('online'));
   await advance();
-  expect(mocks.pass).toHaveBeenCalledTimes(2);
+  expect(mocks.pass).toHaveBeenCalledTimes(3);
   editor.close();
 });
 test('dismissing an unresolved provider login releases the adapter before the provider responds', async () => {
@@ -826,7 +828,9 @@ test('dismissing an unresolved provider login releases the adapter before the pr
 test('an offline transition during a head probe keeps its previous timestamp until a successful reconnect', async () => {
   const f = fixture();
   const editor = await f.open();
+  vi.setSystemTime(new Date('2026-07-02T12:00:00Z'));
   await editor.signIn();
+  await editor.sync.retry();
   const confirmed = editor.state.lastConfirmed;
   const wait = deferred<Head>();
   mocks.head.mockReturnValueOnce(wait.promise);

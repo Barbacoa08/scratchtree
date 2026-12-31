@@ -49,6 +49,7 @@ export async function readLocal(
 ): Promise<LocalView> {
   const before = new Map(reductions?.base.items.map((i) => [i.id, i]));
   const current = new Map(reductions?.current.items.map((i) => [i.id, i]));
+  const currentPurges = new Set(reductions?.current.purges.map((p) => p.id));
   const local: LocalView = {
     shared: { items: [], purges: [], ...(m.groups && { groups: m.groups }) },
     draftKeys: [],
@@ -69,7 +70,10 @@ export async function readLocal(
         ) {
           const server = current.get(item.id);
           check(
-            prior ? server && server.markdown === prior.markdown : !server,
+            prior
+              ? server?.markdown === prior.markdown ||
+                  currentPurges.has(item.id)
+              : !server,
             'Review competing note changes.',
           );
           local.held.add(item.id);
@@ -92,34 +96,48 @@ export async function readLocal(
   return local;
 }
 
+async function savedSources(db: CatalogDatabase, m: Manifest, ids: string[]) {
+  if (!ids.length) return [];
+  const sources = await db.sources.bulkGet(
+    ids.map((id) => [m.epoch, id.toLowerCase()]),
+  );
+  return ids.map((id, i) => {
+    const source = sources[i];
+    check(
+      source?.id === id &&
+        source.epoch === m.epoch &&
+        source.version <= m.revision,
+    );
+    return source.markdown;
+  });
+}
+
 async function* withHeldSources(
   db: CatalogDatabase,
   m: Manifest,
   merged: SharedCatalog,
   held: Set<string>,
 ) {
+  if (!held.size) {
+    yield* merged.items;
+    return;
+  }
   let read = 0;
   for (let start = 0; start < merged.items.length; start += 16) {
     const page = merged.items.slice(start, start + 16);
-    const ids = page
-      .filter((i) => held.has(i.id))
-      .map((i) => [m.epoch, i.id.toLowerCase()] as [string, string]);
-    const sources = ids.length ? await db.sources.bulkGet(ids) : [];
+    const sources = await savedSources(
+      db,
+      m,
+      page.filter((i) => held.has(i.id)).map((i) => i.id),
+    );
     let index = 0;
     for (const item of page) {
       if (!held.has(item.id)) {
         yield item;
         continue;
       }
-      const source = sources[index++];
-      check(
-        source &&
-          source.id === item.id &&
-          source.epoch === m.epoch &&
-          source.version <= m.revision,
-      );
       read++;
-      yield { ...item, markdown: source.markdown };
+      yield { ...item, markdown: sources[index++] };
     }
   }
   check(read === held.size, 'A held source would be lost.');
@@ -166,11 +184,44 @@ export async function adoptRemote(
   bytes: Uint8Array,
   signal: AbortSignal,
   adopt: AdoptCatalog,
+  recoverySourceIds: ReadonlySet<string> = new Set(),
 ) {
   const before = new Map(local.shared.items.map((i) => [i.id, i]));
   const after = new Map(merged.items.map((i) => [i.id, i]));
   const recovery = [...local.recovery];
   let retainedBytes = 0;
+  function retain(
+    record: Extract<RecoveryRecord, { kind: 'source' | 'draft' }>,
+  ) {
+    retainedBytes += utf8Bytes(record.markdown);
+    check(retainedBytes <= MAX_METADATA, 'Review competing note changes.');
+    recovery.push(record);
+  }
+  const held = new Set(local.held);
+  const recoverSources = [...recoverySourceIds];
+  for (let start = 0; start < recoverSources.length; start += 16) {
+    signal.throwIfAborted();
+    const page = recoverSources.slice(start, start + 16);
+    const heldSources = await savedSources(
+      db,
+      m,
+      page.filter((id) => held.has(id)),
+    );
+    let index = 0;
+    for (const id of page) {
+      const item = before.get(id);
+      check(item && !after.has(id));
+      retain({
+        kind: 'source',
+        id: crypto.randomUUID(),
+        itemId: id,
+        markdown: held.delete(id) ? heldSources[index++] : item.markdown,
+        originEpoch: m.epoch,
+        recordedAt: Date.now(),
+        reason: 'detached-conflict',
+      });
+    }
+  }
   async function* drafts(): AsyncGenerator<Draft> {
     for (let start = 0; start < local.draftKeys.length; start += 16) {
       const keys = local.draftKeys.slice(start, start + 16);
@@ -182,12 +233,7 @@ export async function adoptRemote(
         const { epoch, ...draft } = row;
         if (draftStillApplies(draft.key, before, after)) yield draft;
         else {
-          retainedBytes += utf8Bytes(draft.markdown);
-          check(
-            retainedBytes <= MAX_METADATA,
-            'Save a recovery backup before reconciling more drafts.',
-          );
-          recovery.push({
+          retain({
             kind: 'draft',
             id: crypto.randomUUID(),
             draftKey: draft.key,
@@ -230,7 +276,7 @@ export async function adoptRemote(
         local.shared,
         {
           shared: merged,
-          items: withHeldSources(db, m, merged, local.held),
+          items: withHeldSources(db, m, merged, held),
           drafts: drafts(),
           recovery,
           undoDeleteIds,

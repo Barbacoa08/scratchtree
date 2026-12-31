@@ -29,10 +29,12 @@ import {
   type AdoptCatalog,
 } from './cloud-local';
 import { adoptReplacement } from './cloud-restore';
-import { mergeShared, safeReductions } from './cloud-merge';
+import { expiredCatalogTrash } from './cloud-maintenance';
+import { mergeIncomingShared, safeReductions } from './cloud-merge';
 
 interface Options {
   expectedEpoch?: string;
+  sweepAt?: number;
   signal: AbortSignal;
   // Only the owner of the editor may arrange an incoming activation.
   adopt: AdoptCatalog;
@@ -73,7 +75,19 @@ async function send(
   signal.throwIfAborted();
   // Even after a later writer wins, look up this exact receipt. The request
   // can never be applied against a newer base.
-  const result = await port.publish(p, sourceBytes);
+  const beforeInsert =
+    link.maintenanceRevision === undefined
+      ? undefined
+      : async () => {
+          const latest = await activeCatalog(db);
+          check(
+            equal(m, latest) &&
+              equal(link, await readLedger(db, link.account, latest)),
+            'Local notes changed.',
+          );
+          signal.throwIfAborted();
+        };
+  const result = await port.publish(p, sourceBytes, beforeInsert);
   signal.throwIfAborted();
   if (result.status !== 'accepted') {
     const next = updateLedger(
@@ -122,6 +136,13 @@ async function send(
   }
   const local = await activeCatalog(db);
   check(local.epoch === m.epoch);
+  if (link.maintenanceRevision !== undefined) {
+    // Keep the last common base. Advancing it here could let the old local
+    // notes undo a confirmed purge after a crash or an interrupted adoption.
+    const next = updateLedger(link.account, local, link.baseline, null);
+    await saveLedger(db, local, link, next, signal);
+    return { status: 'pending', head: link.baseline };
+  }
   // The original generation remains editable throughout the upload. Only
   // confirm after reading the actual current outcome on both sides.
   const published = noteContents(data);
@@ -188,7 +209,26 @@ async function reconcile(
       'The verified cloud library is unavailable.',
     );
   }
-  if (link?.pending) return send(db, m, link, port, head, signal);
+  if (link?.pending) {
+    // If the slot is still open, never submit a stale automatic deletion.
+    // An occupied slot can only resolve an existing outcome, so keep the
+    // receipt path for interrupted uploads, even after later local edits.
+    if (
+      link.maintenanceRevision !== undefined &&
+      head?.revision === link.pending.base &&
+      (link.maintenanceRevision !== m.revision || options.sweepAt === undefined)
+    ) {
+      await saveLedger(
+        db,
+        m,
+        link,
+        updateLedger(account, m, link.baseline, null),
+        signal,
+      );
+      return { status: 'pending', head: link.baseline };
+    }
+    return send(db, m, link, port, head, signal);
+  }
   const library = head?.library ?? crypto.randomUUID();
   const paused = m.bytes > ALLOWANCE;
   // An unconfirmed first upload can lose to a different first device.
@@ -254,6 +294,7 @@ async function reconcile(
     paused && base ? { base, current: shared ?? base } : undefined,
   );
   let candidate = local.shared;
+  let recoverySourceIds: ReadonlySet<string> | undefined;
   if (head && remote && shared) {
     const joining = !base && content(local.shared) && content(shared);
     if (joining) {
@@ -267,14 +308,18 @@ async function reconcile(
       };
       if (!equal(options.consent, review)) return { status: 'merge', review };
       candidate = firstJoin(local.shared, shared, library);
-    } else
-      candidate = base
-        ? ordered(mergeShared(base, local.shared, shared))
-        : content(local.shared)
-          ? local.shared
-          : ordered(shared);
+    } else if (base) {
+      const incoming = mergeIncomingShared(
+        base,
+        local.shared,
+        shared,
+        local.held,
+      );
+      candidate = ordered(incoming.shared);
+      recoverySourceIds = incoming.recoverySourceIds;
+    } else candidate = content(local.shared) ? local.shared : ordered(shared);
     check(equal(await port.head(), head), 'The synced library changed.');
-    if (joining || !equal(candidate, local.shared)) {
+    if (joining || recoverySourceIds?.size || !equal(candidate, local.shared)) {
       link = await adoptRemote(
         db,
         m,
@@ -285,6 +330,7 @@ async function reconcile(
         remote.bytes,
         signal,
         options.adopt,
+        recoverySourceIds,
       );
       const previous = m;
       m = await activeCatalog(db);
@@ -335,6 +381,38 @@ async function reconcile(
       equal(await port.head(), head) && equal(await activeCatalog(db), m),
       'The library changed during confirmation.',
     );
+    if (
+      !paused &&
+      !replacing &&
+      base &&
+      link?.baseline &&
+      wire &&
+      options.sweepAt !== undefined &&
+      !options.consent
+    ) {
+      const swept = expiredCatalogTrash(
+        candidate,
+        options.sweepAt,
+        local.draftKeys,
+      );
+      if (swept) {
+        const next = ordered(swept);
+        validateShared(next, library);
+        const cleanup = await freeze(
+          account,
+          library,
+          head.revision,
+          next,
+          port.reuseParts ? { proposal: head, bytes: wire.bytes } : undefined,
+        );
+        const request: Ledger = {
+          ...updateLedger(account, m, head, cleanup.proposal),
+          maintenanceRevision: m.revision,
+        };
+        await saveLedger(db, m, link, request, signal, cleanup);
+        return send(db, m, request, port, head, signal);
+      }
+    }
     return { status: paused ? 'paused' : 'confirmed', head };
   }
   check(validateShared(candidate, library) <= ALLOWANCE);

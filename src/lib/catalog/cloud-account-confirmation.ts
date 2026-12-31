@@ -1,7 +1,7 @@
 import type { WorkspaceController } from '../workspace/controller';
 import type { catalogAccountAccess } from './cloud-account-access';
 import type { catalogGrantService } from './cloud-account-grant';
-import { equal, readLedger } from './cloud-journal';
+import { activeCatalog, equal, readLedger } from './cloud-journal';
 import { readCatalogHead, runCatalogPass } from './cloud-pass';
 import { ALLOWANCE, type Head } from './cloud-protocol';
 import type { JoinReview } from './cloud-sync';
@@ -12,6 +12,7 @@ type Saved = Pick<Manifest, 'epoch' | 'sequence' | 'incomingRevision'>;
 export interface Confirmation {
   saved: Saved;
   head: Head;
+  checkedDay?: number;
 }
 export function savedRevision({
   epoch,
@@ -122,14 +123,32 @@ export async function confirmCatalogAccount({
       },
       async addSlot(...args: Parameters<typeof identity.addSlot>) {
         grant.current();
-        await identity.addSlot(...args);
+        const [subject, slot, caller] = args;
+        await identity.addSlot(subject, slot, caller, async () => {
+          grant.current();
+          await db.transaction('r', db.manifest, db.holds, async () => {
+            const active = await db.manifest.get('active');
+            if (!active) mismatch();
+            const latest = await readLedger(db, subject, active);
+            if (!latest || latest.pending?.id !== slot.head.id)
+              throw Error('Sync changed during publication.');
+            if (
+              latest.maintenanceRevision !== undefined &&
+              latest.maintenanceRevision !== (await activeCatalog(db)).revision
+            )
+              throw Error('Local notes changed.');
+          });
+          grant.current();
+        });
         grant.current();
       },
     };
     grant.current();
+    const day = Math.floor(grant.serverTime / 86_400_000);
     if (
       !grant.setup &&
       verified &&
+      verified.checkedDay === day &&
       sameContent(verified.saved, expected) &&
       ledger &&
       !ledger.pending &&
@@ -161,6 +180,9 @@ export async function confirmCatalogAccount({
         account,
         expectedEpoch: expected.epoch,
         ...(consent && { consent }),
+        ...(!grant.setup &&
+          !consent &&
+          ledger?.baseline && { sweepAt: grant.serverTime }),
       },
       signal,
       guardedIdentity,
@@ -231,7 +253,16 @@ export async function confirmCatalogAccount({
     }
     return {
       status: 'confirmed',
-      confirmation: { saved: savedRevision(expected), head },
+      confirmation: {
+        saved: savedRevision(expected),
+        head,
+        ...(!grant.setup &&
+          !consent &&
+          ledger?.baseline &&
+          !ledger.pending &&
+          !ledger.replacing &&
+          equal(ledger.baseline, head) && { checkedDay: day }),
+      },
     };
   }
 }

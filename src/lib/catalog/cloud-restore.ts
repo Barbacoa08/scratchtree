@@ -88,6 +88,10 @@ export async function reviewRestoreBinding(
         reviewAgain,
       );
       if (!ledger) return;
+      // A replacement supersedes unsent automatic cleanup. If cleanup already
+      // won, the unchanged baseline forces conflict handling on the next pull.
+      const pending =
+        ledger.maintenanceRevision === undefined ? ledger.pending : null;
       await replaceLedger(
         db,
         ledger,
@@ -96,10 +100,10 @@ export async function reviewRestoreBinding(
             ledger.account,
             next,
             ledger.baseline,
-            ledger.pending,
+            pending,
             !!(ledger.baseline || ledger.pending || ledger.replacing),
           ),
-          ...(ledger.pending && { priorUpload: true as const }),
+          ...(pending && { priorUpload: true as const }),
         },
         new AbortController().signal,
       );

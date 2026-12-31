@@ -109,11 +109,11 @@ function sameOrderSlots(a: Item[], b: Item[]) {
 
 function checkOrders(
   base: SharedCatalog,
-  local: SharedCatalog,
+  local: Item[],
   remote: SharedCatalog,
 ) {
   const prior = orders(base.items);
-  const left = orders(local.items);
+  const left = orders(local);
   const right = orders(remote.items);
   for (const key of new Set([...prior.keys(), ...left.keys(), ...right.keys()]))
     mergeValue(
@@ -129,17 +129,65 @@ function checkPurgePath(
   opposing: Map<string, Row>,
   base: Map<string, Row>,
   checked: Set<string>,
+  capturedParents?: ReadonlySet<string>,
 ) {
   let current = prior;
   const path: string[] = [];
   while (!checked.has(current.id)) {
     const row = opposing.get(current.id.toLowerCase());
-    if (!row || !isNote(row) || !samePlacement(current, row)) conflict();
+    if (!row || !isNote(row)) conflict();
+    if (
+      !samePlacement(current, row) &&
+      !(
+        current.kind === 'note' &&
+        row.kind === 'tree' &&
+        capturedParents?.has(current.id) &&
+        samePlacement(current, { ...row, kind: current.kind })
+      )
+    )
+      conflict();
     path.push(current.id);
     if (current.parentId === null) break;
     current = base.get(current.parentId.toLowerCase()) as Item;
   }
   for (const id of path) checked.add(id);
+}
+
+function unpublishedCaptures(
+  local: Item[],
+  remote: SharedCatalog,
+  base: Map<string, Row>,
+  right: Map<string, Row>,
+  baseScopes: Map<string, 'live' | 'trash'>,
+) {
+  const purgedTrash = new Set(
+    remote.purges
+      .filter(({ id }) => baseScopes.get(id) === 'trash')
+      .map(({ id }) => id),
+  );
+  if (!purgedTrash.size) return;
+  const pending = local.filter(
+    ({ id, parentId }) =>
+      parentId !== null &&
+      purgedTrash.has(parentId) &&
+      !base.has(id.toLowerCase()) &&
+      !right.has(id.toLowerCase()),
+  );
+  if (!pending.length) return;
+
+  const parents = new Set(pending.map(({ parentId }) => parentId!));
+  const children = orders(local);
+  const ids = new Set<string>();
+  while (pending.length) {
+    const item = pending.pop()!;
+    const key = item.id.toLowerCase();
+    // Each member must be an unpublished capture. A previously shared note
+    // moved into this subtree carries a separate structural intent.
+    if (base.has(key) || right.has(key)) conflict();
+    ids.add(item.id);
+    for (const child of children.get(item.id) ?? []) pending.push(child);
+  }
+  return { parents, ids };
 }
 
 function mergedGroups(
@@ -234,16 +282,46 @@ export function mergeShared(
   local: SharedCatalog,
   remote: SharedCatalog,
 ): SharedCatalog {
+  return mergeCatalog(base, local, remote).shared;
+}
+
+/** Reconcile a verified incoming head and identify saved local source to
+ * retain before applying remote permanent deletion facts. */
+export function mergeIncomingShared(
+  base: SharedCatalog,
+  local: SharedCatalog,
+  remote: SharedCatalog,
+  held: ReadonlySet<string> = new Set(),
+) {
+  return mergeCatalog(base, local, remote, { held });
+}
+
+function mergeCatalog(
+  base: SharedCatalog,
+  local: SharedCatalog,
+  remote: SharedCatalog,
+  incoming?: { held: ReadonlySet<string> },
+) {
   const prior = rows(base);
   const left = rows(local);
   const right = rows(remote);
   checkTransition(prior, left);
   checkTransition(prior, right);
-  checkOrders(base, local, remote);
+  const baseScopes = scopeIndex(base.items);
+  const unpublished = incoming
+    ? unpublishedCaptures(local.items, remote, prior, right, baseScopes)
+    : undefined;
+  const recoverySourceIds = new Set(unpublished?.ids);
+  checkOrders(
+    base,
+    unpublished
+      ? local.items.filter(({ id }) => !unpublished.ids.has(id))
+      : local.items,
+    remote,
+  );
 
   const items: Item[] = [];
   const purges: Purge[] = [];
-  const baseScopes = scopeIndex(base.items);
   const leftPath = new Set<string>();
   const rightPath = new Set<string>();
   for (const key of new Set([
@@ -258,6 +336,7 @@ export function mergeShared(
 
     if (!a || !b) {
       const row = (a ?? b)!;
+      if (unpublished?.ids.has(row.id)) continue;
       if (isNote(row)) items.push({ ...row });
       else purges.push({ ...row });
     } else if (isNote(a) && isNote(b)) {
@@ -284,24 +363,34 @@ export function mergeShared(
         isNote(a) ? left : right,
         prior,
         isNote(a) ? leftPath : rightPath,
+        isNote(a) ? unpublished?.parents : undefined,
       );
       if (
         baseScopes.get(before.id) !== 'trash' &&
         !sameContent(before, surviving)
       )
         conflict();
+      if (
+        incoming &&
+        isNote(a) &&
+        (before.markdown !== a.markdown || incoming.held.has(a.id))
+      ) {
+        if (baseScopes.get(before.id) !== 'trash') conflict();
+        recoverySourceIds.add(a.id);
+      }
       purges.push({ ...purge });
     }
   }
 
-  const removed = new Set(purges.map(({ id }) => id));
+  const removed = new Set(unpublished?.ids);
+  for (const { id } of purges) removed.add(id);
   const groups = mergedGroups(base, local, remote, removed);
   const result = { items, purges, ...(groups && { groups }) };
   validateShared(result, validationLibrary);
   const mergedScopes = scopeIndex(items);
   checkScopes(prior, local, mergedScopes);
   checkScopes(prior, remote, mergedScopes);
-  return result;
+  return { shared: result, recoverySourceIds };
 }
 
 /** Project only source-only edits that fit, and complete subtrees already in

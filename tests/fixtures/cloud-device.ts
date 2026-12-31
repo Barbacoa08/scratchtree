@@ -1,3 +1,6 @@
+import { composeKey } from '../../src/lib/domain/hierarchy';
+import { readLedger } from '../../src/lib/catalog/cloud-journal';
+import { readLocal } from '../../src/lib/catalog/cloud-local';
 import { item } from './items';
 import { indexManifest, CatalogDatabase } from '../../src/lib/catalog/database';
 import { stageLibrary, retiredLibraries } from '../../src/lib/catalog/transfer';
@@ -49,11 +52,51 @@ export function seed(
     return items.map((i) => i.id);
   });
 }
+export function seedExpired(name: string) {
+  return opened(name, async (db) => {
+    const id = crypto.randomUUID();
+    await stageLibrary(
+      db,
+      profile,
+      {
+        items: [
+          item({
+            id,
+            kind: 'tree',
+            markdown: 'Old tree',
+            deletedAt: 1,
+            restoreIndex: 0,
+          }),
+        ],
+        drafts: [],
+        undoDeleteIds: [id],
+        purgedIds: [],
+      },
+      null,
+    );
+    return id;
+  });
+}
+export function trashState(name: string) {
+  return opened(name, async (db) => {
+    const m = (await db.manifest.get('active'))!;
+    const link = await readLedger(db, 'synthetic', m);
+    const { shared } = await readLocal(db, m);
+    return {
+      shared,
+      baseline: link?.baseline?.revision,
+      maintenance: link?.maintenanceRevision !== undefined,
+      pending: !!link?.pending,
+    };
+  });
+}
 export function run(
   name: string,
   account = 'synthetic',
   consent?: JoinReview,
   expectedEpoch?: string,
+  sweepAt?: number,
+  draftDuringUpload?: string,
 ) {
   return opened(name, async (db) => {
     const signal = new AbortController().signal;
@@ -63,10 +106,18 @@ export function run(
       token: async () => 'synthetic-token',
       signal,
     });
+    if (draftDuringUpload) {
+      const put = port.put.bind(port);
+      port.put = async (...args) => {
+        await put(...args);
+        await checkpoint(name, draftDuringUpload);
+      };
+    }
     return syncCatalog(db, account, port, {
       signal,
       consent,
       expectedEpoch,
+      sweepAt,
       adopt: async (commit) => {
         await commit();
       },
@@ -173,6 +224,31 @@ export function edit(name: string, id: string, size: number) {
     await session.commit(command);
   });
 }
+export function childInTrash(name: string, itemId: string) {
+  return opened(name, async (db) => {
+    const s = await CatalogSession.open(db, profile);
+    const location = { scope: 'trash', itemId } as const;
+    const c = s.command({
+      kind: 'capture',
+      request: {
+        id: crypto.randomUUID(),
+        location,
+        markdown: 'Unpublished child 雪',
+        draft: { key: composeKey(location), revision: 1 },
+      },
+    });
+    await s.reserve(c);
+    await s.commit(c);
+  });
+}
+export function restoreTree(name: string, id: string) {
+  return opened(name, async (db) => {
+    const s = await CatalogSession.open(db, profile);
+    await s.commit(
+      s.command({ kind: 'structure', intent: { kind: 'restoreItem', id } }),
+    );
+  });
+}
 export function checkpoint(name: string, id: string) {
   return opened(name, async (db) => {
     const session = await CatalogSession.open(db, profile);
@@ -192,7 +268,9 @@ export function privateDrafts(name: string) {
     return {
       drafts: await db.drafts.where('epoch').equals(epoch).count(),
       recovery: recovery.map((r) =>
-        r.record.kind === 'draft' ? r.record.markdown : '',
+        r.record.kind === 'draft' || r.record.kind === 'source'
+          ? r.record.markdown
+          : '',
       ),
     };
   });
@@ -316,7 +394,11 @@ export async function retryUnknownOutcome(name: string, committed: boolean) {
         draft: (await db.drafts.get([epoch, key]))?.markdown ?? null,
         recovery: (
           await db.recovery.where('epoch').equals(epoch).toArray()
-        ).map((r) => (r.record.kind === 'draft' ? r.record.markdown : 'other')),
+        ).map((r) =>
+          r.record.kind === 'draft' || r.record.kind === 'source'
+            ? r.record.markdown
+            : 'other',
+        ),
         source: controller.state.snapshot.items[0]?.markdown ?? null,
       };
     } finally {

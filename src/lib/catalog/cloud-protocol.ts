@@ -37,7 +37,12 @@ export interface CatalogPort {
   head(): Promise<Head | null>;
   prepare(proposal: Proposal): Promise<number[]>;
   put(proposal: Proposal, index: number, bytes: Uint8Array): Promise<void>;
-  publish(proposal: Proposal, sourceBytes?: number): Promise<PublishResult>;
+  // Run the final local guard after staging, immediately before an insertion.
+  publish(
+    proposal: Proposal,
+    sourceBytes?: number,
+    beforeInsert?: () => Promise<void>,
+  ): Promise<PublishResult>;
   // Only a verified prior revision can supply matching content. New blocks
   // always require a full read, even when the uploader knows their bytes.
   get(head: Head, index: number, prior?: Uint8Array): Promise<Uint8Array>;
