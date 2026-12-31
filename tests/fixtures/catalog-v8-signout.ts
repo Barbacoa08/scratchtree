@@ -1,3 +1,4 @@
+import { pilotCache } from '../../src/lib/catalog/profile-inventory';
 import type { UserLogin } from 'dexie-cloud-addon';
 import { check } from '../../src/lib/catalog/transfer-validation';
 import { ScratchtreeDatabase } from '../../src/lib/sync/database-core';
@@ -17,7 +18,7 @@ export async function signOutPilot(
 ) {
   const account = await libraryIdForUser(subject);
   const databaseUrl = 'https://v8-pilot.invalid';
-  const cacheName = `catalog-pilot-v8-cache-${crypto.randomUUID()}`;
+  const cacheName = pilotCache;
   const unexpected = async () => {
     throw Error('Unexpected external operation in the V8 sign-out fixture.');
   };
@@ -119,6 +120,6 @@ export async function signOutPilot(
     session?.close();
     plain.close();
     cache.close();
-    await cache.delete();
+    // Keep the signed-out cache, as the installed Session does.
   }
 }

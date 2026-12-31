@@ -45,6 +45,7 @@ import {
 import { ordered } from './cloud-local';
 import { dexieCatalog } from './cloud-dexie';
 import { syncCatalog, type JoinReview } from './cloud-sync';
+import { verifyUpgradeInventory } from './profile-inventory';
 import { verifyTransferCompanion } from './profile-marker';
 import { withDetachedProfile, verifyCopy } from './profile-transfer-v8';
 import { verifyNoAbandonedUploads } from './cloud-abandoned';
@@ -67,6 +68,9 @@ type ConfirmPeer = (
 }>;
 
 interface Access {
+  // Transport fixtures can model two device inventories in one origin.
+  // A compiled editor always uses the browser's own inventory.
+  inventory?: () => Promise<IDBDatabaseInfo[]>;
   identity: Pick<
     TransferIdentity,
     'issuer' | 'token' | 'subject' | 'addSeed' | 'addControl'
@@ -82,10 +86,13 @@ export async function upgradeStation(
   options: Station,
   reviewed: Checkpoint,
   { lead, peer: second }: StationPair,
-  { identity, grant }: Access,
+  { identity, grant, inventory }: Access,
 ) {
   const checkpoint = structuredClone(reviewed);
   const station = captureStation(options);
+  check(
+    !inventory || !db.name.startsWith('scratchtree-synthetic-catalog-editor'),
+  );
   const { account, sourceName, remote } = station;
   const issuer = remote.databaseUrl;
   const signal = AbortSignal.any([
@@ -114,6 +121,7 @@ export async function upgradeStation(
     return { ...station, signal: attempt, remote: { ...remote, token } };
   }
   async function inspect(attempt = signal) {
+    await verifyUpgradeInventory(db, sourceName, issuer, inventory);
     const result = await inspectStation(await fresh(attempt));
     check(equal(result.checkpoint, checkpoint));
     await verifyTransferCompanion(db, sourceName, {
@@ -330,6 +338,7 @@ export async function upgradeStation(
     attempt: AbortSignal,
     phase: Phase | 'ready' = 'ready',
   ): Promise<Activation> {
+    await verifyUpgradeInventory(db, sourceName, issuer, inventory);
     check(own === (await stationId(db, false)));
     check(equal(await read(preparation.id, attempt), preparation));
     const raw = await read(first, attempt);

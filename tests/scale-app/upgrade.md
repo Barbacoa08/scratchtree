@@ -21,6 +21,8 @@ Use a shell with no Scratchtree environment variables or service credentials. In
 
 Keep the fixture addresses unchanged. Playwright intercepts the synthetic sign-in, status, and storage requests. The two browser contexts hold separate IndexedDB stores, editor locks, and credentials. Playwright forwards the challenge and the peer's answer between operator pages. The rehearsal closes and replaces operator pages after staging, preparation, publication, readiness, and activation. A restart uses the same profile, a fresh grant, the reviewed pair, and the shared fingerprint. It checks the private copy against the local transfer record. The test relay is absent from the distributed app.
 
+The paired rehearsal keeps each signed-out V8 cache on disk. Before activation, both stations check for extra Scratchtree stores, including recovery profiles. A compiled editor may coexist with the one named synthetic cache only alongside its original detached source and a matching local release decision. It never opens that cache. This test requires exclusive access to the profiles. A database name cannot prove the cache contents or keep an older writer offline.
+
 ## Rehearse near the V8 limit
 
 Use this optional Scale check after changing transfer, publication, or recovery. It can take several minutes per engine. From the same clean shell, run the following command.

@@ -2,6 +2,7 @@ import { readFile } from 'node:fs/promises';
 import { expect, test, type Page } from '@playwright/test';
 import { installCatalogProbe } from '../fixtures/catalog-probe';
 import { catalogSyncConfig } from '../../scripts/staging-sync.mjs';
+import { pilotCache as signedOutCache } from '../../src/lib/catalog/profile-inventory';
 import { assemble } from '../../src/lib/catalog/cloud-journal';
 import type { Slot } from '../../src/lib/catalog/cloud-dexie';
 import { installNativeAccount } from '../fixtures/catalog-native';
@@ -1532,52 +1533,82 @@ test('native saved sign-in can be skipped for one launch without losing the next
     cloud.close();
   }
 });
-test('an unclaimed V8 profile blocks creation before the transfer operator starts @native-account', async ({
-  page,
-  baseURL,
-}) => {
-  const cloud = trial(baseURL!);
-  try {
-    await installCatalogProbe(page, './profile-transfer.ts');
-    const before = await page.evaluate(async () => {
-      const source = (window as unknown as V8Probe).probe.sourceName;
-      const request = indexedDB.open(source);
-      request.onupgradeneeded = () =>
-        request.result.createObjectStore('sentinel');
-      await new Promise<void>((resolve, reject) => {
-        request.onerror = () => reject(request.error);
-        request.onsuccess = () => {
-          request.result.close();
-          resolve();
-        };
-      });
-      return (await indexedDB.databases()).map((row) => row.name).sort();
-    });
-    await page.unrouteAll();
-    const calls = await cloud.install(page, true);
-    await page.goto('/');
-    const held = page.getByText(/transfer has not been released for editing/i);
-    await expect(held).toBeVisible();
-    await button(page, 'Try again').click();
-    await expect(held).toBeVisible();
-    await expect(button(page, 'Open local notes')).toHaveCount(0);
-    await expect(
-      page.getByRole('textbox', { name: 'New note Markdown' }),
-    ).toHaveCount(0);
-    expect(
-      await page.evaluate(async () =>
-        (await indexedDB.databases())
-          .map((row) => row.name)
-          .filter((name) => name?.startsWith('scratchtree-'))
-          .sort(),
-      ),
-    ).toEqual(before.filter((name) => name?.startsWith('scratchtree-')));
-    expect(calls()).toBe(0);
-    expect(cloud.unexpected).toEqual([]);
-  } finally {
-    cloud.close();
-  }
-});
+
+for (const kind of ['profile', 'cache', 'cache with an unreleased copy'])
+  test(`an unclaimed V8 ${kind} blocks editing before the transfer operator starts @native-account`, async ({
+    page,
+    baseURL,
+  }) => {
+    const cloud = trial(baseURL!);
+    try {
+      await installCatalogProbe(page, './profile-transfer.ts');
+      const profile = catalogSyncConfig({
+        SCRATCHTREE_CATALOG_SYNC: '1',
+        SCRATCHTREE_STAGING_DATABASE_URL: issuer,
+        SCRATCHTREE_STAGING_ACCOUNT_URL: 'https://catalog.invalid',
+      })!;
+      const before = await page.evaluate(
+        async ({ cache, destination }) => {
+          const f = (window as unknown as V8Probe).probe;
+          if (destination) {
+            await f.seed();
+            const db = new f.CatalogDatabase(destination);
+            try {
+              // Valid transfer companions alone must not authorize an
+              // editor beside a signed-out cache. No paired decision exists.
+              await f.transferV8Profile(db, f.options());
+            } finally {
+              db.close();
+            }
+          }
+          const source = cache ?? f.sourceName;
+          const request = indexedDB.open(source);
+          request.onupgradeneeded = () =>
+            request.result.createObjectStore('sentinel');
+          await new Promise<void>((resolve, reject) => {
+            request.onerror = () => reject(request.error);
+            request.onsuccess = () => {
+              request.result.close();
+              resolve();
+            };
+          });
+          return (await indexedDB.databases()).map((row) => row.name).sort();
+        },
+        {
+          cache: kind === 'profile' ? null : signedOutCache,
+          destination:
+            kind === 'cache with an unreleased copy'
+              ? 'scratchtree-synthetic-catalog-editor-' + profile.storageId
+              : null,
+        },
+      );
+      await page.unrouteAll();
+      const calls = await cloud.install(page, true);
+      await page.goto('/');
+      const held = page.getByText(
+        /transfer has not been released for editing/i,
+      );
+      await expect(held).toBeVisible();
+      await button(page, 'Try again').click();
+      await expect(held).toBeVisible();
+      await expect(button(page, 'Open local notes')).toHaveCount(0);
+      await expect(
+        page.getByRole('textbox', { name: 'New note Markdown' }),
+      ).toHaveCount(0);
+      expect(
+        await page.evaluate(async () =>
+          (await indexedDB.databases())
+            .map((row) => row.name)
+            .filter((name) => name?.startsWith('scratchtree-'))
+            .sort(),
+        ),
+      ).toEqual(before.filter((name) => name?.startsWith('scratchtree-')));
+      expect(calls()).toBe(0);
+      expect(cloud.unexpected).toEqual([]);
+    } finally {
+      cloud.close();
+    }
+  });
 test('a reserved transfer blocks ordinary editor creation across reload and retry @native-account', async ({
   page,
   baseURL,
@@ -1677,14 +1708,48 @@ test('two frozen stations activate through the SDK and reopen in separate compil
             ),
         );
       await connect();
-      const a = await lead.evaluate(
-        ({ source, name }) => probe.prepare(source, 'A', name),
-        { source, name },
-      );
-      const b = await peer.evaluate(
-        ({ source, name }) => probe.prepare(source, 'B', name),
-        { source, name },
-      );
+      await lead.evaluate((source) => probe.freeze(source, 'A'), source);
+      await peer.evaluate((source) => probe.freeze(source, 'B'), source);
+      // Observe subsequent operator and ordinary editor pages. The SDK
+      // cache must survive sign-out without being opened or deleted.
+      const cacheAccess: string[] = [];
+      for (const station of [lead, peer]) {
+        expect(
+          await station.evaluate(
+            async (cache) =>
+              (await indexedDB.databases()).some(({ name }) => name === cache),
+            signedOutCache,
+          ),
+        ).toBe(true);
+        const context = station.context();
+        await context.exposeFunction('recordCacheAccess', (action: string) => {
+          cacheAccess.push(action);
+        });
+        function monitorCache(cache: string) {
+          for (const key of ['open', 'deleteDatabase'] as const) {
+            const method = IDBFactory.prototype[key];
+            Object.defineProperty(IDBFactory.prototype, key, {
+              configurable: true,
+              writable: true,
+              value: new Proxy(method, {
+                apply(target, receiver, args) {
+                  if (args[0] === cache)
+                    void (
+                      window as unknown as {
+                        recordCacheAccess: (action: string) => Promise<void>;
+                      }
+                    ).recordCacheAccess(key);
+                  return Reflect.apply(target, receiver, args);
+                },
+              }),
+            });
+          }
+        }
+        await station.evaluate(monitorCache, signedOutCache);
+        await context.addInitScript(monitorCache, signedOutCache);
+      }
+      const a = await lead.evaluate((name) => probe.prepare(name), name);
+      const b = await peer.evaluate((name) => probe.prepare(name), name);
       expect(a.shared).toBe(b.shared);
       expect(a.id).not.toBe(b.id);
       const initialLead = await lead.evaluate(() => probe.initialSnapshot());
@@ -1772,6 +1837,34 @@ test('two frozen stations activate through the SDK and reopen in separate compil
       expect(cloud.controls()).toEqual(['b1', 'c1']);
       expect(cloud.control.slotAttempts).toBe(3);
       await restart('lead');
+      // The second installation discovers a separate recovery profile
+      // after staging. No activation may be published while it is present.
+      const recovery = signedOutCache + '-recovery';
+      await peer.evaluate(
+        (name) =>
+          new Promise<void>((resolve, reject) => {
+            const request = indexedDB.open(name);
+            request.onerror = () => reject(request.error);
+            request.onsuccess = () => {
+              request.result.close();
+              resolve();
+            };
+          }),
+        recovery,
+      );
+      await expect(lead.evaluate(() => probe.activate())).rejects.toThrow(
+        /unexpected database/i,
+      );
+      expect(cloud.controls()).toEqual(['b1', 'c1']);
+      await peer.evaluate(
+        (name) =>
+          new Promise<void>((resolve, reject) => {
+            const request = indexedDB.deleteDatabase(name);
+            request.onerror = () => reject(request.error);
+            request.onsuccess = () => resolve();
+          }),
+        recovery,
+      );
       expect(await lead.evaluate(() => probe.activate())).toEqual(seed);
       expect(cloud.controls()).toEqual(['b1', 'c1', 'a1']);
       await lead.close();
@@ -1829,6 +1922,15 @@ test('two frozen stations activate through the SDK and reopen in separate compil
       const shared = await cloud.readShared();
       const local = await snapshot(page),
         remote = await snapshot(other);
+      for (const station of [page, other])
+        expect(
+          await station.evaluate(
+            async (cache) =>
+              (await indexedDB.databases()).some(({ name }) => name === cache),
+            signedOutCache,
+          ),
+        ).toBe(true);
+      expect(cacheAccess).toEqual([]);
       expect(local.original).toEqual(initialLead);
       expect(remote.original).toEqual(second.before);
       expect(local.copy.device).toEqual(initialLead.device);

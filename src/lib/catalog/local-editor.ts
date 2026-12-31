@@ -1,15 +1,12 @@
 import { TransferHold } from '../platform/transfer-hold';
 import { checkEditorAdmission } from './editor-admission';
-import { disposableV8, verifyTransferCompanion } from './profile-marker';
+import { catalogInventory, pilotSource } from './profile-inventory';
+import { verifyTransferCompanion } from './profile-marker';
 import { CatalogDatabase } from './database';
 import type { Profile } from './database';
 import { catalogFiles } from './browser-files';
 import { stageLibrary, reclaimInterruptedTransfers } from './transfer';
 import { resumeRetiredPrune } from './transfer-prune';
-import {
-  catalogIdentityName,
-  isPublicationName,
-} from './cloud-publication-names';
 import { withRetention } from './retention-scheduler';
 import { openCatalogProfile } from './workspace';
 
@@ -36,7 +33,8 @@ export async function openLocalCatalog(
     'scratchtree-synthetic-catalog-editor' +
     (account ? '-' + (account.storageId ?? account.policy.id) : '');
   const issuer = account ? new URL(account.databaseUrl).hostname : undefined;
-  const companions: string[] = [];
+  let companions: string[] = [];
+  let retainedCache = false;
   // The native profile lock prevents simultaneous opens. An existing
   // detached source still needs a verified transfer before first use.
   const nativeAccount = import.meta.env.MODE === 'native-catalog' && !!account;
@@ -44,28 +42,19 @@ export async function openLocalCatalog(
     const separate = nativeAccount
       ? 'Use a separate disposable app for this test.'
       : 'Open this test build on a separate browser origin.';
-    if (!indexedDB.databases) throw Error(separate);
-    const names = (await indexedDB.databases()).map((db) => db.name);
-    for (const other of names) {
-      if (other === name || !other?.startsWith('scratchtree-')) continue;
-      if (
-        issuer &&
-        (other === catalogIdentityName(issuer) ||
-          isPublicationName(other, issuer))
-      )
-        continue;
-      if (issuer && disposableV8(other) && !names.includes(name))
-        throw new TransferHold();
-      if (!issuer || !disposableV8(other)) throw Error(separate);
-      companions.push(other);
-    }
+    ({ companions, retainedCache } = await catalogInventory(
+      name,
+      issuer,
+      separate,
+    ));
   }
   const db = new CatalogDatabase(name);
   const profile: Profile = { kind: 'local' };
   const backup = catalogFiles(db, profile, saveFile);
   try {
     await db.open();
-    await checkEditorAdmission(db, account?.databaseUrl);
+    const released = await checkEditorAdmission(db, account?.databaseUrl);
+    if (retainedCache && released !== pilotSource) throw new TransferHold();
     for (const name of companions) await verifyTransferCompanion(db, name);
     signal.throwIfAborted();
     await reclaimInterruptedTransfers(db, profile);

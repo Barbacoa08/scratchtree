@@ -70,6 +70,7 @@ export async function checkEditorAdmission(
     source: decision.source,
     account: decision.account,
   });
+  return decision.sourceName;
 }
 
 // The lead records its decision before sending an irreversible request.

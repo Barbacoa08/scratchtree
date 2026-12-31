@@ -361,7 +361,21 @@ export async function prepare(
       lead: await stationId(left.db),
       peer: await stationId(right.db),
     };
+    const peer = device === left ? right : left;
     return upgradeStation(device.db, device.options, review, pair, {
+      // The two isolated stations share this one browser context. Hide
+      // only the peer's known stores, including its reverse copies.
+      inventory: async () => {
+        const other = new Set([
+          peer.db.name,
+          peer.options.sourceName,
+          peer.options.sourceName + '-before',
+          peer.options.sourceName + '-copy',
+        ]);
+        return (await indexedDB.databases()).filter(
+          ({ name }) => !name || !other.has(name),
+        );
+      },
       identity: {
         issuer: remote.databaseUrl,
         subject: () => account,

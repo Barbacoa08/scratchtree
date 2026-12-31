@@ -109,7 +109,19 @@ function fixture({ library, remote }: Original, label: string) {
   return source;
 }
 
-async function begin(name: string, source?: Transfer) {
+export async function freeze(source: Original, label: string) {
+  const lifetime = new AbortController();
+  const release = await acquireEditor(lifetime.signal);
+  check(release);
+  try {
+    await signOutPilot(sourceName, account, fixture(source, label));
+  } finally {
+    lifetime.abort();
+    await release();
+  }
+}
+
+async function begin(name: string, first = false) {
   const lifetime = new AbortController();
   const { signal } = lifetime;
   const lease = await acquireEditor(signal);
@@ -130,7 +142,6 @@ async function begin(name: string, source?: Transfer) {
     }
   }
   try {
-    if (source) await signOutPilot(sourceName, account, source);
     const before = await readV8(sourceName);
     const identity = (auth = await openCatalogIdentity(databaseUrl, signal));
     const prompts = identity.login.userInteraction.subscribe((prompt) => {
@@ -168,7 +179,7 @@ async function begin(name: string, source?: Transfer) {
       },
     };
     const checkpoint = await reviewStation(station);
-    const id = await stationId(db, !!source);
+    const id = await stationId(db, first);
 
     return { id, checkpoint, station, identity, grant, db, before, close };
   } catch (error) {
@@ -176,8 +187,8 @@ async function begin(name: string, source?: Transfer) {
     throw error;
   }
 }
-export async function prepare(source: Original, label: string, name: string) {
-  open = await begin(name, fixture(source, label));
+export async function prepare(name: string) {
+  open = await begin(name, true);
   return { id: open.id, shared: open.checkpoint.shared };
 }
 // The trusted relay retains only the public pair and shared fingerprint.
