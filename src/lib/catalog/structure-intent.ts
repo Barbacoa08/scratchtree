@@ -246,7 +246,7 @@ export function checkStructuralIntent(a: StructuralIntent) {
             'afterFrom',
             'afterTo',
           ],
-          ['operationId', 'proof', 'deletedAt'],
+          ['operationId', 'proof', 'deletedAt', 'liveEpoch'],
         ) &&
           (r.operationId === undefined || uuid(r.operationId)) &&
           (r.deletedAt === undefined || integer(r.deletedAt)) &&
@@ -255,6 +255,15 @@ export function checkStructuralIntent(a: StructuralIntent) {
           [r.ids, r.beforeFrom, r.beforeTo, r.afterFrom, r.afterTo].every(
             ids,
           ) &&
+          (r.liveEpoch === undefined ||
+            (uuid(r.liveEpoch) &&
+              !!r.proof &&
+              r.ids.length === 1 &&
+              r.from.scope === 'live' &&
+              r.to.scope === 'live' &&
+              r.from.itemId !== r.to.itemId &&
+              r.deletedAt === undefined &&
+              !!r.operationId)) &&
           (r.proof === undefined
             ? r.from.scope === r.to.scope
             : proof(r.proof)),

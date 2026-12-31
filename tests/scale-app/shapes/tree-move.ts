@@ -301,6 +301,10 @@ export async function auditTreeMove(
       'Missing move proof',
     );
     proofRows = request.proof.before.length + request.proof.after.length;
+    check(
+      request.liveEpoch && proofRows === 14,
+      'Expected two exact orders and their live ancestors on each side of the move',
+    );
     await step('apply one tree move and record history', async () => {
       check(await c.moveItems(request), c.state.error);
       check(c.state.undoAction === 'Move', 'Tree move did not record Undo');

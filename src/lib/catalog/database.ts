@@ -251,7 +251,7 @@ export function splitItem(
     { epoch, key, id: item.id, markdown, version },
   ];
 }
-const schema = 3;
+const schema = 4;
 
 // Dexie can retry VersionError without a version and repair missing stores
 // before its ready event. Keep every open pinned, including that retry.
@@ -292,7 +292,8 @@ export class CatalogDatabase extends Dexie {
     // Existing header and body pairs remain valid without rewriting Markdown.
     this.version(schema).stores({
       manifest: 'key',
-      headers: '[epoch+key],epoch,[epoch+kind],[epoch+deletedAt]',
+      headers:
+        '[epoch+key],epoch,[epoch+kind],[epoch+deletedAt],[epoch+parentId]',
       sources: '[epoch+key],epoch',
       orders: '[epoch+owner],epoch',
       drafts: '[epoch+key],epoch',

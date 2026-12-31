@@ -312,7 +312,7 @@ test('prior catalog pairs reopen, survive metadata changes, and rejoin on a sour
     const {
       seed,
       disposable,
-      copyToCatalogV2,
+      copyToEarlierCatalog,
       readSavedMarkdown,
       fails,
       collect,
@@ -334,7 +334,7 @@ test('prior catalog pairs reopen, survive metadata changes, and rejoin on a sour
       const before = await collect(
         exportLibrary(source, profile, session.bound),
       );
-      await copyToCatalogV2(source, db.name);
+      await copyToEarlierCatalog(source, db.name, 2);
       let s = await CatalogSession.open(db, profile);
       const initial = await collect(exportLibrary(db, profile, s.bound));
       const key: [string, string] = [s.bound.epoch, id];

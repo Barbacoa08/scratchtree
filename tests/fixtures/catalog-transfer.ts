@@ -75,14 +75,18 @@ export async function seed(profile: Profile = { kind: 'local' }) {
 
 // Seed the prior disposable schema with unmodified matching pairs. Freeze
 // the historical table definitions here independently of the new opener.
-export async function copyToCatalogV2(source: CatalogDatabase, name: string) {
+export async function copyToEarlierCatalog(
+  source: CatalogDatabase,
+  name: string,
+  version: 2 | 3,
+) {
   if (
     name === source.name ||
     !name.startsWith('scratchtree-synthetic-catalog-')
   )
     throw Error('Expected an empty disposable test destination.');
   const old = new Dexie(name, { addons: [] });
-  old.version(2).stores({
+  old.version(version).stores({
     manifest: 'key',
     headers: '[epoch+key],epoch,[epoch+kind],[epoch+deletedAt]',
     sources: '[epoch+key],epoch',

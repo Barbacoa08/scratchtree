@@ -81,6 +81,8 @@ export interface UndoDeleteRequest {
   proof: StructuralProof;
 }
 export interface MoveItems {
+  /** Both live sibling groups and their ancestry, bound to one catalog. */
+  liveEpoch?: string;
   operationId?: string;
   proof?: StructuralProof;
   deletedAt?: number;
@@ -129,6 +131,11 @@ export interface Repository {
   readonly structuralPolicy?: import('../domain/items').StructuralPolicy;
   readonly workspaceIndex?: import('../workspace/workspace-index').WorkspaceIndex;
   /** Read authoritative structural evidence at the captured generation. */
+  readLiveMove?(
+    from: Location,
+    to: Location,
+    expectedGeneration: number,
+  ): Promise<WorkspaceSnapshot>;
   readStructure?(expectedGeneration?: number): Promise<WorkspaceSnapshot>;
   /** Return undefined for an absent target and reject a stale generation.
    * The containing location, when requested, includes inherited Trash scope. */

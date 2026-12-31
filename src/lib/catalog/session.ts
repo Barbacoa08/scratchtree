@@ -11,6 +11,7 @@ import { composeKey, composeOwner, itemLabel } from '../domain/hierarchy';
 import { utf8Bytes } from '../domain/utf8';
 import { canonicalJson, historyOperationId } from '../sync/intents';
 import { checkStructuralIntent } from './structure-intent';
+import { liveMoveRows } from './live-move';
 import { receiptCommand } from './structure-receipt';
 import {
   applyStructure,
@@ -698,6 +699,26 @@ export class CatalogSession {
     valid(same(this.bound, bound));
     this.structure = rows;
     return snapshot;
+  }
+  async readLiveMove(
+    source: Location,
+    destination: Location,
+    generation: number,
+  ) {
+    const { db, bound } = this;
+    const from = { ...source },
+      to = { ...destination };
+    valid(generation === bound.revision);
+    const result = await db.transaction(
+      'r',
+      [db.manifest, db.headers, db.orders],
+      async () => {
+        const m = await this.verify(bound);
+        return (await liveMoveRows(db, m, from, to)).snapshot;
+      },
+    );
+    valid(same(this.bound, bound));
+    return result;
   }
   async readHistoryItem(
     id: string,

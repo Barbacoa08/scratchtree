@@ -2552,11 +2552,42 @@ export class WorkspaceController {
       };
   }
 
+  private async liveMoveStructure(
+    snapshot: WorkspaceSnapshot,
+    from: Location,
+    to: Location,
+  ) {
+    const w = snapshot.window;
+    const read = this.repo.readLiveMove;
+    if (!w || !read || this.repo.viewEpoch !== w.epoch)
+      throw new ChangedHistory();
+    const result = await read.call(
+      this.repo,
+      { ...from },
+      { ...to },
+      w.generation,
+    );
+    if (result.window || this.repo.viewEpoch !== w.epoch)
+      throw new ChangedHistory();
+    return result;
+  }
+
   async prepareMove(ids: string[], to: Location, gap: number | 'append') {
     const selection = [...ids],
       destination = { ...to };
     const snapshot = this.state.snapshot;
-    const structure = await this.structure(snapshot);
+    const from = snapshot.window?.location;
+    const scoped =
+      from &&
+      selection.length === 1 &&
+      from.scope === 'live' &&
+      destination.scope === 'live' &&
+      from.itemId !== destination.itemId &&
+      snapshot.window?.order.includes(selection[0]) &&
+      this.repo.readLiveMove;
+    const structure = scoped
+      ? await this.liveMoveStructure(snapshot, from, destination)
+      : await this.structure(snapshot);
     if (
       this.state.snapshot.window?.generation !== snapshot.window?.generation ||
       this.state.snapshot.window?.epoch !== snapshot.window?.epoch ||
@@ -2571,7 +2602,9 @@ export class WorkspaceController {
             (item) => !selected.has(item.id),
           ).length
         : gap;
-    return this.captureMove(selection, destination, index, structure);
+    const request = this.captureMove(selection, destination, index, structure);
+    if (scoped) request.liveEpoch = snapshot.window!.epoch;
+    return request;
   }
 
   private captureGroup(
@@ -2746,7 +2779,11 @@ export class WorkspaceController {
         const saved = await this.repo.moveItems(captured);
         this.recordMove(
           captured,
-          saved.window ? await this.structure(saved) : saved,
+          captured.liveEpoch
+            ? await this.liveMoveStructure(saved, captured.from, captured.to)
+            : saved.window
+              ? await this.structure(saved)
+              : saved,
         );
         return saved;
       },

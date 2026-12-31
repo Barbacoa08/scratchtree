@@ -1,3 +1,4 @@
+import { historyOwners, liveMoveRows } from './live-move';
 import { composeKey } from '../domain/hierarchy';
 import * as rules from '../domain/items';
 import { MAX_SOURCE, type Item, type WorkspaceSnapshot } from '../domain/notes';
@@ -276,6 +277,50 @@ function updatedHeader(h: Header, item: Item): Header | undefined {
   };
 }
 
+// A single live move leaves every descendant, draft, group, and Trash
+// record unchanged. Rebuild the two exact orders inside the write lock,
+// apply the same domain rules as the full path, and write only these owners.
+// A scoped projection must never replace the full structure cache.
+async function commitLiveMove(
+  db: CatalogDatabase,
+  m: Manifest,
+  a: StructuralIntent,
+  view: Awaited<ReturnType<typeof liveMoveRows>>,
+) {
+  const { snapshot, owners, headers, orders } = view;
+  ensure(!mutate(snapshot, a).length && !snapshot.undoDeleteIds.length);
+  const projected = structuralOrders(snapshot, m.epoch);
+  const updated: Header[] = [];
+  for (const item of snapshot.items) {
+    const original = headers.get(item.id);
+    ensure(original);
+    const next = updatedHeader(original, item);
+    if (next) updated.push(next);
+  }
+  await putVersionedHeaders(db, updated, m.revision + 1);
+  const changed: Order[] = [];
+  for (const owner of owners) {
+    const after = projected.find((group) => group.owner === owner);
+    const before = orders.get(owner);
+    if (!after) {
+      if (before) {
+        await db.orders.delete([m.epoch, owner]);
+        changed.push({ epoch: m.epoch, owner, ids: [] });
+      }
+    } else if (!sameOrder(before, after)) {
+      await db.orders.put(after);
+      changed.push(after);
+    }
+  }
+  if (updated.some((h) => h.kind !== headers.get(h.id)?.kind))
+    await validateCatalogMetadata(db, m);
+  return {
+    orders: changed,
+    touched: updated.map((h) => h.id),
+    next: undefined,
+  };
+}
+
 export async function applyStructure(
   db: CatalogDatabase,
   m: Manifest,
@@ -284,6 +329,29 @@ export async function applyStructure(
   cache?: StructureRows,
   index?: StructureIndex,
 ) {
+  if (a.kind === 'moveItems' && a.request.liveEpoch !== undefined) {
+    ensure(
+      a.request.liveEpoch === m.epoch &&
+        a.request.ids.length === 1 &&
+        a.request.proof,
+    );
+    return commitLiveMove(
+      db,
+      m,
+      a,
+      await liveMoveRows(db, m, a.request.from, a.request.to),
+    );
+  }
+  if (a.kind === 'applyHistory' && m.profile.kind === 'local') {
+    const pair = historyOwners(a.request);
+    if (pair)
+      return commitLiveMove(
+        db,
+        m,
+        a,
+        await liveMoveRows(db, m, pair[0], pair[1]),
+      );
+  }
   const { snapshot, rows } = await readStructureRows(db, m, cache, index);
   const removed = mutate(snapshot, a);
   ensure(m.purges + removed.length <= LIMITS.purges);

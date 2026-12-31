@@ -34,4 +34,6 @@ The tree check moves one tree between two live parents with existing children. A
 
 The timings cover controller capture, move and history recording, Undo, Redo, and reopening. Separate checks verify the saved row totals, exact descendant Markdown and parent edges, exact sibling order, and structural receipts. Reported proof rows count both captured states. Receipt sizes measure the UTF-8 length of each serialized local receipt for the move, Undo, and Redo.
 
+The live move reads both complete sibling lists and their ancestor paths. This fixture expects 14 proof rows for its seven relevant entries before and after the move. A move to or from Root also counts indexed children and verifies the individual Trash roots. Those costs depend on the library shape and are outside this specific measurement.
+
 Run one fixture at a time. Each run builds an in-memory bundle and passes the output through Playwright request interception. Its fresh profile lives under the ignored `.projects/scale/shapes/` directory and is removed on exit. The launcher samples the profile once per second and at completion. It fails above 950 MiB. Sampling cannot cap usage between checks.

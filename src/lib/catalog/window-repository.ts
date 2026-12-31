@@ -365,6 +365,22 @@ export function windowRepository(
       current(expectedGeneration);
       return snapshot;
     },
+    ...(session.bound.profile.kind === 'local' && {
+      async readLiveMove(
+        from: Location,
+        to: Location,
+        expectedGeneration: number,
+      ) {
+        current(expectedGeneration);
+        const snapshot = await session.readLiveMove(
+          from,
+          to,
+          expectedGeneration,
+        );
+        current(expectedGeneration);
+        return snapshot;
+      },
+    }),
     async readHistoryItem(id, expectedGeneration, includeLocation) {
       current(expectedGeneration);
       const evidence = await session.readHistoryItem(
