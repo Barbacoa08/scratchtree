@@ -189,13 +189,24 @@ export async function putVersionedHeaders(
   headers: readonly Header[],
   version: number,
 ) {
-  for (let start = 0; start < headers.length; start += 32) {
-    const batch = headers.slice(start, start + 32);
+  const byteLimit = 8 * MAX_SOURCE;
+  for (let start = 0; start < headers.length;) {
+    let end = start;
+    let bytes = 0;
+    while (end < headers.length && end - start < headerBatch) {
+      const size = headers[end].bytes;
+      check(counter(size) && size <= MAX_SOURCE);
+      if (bytes + size > byteLimit) break;
+      bytes += size;
+      end++;
+    }
+    const batch = headers.slice(start, end);
     const sources = await readVersionedSources(db, batch);
     const touchedSources = sources.map((source) => ({ ...source, version }));
     const touchedHeaders = batch.map((header) => ({ ...header, version }));
     await db.headers.bulkPut(touchedHeaders);
     await db.sources.bulkPut(touchedSources);
+    start = end;
   }
 }
 

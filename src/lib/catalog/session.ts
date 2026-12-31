@@ -185,11 +185,32 @@ async function inspectBranch(
   let id: string | null = loc.itemId,
     owner: Header | undefined;
   const seen = new Set<string>();
+  let ancestors: Map<string, Header> | undefined;
   let trash = false;
   while (id !== null) {
     valid(id !== forbidden && !seen.has(id), 'Cyclic destination.');
     seen.add(id);
-    const h: Header = await checkedHeader(db, epoch, id);
+    // Shallow branches use keyed reads. For a deep branch, prefetch a
+    // bounded tree index once in the same transaction and check each exact
+    // ancestor as usual.
+    if (seen.size === 33) {
+      const limit = 4096;
+      const trees = db.headers
+        .where('[epoch+kind]')
+        .equals([epoch, 'tree'])
+        .limit(limit + 1);
+      if ((await trees.count()) <= limit)
+        ancestors = new Map(
+          (await trees.toArray()).map((tree) => [tree.key, tree]),
+        );
+    }
+    const key = exactKey(id);
+    const h: Header = requireHeader(
+      ancestors?.get(key) ?? (await db.headers.get([epoch, key])),
+      epoch,
+      key,
+      id,
+    );
     if (owner) valid(h.kind === 'tree');
     owner ??= h;
     if (h.deletedAt !== null) trash = true;
