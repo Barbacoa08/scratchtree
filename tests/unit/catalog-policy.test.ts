@@ -1,6 +1,7 @@
 import { test, expect } from 'vitest';
 import {
   catalogSyncConfig,
+  nativeCatalogSyncConfig,
   stagingSyncConfig,
 } from '../../scripts/staging-sync.mjs';
 const env = {
@@ -38,4 +39,24 @@ test('test-only trial setup changes the network policy without changing the loca
       SCRATCHTREE_STAGING_REGISTRATION: 'off',
     })?.register,
   ).toBe(false);
+});
+
+test('native catalog sync needs separate explicit opt-in and refuses setup or service overlap', () => {
+  const web = { ...env, SCRATCHTREE_CATALOG_SYNC: '1' };
+  expect(nativeCatalogSyncConfig(web)).toBeNull();
+  const selected = {
+    ...env,
+    SCRATCHTREE_NATIVE_CATALOG_SYNC: '1',
+    SCRATCHTREE_STAGING_REGISTRATION: 'off',
+  };
+  expect(nativeCatalogSyncConfig(selected)).toEqual(catalogSyncConfig(web));
+  for (const change of [
+    { SCRATCHTREE_CATALOG_SETUP: '1' },
+    { SCRATCHTREE_STAGING_REGISTRATION: undefined },
+    { SCRATCHTREE_STAGING_ACCOUNT_URL: 'https://other.dexie.cloud' },
+    { SCRATCHTREE_STAGING_ACCOUNT_URL: 'https://dexie.cloud' },
+    { SCRATCHTREE_STAGING_DATABASE_URL: 'http://fixture.dexie.cloud' },
+  ]) {
+    expect(() => nativeCatalogSyncConfig({ ...selected, ...change })).toThrow();
+  }
 });

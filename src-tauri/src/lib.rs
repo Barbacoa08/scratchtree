@@ -20,14 +20,21 @@ use tauri_plugin_dialog::DialogExt;
 use tauri_plugin_opener::OpenerExt;
 
 fn catalog_identity(identifier: &str) -> bool {
-    identifier
-        .strip_prefix("tech.barbajoe.scratchtree.scale")
-        .is_some_and(|suffix| {
-            suffix.len() == 32
-                && suffix
-                    .bytes()
-                    .all(|c| c.is_ascii_digit() || (b'a'..=b'f').contains(&c))
-        })
+    matches_catalog(identifier, false) || matches_catalog(identifier, true)
+}
+
+fn matches_catalog(identifier: &str, sync: bool) -> bool {
+    let prefix = if sync {
+        "tech.barbajoe.scratchtree.catalogsync"
+    } else {
+        "tech.barbajoe.scratchtree.scale"
+    };
+    identifier.strip_prefix(prefix).is_some_and(|suffix| {
+        suffix.len() == 32
+            && suffix
+                .bytes()
+                .all(|c| c.is_ascii_digit() || (b'a'..=b'f').contains(&c))
+    })
 }
 
 fn require_catalog(app: &tauri::AppHandle) -> Result<()> {
@@ -300,8 +307,14 @@ fn compatible_frontend(version: Option<&[u8]>, identifier: &str, debug: bool) ->
         return false;
     };
     match manifest.get("version").and_then(|v| v.as_str()) {
-        Some("native-catalog") => debug && catalog_identity(identifier),
-        Some("public-web-catalog") | Some("") | None => false,
+        Some("native-catalog") => debug && matches_catalog(identifier, false),
+        Some("native-catalog-sync") => debug && matches_catalog(identifier, true),
+        Some(mode)
+            if mode.starts_with("public-web-catalog") || mode.starts_with("native-catalog") =>
+        {
+            false
+        }
+        Some("") | None => false,
         Some(_) => !catalog_identity(identifier),
     }
 }
@@ -320,6 +333,19 @@ fn refuse_mismatched_catalog_before_native_setup() {
     ));
     assert!(!compatible_frontend(catalog, probe, false));
     assert!(compatible_frontend(catalog, probe, true));
+    let sync = Some(br#"{"version":"native-catalog-sync"}"#.as_slice());
+    let connected = "tech.barbajoe.scratchtree.catalogsync0123456789abcdef0123456789abcdef";
+    assert!(compatible_frontend(sync, connected, true));
+    assert!(!compatible_frontend(sync, connected, false));
+    assert!(!compatible_frontend(sync, probe, true));
+    assert!(!compatible_frontend(sync, ordinary, true));
+    assert!(!compatible_frontend(catalog, connected, true));
+    assert!(!compatible_frontend(None, connected, true));
+    assert!(!compatible_frontend(
+        Some(br#"{"version":"public-web-catalog.example"}"#),
+        ordinary,
+        true
+    ));
     assert!(!compatible_frontend(
         Some(br#"{"version":"public-web-catalog"}"#),
         probe,

@@ -210,6 +210,7 @@ function fixture() {
   mocks.pass.mockImplementation(confirmed);
   async function open(
     accountProfile: Parameters<typeof attachCatalogAccount>[2] = profile,
+    beforeSavedSession?: () => Promise<void | AbortSignal>,
   ) {
     const lifetime = new AbortController();
     const workspace = await attachCatalogAccount(
@@ -217,6 +218,7 @@ function fixture() {
       binding,
       accountProfile,
       lifetime.signal,
+      beforeSavedSession,
     );
     const auth = workspace.auth!;
     const sync = workspace.sync!;
@@ -225,7 +227,7 @@ function fixture() {
     auth?.subscribe((next) => {
       authState = next;
     });
-    sync.subscribe((next) => {
+    sync?.subscribe((next) => {
       state = next;
     });
     workspace.attachController?.(controller);
@@ -435,7 +437,11 @@ test('an attached expired setup stays writable over capacity and sign-out cancel
 
 test('writes the cleanup barrier before login, resumes only the same subject, and cold starts locally after logout', async () => {
   const f = fixture();
-  const first = await f.open();
+  const notice = vi.fn(async () => {
+    expect(mocks.open).toHaveBeenCalledTimes(1);
+  });
+  const first = await f.open(profile, notice);
+  expect(notice).not.toHaveBeenCalled();
   await advance(60000);
   expect(first.state.state).toBe('local-only');
   expect(mocks.prepare).not.toHaveBeenCalled();
@@ -460,7 +466,28 @@ test('writes the cleanup barrier before login, resumes only the same subject, an
   expect(mocks.prepare).toHaveBeenCalledWith(profile.policy.id);
   first.close();
   expect(f.release).toHaveBeenCalledTimes(1);
-  const resumed = await f.open();
+  const original = mocks.open.getMockImplementation()!;
+  let release!: () => void;
+  const key = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  mocks.open.mockImplementationOnce(async (...args) => {
+    await key;
+    return original(...args);
+  });
+  let settled = false;
+  const reopening = f.open(profile, notice).then((editor) => {
+    settled = true;
+    return editor;
+  });
+  await advance();
+  expect(notice).toHaveBeenCalledTimes(1);
+  expect(mocks.open).toHaveBeenCalledTimes(2);
+  expect(settled).toBe(false);
+  expect(mocks.pass).toHaveBeenCalledTimes(1);
+  release();
+  const resumed = await reopening;
+  expect(notice).toHaveBeenCalledTimes(1);
   await advance();
   expect(mocks.pass).toHaveBeenCalledTimes(2);
   expect(resumed.state.state).toBe('up-to-date');
@@ -471,7 +498,8 @@ test('writes the cleanup barrier before login, resumes only the same subject, an
   expect(f.rows.get(ledgerKey)).toMatchObject({ account, baseline: validHead });
   resumed.close();
   const opens = mocks.open.mock.calls.length;
-  const cold = await f.open();
+  const cold = await f.open(profile, notice);
+  expect(notice).toHaveBeenCalledTimes(1);
   f.save();
   await advance(60000);
   expect(cold.state.state).toBe('local-only');
@@ -858,6 +886,10 @@ test('a missing retained account ledger cannot turn an attached session into a f
   await first.signIn();
   first.close();
   f.rows.delete(ledgerKey);
+  const notice = vi.fn(async () => {});
+  await expect(f.open(profile, notice)).rejects.toThrow();
+  expect(notice).toHaveBeenCalledTimes(1);
+  expect(f.marker()).toMatchObject({ mode: 'attached' });
   const second = await f.open();
   await advance();
   expect(mocks.open).toHaveBeenCalledTimes(1);
@@ -1110,4 +1142,50 @@ test('sign-in Retry completes a held handoff before capturing the next pass', as
   expect(mocks.pass).toHaveBeenCalledTimes(2);
   expect(editor.authState.phase).toBe('signed-in');
   editor.close();
+});
+
+test('a failed saved key open preserves the account and a retry starts a fresh attempt', async () => {
+  const f = fixture();
+  const first = await f.open();
+  await first.signIn();
+  first.close();
+  const before = f.marker();
+  const notice = vi.fn(async () => {});
+  mocks.open.mockRejectedValueOnce(Error('Key unavailable'));
+  await expect(f.open(profile, notice)).rejects.toThrow('Key unavailable');
+  expect(f.marker()).toEqual(before);
+  expect(mocks.pass).toHaveBeenCalledTimes(1);
+  const next = await f.open(profile, notice);
+  await advance();
+  expect(notice).toHaveBeenCalledTimes(2);
+  expect(next.state.state).toBe('up-to-date');
+  next.close();
+});
+
+test('a stalled saved Mac session can open the same notes locally without an account pass', async () => {
+  const f = fixture();
+  const first = await f.open();
+  await first.signIn();
+  first.close();
+  const skip = new AbortController();
+  mocks.open.mockImplementationOnce(async (_url, signal) => {
+    await new Promise<never>((_, reject) =>
+      signal.addEventListener('abort', () => reject(signal.reason)),
+    );
+    throw Error('Unexpected completion');
+  });
+  const opening = f.open(profile, async () => skip.signal);
+  await advance();
+  expect(mocks.open).toHaveBeenCalledTimes(2);
+  skip.abort();
+  const local = await opening;
+  expect(local.auth).toBeUndefined();
+  expect(local.sync).toBeUndefined();
+  expect(f.marker()).toMatchObject({ mode: 'attached', account });
+  expect(mocks.pass).toHaveBeenCalledTimes(1);
+  local.close();
+  const resumed = await f.open(profile, async () => {});
+  await advance();
+  expect(resumed.state.state).toBe('up-to-date');
+  resumed.close();
 });

@@ -3,6 +3,7 @@ import { CloudAuthController } from '../sync/auth';
 import type { SyncPort, SyncState } from '../sync/service-types';
 import type { syncProfile } from '../sync/sync-profile';
 import type { WorkspaceController } from '../workspace/controller';
+import { readLedger } from './cloud-journal';
 import { catalogAccountAccess } from './cloud-account-access';
 import {
   CatalogAccountMismatch,
@@ -55,6 +56,7 @@ export async function attachCatalogAccount(
   binding: Binding,
   profile: NonNullable<typeof syncProfile>,
   signal: AbortSignal,
+  beforeSavedSession?: () => Promise<void | AbortSignal>,
 ): Promise<WebWorkspace> {
   const lifetime = new AbortController();
   const alive = lifetime.signal;
@@ -103,6 +105,30 @@ export async function attachCatalogAccount(
   }
 
   const { access, authorize } = connection;
+  // Reveal the existing Mac startup explanation before a retained login can
+  // request its key. The SDK may initialize identity metadata online.
+  // The controller owns the later grant check and all note transfers.
+  if (beforeSavedSession && access.marker?.mode === 'attached') {
+    let localOnly: AbortSignal | void = undefined;
+    try {
+      localOnly = await beforeSavedSession();
+      const opening = localOnly ? AbortSignal.any([signal, localOnly]) : signal;
+      opening.throwIfAborted();
+      const subject = access.marker.account;
+      if (!(await readLedger(db, subject, binding.session.info)))
+        throw new CatalogAccountMismatch();
+      opening.throwIfAborted();
+      const identity = await access.open(opening, 'mac-resume');
+      opening.throwIfAborted();
+      if (identity.subject() !== subject) throw new CatalogAccountMismatch();
+    } catch (error) {
+      lifetime.abort();
+      access.release();
+      signal.throwIfAborted();
+      if (localOnly?.aborted) return workspace;
+      throw error;
+    }
+  }
   let login: AbortController | undefined;
   let cleanupRequired = false;
   let controller: WorkspaceController | undefined;

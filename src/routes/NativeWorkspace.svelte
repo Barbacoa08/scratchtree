@@ -39,6 +39,7 @@
   let localRecoveryButton = $state<HTMLButtonElement>();
   let showOpening = $state(false);
   let explainKeychain = $state(false);
+  let skipConnection = $state<AbortController>();
   let workspaceSettled = $state(false);
   let openingVisible = $derived(
     showOpening && phase !== 'failed' && !workspaceSettled,
@@ -174,18 +175,43 @@
           releaseProfile = release;
         }
         controller.signal.throwIfAborted();
+        const beforeOpenCloudCache = mac
+          ? async () => {
+              controller.signal.throwIfAborted();
+              showOpening = true;
+              explainKeychain = true;
+              await tick();
+              await revealStartup();
+              controller.signal.throwIfAborted();
+            }
+          : undefined;
         if (catalogTest) {
           if (!isTauri() || !navigator.locks)
             throw Error('Missing native storage lock.');
           const { openLocalCatalog } =
             await import('../lib/catalog/local-editor');
-          const current = await openLocalCatalog(controller.signal);
+          const current = await openLocalCatalog(
+            controller.signal,
+            syncProfile,
+            useLocalRecovery
+              ? 'local-session'
+              : beforeOpenCloudCache &&
+                  (async () => {
+                    const skip = new AbortController();
+                    skipConnection = skip;
+                    await beforeOpenCloudCache();
+                    return skip.signal;
+                  }),
+          );
+          skipConnection = undefined;
           if (controller.signal.aborted) {
             current.close();
             releaseProfile?.();
             return;
           }
           catalog = current;
+          auth = current.auth;
+          sync = current.sync;
           ready = (workspace) => current.attachController?.(workspace);
           repository = current.repository;
           current.onRestoreReadFailure?.(() => {
@@ -193,6 +219,8 @@
             restoreCommitted = true;
             current.close();
             catalog = undefined;
+            auth = undefined;
+            sync = undefined;
             releaseProfile?.();
             releaseProfile = undefined;
             workspaceSettled = false;
@@ -205,16 +233,7 @@
             useLocalRecovery,
             files: nativeBackupFiles,
             signal: controller.signal,
-            beforeOpenCloudCache: mac
-              ? async () => {
-                  controller.signal.throwIfAborted();
-                  showOpening = true;
-                  explainKeychain = true;
-                  await tick();
-                  await revealStartup();
-                  controller.signal.throwIfAborted();
-                }
-              : undefined,
+            beforeOpenCloudCache,
           });
           if (controller.signal.aborted) {
             candidate.close();
@@ -235,10 +254,12 @@
       }
       phase = 'ready';
     } catch {
+      skipConnection = undefined;
       releaseProfile?.();
       releaseProfile = undefined;
       clearTimeout(noticeTimer);
       if (!controller.signal.aborted) {
+        if (catalogTest && useLocalRecovery) explainKeychain = true;
         if (!profileBusy) incident(useLocalRecovery ? 'recovery' : 'open');
         phase = 'failed';
       }
@@ -337,6 +358,17 @@
               </p>
             {/if}
           </div>
+          {#if skipConnection}
+            <p>
+              You can open local notes without syncing this time. Scratchtree
+              will try to reconnect the next time it opens.
+            </p>
+            <button
+              type="button"
+              class="startup-local"
+              onclick={() => skipConnection?.abort()}>Open local notes</button
+            >
+          {/if}
         </section>
       {/if}
       {#if phase === 'failed'}
@@ -358,7 +390,19 @@
           bind:this={retryButton}
           onclick={() => void open()}>Try again</button
         >
-        {#if !profileBusy && !catalogTest}<hr />
+        {#if !profileBusy && catalogTest && explainKeychain}
+          <hr />
+          <p>
+            You can open the notes on this Mac without syncing. Scratchtree will
+            try to reconnect the next time it opens.
+          </p>
+          <button
+            type="button"
+            class="startup-local"
+            bind:this={localRecoveryButton}
+            onclick={() => void open(true)}>Open local notes</button
+          >
+        {:else if !profileBusy && !catalogTest}<hr />
           <p>
             You can open a separate set of local notes. Scratchtree will
             remember this choice for future launches, and your existing library

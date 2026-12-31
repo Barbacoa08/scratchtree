@@ -179,6 +179,32 @@ describe('catalog identity isolation', () => {
     expect(sdk.instantiate).not.toHaveBeenCalled();
   });
 
+  it('keeps a saved Mac session opening past the request deadline', async () => {
+    const loading = deferred();
+    sdk.open.mockReturnValue(loading.promise);
+    const deadline = new AbortController();
+    const timeout = vi
+      .spyOn(AbortSignal, 'timeout')
+      .mockReturnValue(deadline.signal);
+    try {
+      const opening = openCatalogIdentity(
+        issuer,
+        signal(),
+        false,
+        'mac-resume',
+      );
+      await vi.waitFor(() => expect(sdk.open).toHaveBeenCalledOnce());
+      deadline.abort(new Error('request deadline'));
+      loading.finish();
+      const resumed = await opening;
+      expect(sdk.close).not.toHaveBeenCalled();
+      resumed.close();
+    } finally {
+      loading.finish();
+      timeout.mockRestore();
+    }
+  });
+
   it('closes a pending SDK open on abort', async () => {
     const loading = deferred();
     sdk.open.mockReturnValue(loading.promise);

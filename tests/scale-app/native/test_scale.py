@@ -54,6 +54,24 @@ class ScaleGuards(unittest.TestCase):
             with self.subTest(value=value), self.assertRaises(scale.Refused):
                 scale.identity(value)
 
+    def test_network_policy_is_opt_in_and_distinct(self):
+        env = {}
+        self.assertEqual(scale.test_network(None, env), (scale.CSP, 'native-catalog'))
+        self.assertEqual(env, {})
+        db, account = 'https://fixture.dexie.cloud', 'https://catalog.invalid'
+        policy = {'databaseUrl': db, 'accountUrl': account, 'register': False, 'policy': {}}
+        with patch.object(scale, 'command', return_value=json.dumps(policy)):
+            csp, marker = scale.test_network((db, account), env)
+            with self.assertRaises(scale.Refused):
+                scale.test_network((db, account + '/'), {})
+        self.assertEqual(marker, 'native-catalog-sync')
+        self.assertEqual(env['SCRATCHTREE_STAGING_REGISTRATION'], 'off')
+        self.assertIn(f'connect-src ipc: http://ipc.localhost {db} {account};', csp)
+        identifier = scale.SYNC_PREFIX + 'a' * 32
+        self.assertEqual(scale.identity(identifier), identifier)
+        with self.assertRaises(scale.Refused):
+            scale.identity(identifier + 'x')
+
     def test_release_metadata_and_wrong_binary_fail_before_signature_tools(self):
         with patch.object(scale, 'command') as command:
             self.write_info('tech.barbajoe.scratchtree')

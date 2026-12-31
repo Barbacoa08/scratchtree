@@ -70,6 +70,7 @@ export async function openCatalogIdentity(
   databaseUrl: string,
   signal: AbortSignal,
   register = false,
+  openingMode: 'standard' | 'mac-resume' = 'standard',
 ): Promise<CatalogIdentity> {
   signal.throwIfAborted();
   const issuer = issuerOrigin(databaseUrl);
@@ -126,8 +127,11 @@ export async function openCatalogIdentity(
     await awaitCatalogSignal(opening, () =>
       removePublicationCaches(issuer, opening),
     );
-    await awaitCatalogSignal(opening, () => db.open());
-    opening.throwIfAborted();
+    // The macOS key prompt is user-paced. The SDK can also perform an
+    // initial identity pull during open. Keep cancellation active throughout.
+    const sdkOpen = openingMode === 'mac-resume' ? lifetime.signal : opening;
+    await awaitCatalogSignal(sdkOpen, () => db.open());
+    sdkOpen.throwIfAborted();
   } catch (error) {
     stop(error);
     throw error;

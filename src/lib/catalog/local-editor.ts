@@ -17,16 +17,15 @@ import type { syncProfile } from '../sync/sync-profile';
 export async function openLocalCatalog(
   signal: AbortSignal,
   account: typeof syncProfile = null,
+  beforeSavedSession?: (() => Promise<void | AbortSignal>) | 'local-session',
 ) {
+  const localSession = beforeSavedSession === 'local-session';
+  if (localSession && (import.meta.env.MODE !== 'native-catalog' || !account))
+    throw Error('Expected a native account profile.');
   let saveFile;
   if (import.meta.env.MODE === 'native-catalog') {
-    const { getIdentifier } = await import('@tauri-apps/api/app');
-    if (
-      !/^tech\.barbajoe\.scratchtree\.scale[a-f0-9]{32}$/.test(
-        await getIdentifier(),
-      )
-    )
-      throw Error('Use a disposable test app.');
+    const { requireNativeCatalog } = await import('./native-identity');
+    await requireNativeCatalog(!!account);
     const { saveNativeCatalog } = await import('./native-export');
     saveFile = saveNativeCatalog;
   } else if (location.hostname !== '127.0.0.1')
@@ -63,6 +62,7 @@ export async function openLocalCatalog(
     await reclaimInterruptedTransfers(db, profile);
     signal.throwIfAborted();
     if (!(await db.manifest.get('active'))) {
+      if (localSession) throw Error('Missing local account library.');
       signal.throwIfAborted();
       await stageLibrary(
         db,
@@ -95,11 +95,26 @@ export async function openLocalCatalog(
             'Previous notes cleanup failed. It will retry on reopen.',
           );
       });
+    // Reopen this account's same local catalog without transport or a
+    // signed-out cleanup sweep. Keep the attachment for the next launch.
+    if (localSession) {
+      if (!(await db.manifest.get('catalog-session-v1'))) {
+        binding.workspace.close();
+        throw Error('Missing saved session.');
+      }
+      return withRetention(binding.workspace, db, binding, signal);
+    }
     if (account) {
       try {
         const { attachCatalogAccount } = await import('./cloud-account');
         return withRetention(
-          await attachCatalogAccount(db, binding, account, signal),
+          await attachCatalogAccount(
+            db,
+            binding,
+            account,
+            signal,
+            beforeSavedSession,
+          ),
           db,
           binding,
           signal,

@@ -60,7 +60,7 @@ export async function catalogAccountAccess(
     signal.throwIfAborted();
   }
 
-  async function open(caller: AbortSignal) {
+  async function open(caller: AbortSignal, openingMode?: 'mac-resume') {
     caller.throwIfAborted();
     if (identity) return identity;
     const owner = (opening = new AbortController());
@@ -69,15 +69,19 @@ export async function catalogAccountAccess(
     caller.addEventListener('abort', cancel, { once: true });
     try {
       const budget = AbortSignal.any([lifetime, AbortSignal.timeout(30_000)]);
-      await awaitCatalogSignal(budget, () =>
-        prepareSyncNetwork(profile.policy.id),
-      );
+      await awaitCatalogSignal(budget, async () => {
+        if (import.meta.env.MODE === 'native-catalog') {
+          const { requireNativeCatalog } = await import('./native-identity');
+          await requireNativeCatalog(true);
+        } else await prepareSyncNetwork(profile.policy.id);
+      });
       const { openCatalogIdentity } = await import('./cloud-identity');
       lifetime.throwIfAborted();
       const cache = await openCatalogIdentity(
         url,
         lifetime,
         profile.policy.setup === true && profile.register,
+        openingMode,
       );
       if (lifetime.aborted) cache.close();
       lifetime.throwIfAborted();

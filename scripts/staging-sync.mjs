@@ -88,7 +88,7 @@ function syncConfig(databaseOrigin, accountOrigin, register, catalog = false) {
   };
 }
 
-/** Only loopback catalog trials can select this isolated policy.
+/** Only isolated catalog trials can select this isolated policy.
  * @param {NodeJS.ProcessEnv} env
  */
 export function catalogSyncConfig(env) {
@@ -131,4 +131,24 @@ export function catalogSyncConfig(env) {
       id: createHash('sha256').update(JSON.stringify(policy)).digest('hex'),
     },
   };
+}
+
+/** Existing test accounts only. A native app has no browser service worker.
+ * @param {NodeJS.ProcessEnv} env
+ */
+export function nativeCatalogSyncConfig(env) {
+  if (env.SCRATCHTREE_NATIVE_CATALOG_SYNC !== '1') return null;
+  if (
+    env.SCRATCHTREE_CATALOG_SETUP ||
+    env.SCRATCHTREE_STAGING_REGISTRATION !== 'off'
+  )
+    throw Error('Native Catalog testing requires registration and setup off.');
+  const profile = catalogSyncConfig({ ...env, SCRATCHTREE_CATALOG_SYNC: '1' });
+  if (
+    !profile ||
+    profile.register ||
+    /(^|\.)dexie\.cloud$/.test(new URL(profile.accountUrl).hostname)
+  )
+    throw Error('Use a separate account service for native Catalog testing.');
+  return profile;
 }

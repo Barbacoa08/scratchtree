@@ -8,6 +8,7 @@ import adapter from '@sveltejs/adapter-static';
 import { diagnosticsConfig } from './scripts/diagnostics.mjs';
 import {
   catalogSyncConfig,
+  nativeCatalogSyncConfig,
   liveSyncConfig,
   stagingSyncConfig,
 } from './scripts/staging-sync.mjs';
@@ -61,11 +62,13 @@ export default defineConfig(({ mode, command }) => {
   if (mode === 'mac-sync' && process.platform !== 'darwin')
     throw Error('The direct-download sync profile requires macOS.');
   const nativeProbe = mode === 'native-sync-probe';
-  const staging = catalog
-    ? catalogSyncConfig(process.env)
-    : stagingWeb || nativeProbe
-      ? stagingSyncConfig(process.env)
-      : null;
+  const staging = nativeCatalog
+    ? nativeCatalogSyncConfig(process.env)
+    : catalog
+      ? catalogSyncConfig(process.env)
+      : stagingWeb || nativeProbe
+        ? stagingSyncConfig(process.env)
+        : null;
   if ((stagingWeb || nativeProbe) && !staging)
     throw new Error('The staging build requires staging service URLs.');
   const account =
@@ -137,7 +140,12 @@ export default defineConfig(({ mode, command }) => {
         ...((publicWeb || timing || nativeCatalog) && {
           serviceWorker: { register: false },
           version: {
-            name: catalog && account ? mode + '.' + account.policy.id : mode,
+            name:
+              nativeCatalog && account
+                ? 'native-catalog-sync'
+                : catalog && account
+                  ? mode + '.' + account.policy.id
+                  : mode,
             pollInterval: 0,
           },
         }),

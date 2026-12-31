@@ -22,6 +22,7 @@ ROOT = Path(__file__).resolve().parents[3]
 OUTPUT = Path('.projects/scale/native')
 FRONTEND = Path('.projects/native-catalog-dist')
 PREFIX = 'tech.barbajoe.scratchtree.scale'
+SYNC_PREFIX = 'tech.barbajoe.scratchtree.catalogsync'
 NAME = 'Scratchtree Scale'
 EXECUTABLE = 'ScratchtreeScale'
 TARGET = 'aarch64-apple-darwin'
@@ -42,7 +43,7 @@ def require(condition, message):
 
 def identity(value):
     require(
-        re.fullmatch(re.escape(PREFIX) + r'[0-9a-f]{32}', value),
+        any(re.fullmatch(re.escape(prefix) + r'[0-9a-f]{32}', value) for prefix in (PREFIX, SYNC_PREFIX)),
         'Expected an exact disposable Scale identifier.',
     )
     return value
@@ -181,8 +182,37 @@ def verify_bundle(app, identifier, version, expected_digest=None):
     return digest, requirement
 
 
-def build(output):
-    identifier = identity(PREFIX + uuid4().hex)
+def test_network(origins, env):
+    if not origins:
+        return CSP, 'native-catalog'
+    database, account = origins
+    env.update({
+        'SCRATCHTREE_NATIVE_CATALOG_SYNC': '1',
+        'SCRATCHTREE_STAGING_DATABASE_URL': database,
+        'SCRATCHTREE_STAGING_ACCOUNT_URL': account,
+        'SCRATCHTREE_STAGING_REGISTRATION': 'off',
+    })
+    # Reuse the exact service-origin validation the frontend build uses.
+    policy = json.loads(command(
+        'Scale test origin validation',
+        ['node', '--input-type=module', '--eval',
+         "import {nativeCatalogSyncConfig} from './scripts/staging-sync.mjs';"
+         "console.log(JSON.stringify(nativeCatalogSyncConfig(process.env)))"],
+        env=env,
+    ))
+    require(
+        policy and policy['databaseUrl'] == database and policy['accountUrl'] == account
+        and not policy['register'] and not policy['policy'].get('setup'),
+        'Use canonical staging service origins without trailing slashes.',
+    )
+    connections = f'http://ipc.localhost {database} {account};'
+    return CSP.replace('http://ipc.localhost;', connections), 'native-catalog-sync'
+
+
+def build(output, origins=None):
+    env = local_environment()
+    csp, marker = test_network(origins, env)
+    identifier = identity((SYNC_PREFIX if origins else PREFIX) + uuid4().hex)
     run = directory(output / 'runs' / identifier, create=True)
     log_path = run / 'build.log'
     print(f'Building {identifier}. See {log_path.relative_to(ROOT)}.', flush=True)
@@ -191,7 +221,6 @@ def build(output):
     require(re.fullmatch(r'\d+\.\d+\.\d+', version), 'Expected a numeric app version.')
     source = command('Source revision check', ['/usr/bin/git', 'rev-parse', 'HEAD'])
     dirty = bool(command('Source status check', ['/usr/bin/git', 'status', '--porcelain']))
-    env = local_environment()
     if (ROOT / FRONTEND).exists() or (ROOT / FRONTEND).is_symlink():
         directory(ROOT / FRONTEND)
     with log_path.open('x', encoding='utf-8') as log:
@@ -204,7 +233,7 @@ def build(output):
         directory(ROOT / FRONTEND / '_app')
         require(
             json_file(ROOT / FRONTEND / '_app/version.json')
-            == {'version': 'native-catalog'},
+            == {'version': marker},
             'Expected the embedded native-catalog frontend.',
         )
         config = {
@@ -216,7 +245,7 @@ def build(output):
                 'beforeDevCommand': None,
                 'beforeBuildCommand': None,
             },
-            'app': {'security': {'csp': CSP}},
+            'app': {'security': {'csp': csp}},
             'bundle': {'active': False},
         }
         target = directory(output / 'target', create=True)
@@ -228,7 +257,7 @@ def build(output):
                 '--profile', 'dev', '--features', 'tauri/custom-protocol',
             ],
             env={
-                **env, 'TAURI_CONFIG': json.dumps(config),
+                **local_environment(), 'TAURI_CONFIG': json.dumps(config),
                 # The disposable dev build needs no separate strip tool.
                 'CARGO_PROFILE_DEV_DEBUG': '0', 'CARGO_PROFILE_DEV_STRIP': 'none',
                 'CARGO_INCREMENTAL': '0',
@@ -250,6 +279,8 @@ def build(output):
                 'version': version,
                 'head': source,
                 'dirty': dirty,
+                'frontend': marker,
+                'testOrigins': origins,
                 'executableSha256': digest,
                 'requirement': requirement,
             },
@@ -290,6 +321,9 @@ def launch(output, identifier):
         requirement == manifest['requirement'],
         'The signing requirement differs from the verified build.',
     )
+    if identifier.startswith(SYNC_PREFIX):
+        require(manifest.get('frontend') == 'native-catalog-sync', 'Missing sync marker.')
+        print(f"Scale uses test sync with {manifest.get('testOrigins')}.", flush=True)
     command('Opening Scale', ['/usr/bin/open', app])
     print(f'Opened {identifier}.')
 
@@ -300,6 +334,10 @@ def main():
     build_parser = commands.add_parser('build', help='build a fresh disposable app')
     build_parser.add_argument(
         '--launch', action='store_true', help='open the exact verified app'
+    )
+    build_parser.add_argument(
+        '--test-sync', nargs=2, metavar=('DEXIE_ORIGIN', 'ACCOUNT_ORIGIN'),
+        help='use an isolated existing test account with two dedicated HTTPS origins',
     )
     launch_parser = commands.add_parser('launch', help='reopen a verified app')
     launch_parser.add_argument('identifier')
@@ -318,7 +356,7 @@ def main():
     if creating:
         directory(output / 'runs', create=True)
         with local_build_lock(output):
-            identifier = build(output)
+            identifier = build(output, args.test_sync)
         if args.launch:
             launch(output, identifier)
         else:
