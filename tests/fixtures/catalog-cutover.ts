@@ -1,3 +1,11 @@
+export { exercise } from './catalog-after-activation';
+import {
+  upgradeStation,
+  stationId,
+} from '../../src/lib/catalog/upgrade-station';
+import { catalogStorage } from '../../src/lib/catalog/cloud-rest';
+import type { UpgradeControl } from '../../src/lib/catalog/cloud-activation';
+import type { Slot } from '../../src/lib/catalog/cloud-head';
 import {
   reviewStation,
   stageStation,
@@ -48,20 +56,57 @@ export async function prepare(mode: 'normal' | 'mixed' | 'empty' = 'normal') {
   const groups = initialGroupRow(epoch, library)!;
   if (mode !== 'normal') library.groups[0].itemIds = [];
   let reads = 0;
+  let cancelRead: AbortController | undefined,
+    offset = 0;
+  let abortRelay = false;
+  let cancelInsert = '',
+    delayInsert = '';
+  let delayed: (() => void) | undefined;
   let driftAt = -1;
   const remote = {
     databaseUrl: 'https://fixture.dexie.cloud',
     token: 'synthetic',
     fetch: async (input: RequestInfo | URL, init?: RequestInit) => {
-      if (init?.method && init.method !== 'GET')
-        throw Error('V8 must stay read-only.');
       const { pathname, searchParams } = new URL(String(input));
       const [, , table, key] = pathname.split('/');
+      if (table === 'catalogSlots' || table === 'catalogParts') {
+        if (
+          !pathname.startsWith('/my/') ||
+          !init?.headers ||
+          new Headers(init.headers).get('Authorization') !== 'Bearer synthetic'
+        )
+          throw Error('Wrong scope');
+        if (table === 'catalogParts' && init.method === 'DELETE') {
+          parts.delete(key);
+          return Response.json({});
+        }
+        if (table === 'catalogParts' && init.method === 'POST') {
+          for (const row of JSON.parse(String(init.body)))
+            parts.set(row.id, row);
+          return Response.json({});
+        }
+        if (init.method !== 'GET' && init.method !== 'HEAD')
+          throw Error('Unexpected write');
+        const row = table === 'catalogSlots' ? slots.get(key) : parts.get(key);
+        if (!row) return new Response(null, { status: 404 });
+        if (init.method === 'HEAD') return new Response(null, { status: 405 });
+        return Response.json({ ...row, realmId: account });
+      }
+      if (init?.method && init.method !== 'GET')
+        throw Error('V8 must stay read-only.');
       if (table === 'libraries') {
         if (key === namespace) {
           reads++;
+          if (cancelRead) {
+            const pending = cancelRead;
+            cancelRead = undefined;
+            offset = reads;
+            pending.abort(Error('Guard cancelled'));
+            if (!init?.signal?.aborted) throw Error('Unbound guard');
+            init.signal.throwIfAborted();
+          }
           if (reads === driftAt) purges[0].purgedAt++;
-          return Response.json({ id: namespace, epoch });
+          return Response.json({ id: namespace, epoch, realmId: account });
         }
         if (decodeURIComponent(key) === groups.id)
           return mode === 'empty'
@@ -193,6 +238,7 @@ export async function prepare(mode: 'normal' | 'mixed' | 'empty' = 'normal') {
       read: () => readV8(sourceName),
     };
   }
+  const parts = new Map();
   const slots = new Map(),
     blocks = new Map<string, Uint8Array>();
   let lose = false;
@@ -218,7 +264,125 @@ export async function prepare(mode: 'normal' | 'mixed' | 'empty' = 'normal') {
   }
   const left = await device('left'),
     right = await device('right');
+  let loseNext = '',
+    driftBefore = '';
+  const insert = async (
+    _subject: string,
+    row: Slot | UpgradeControl,
+    signal: AbortSignal,
+    guard?: (attempt: AbortSignal) => Promise<void>,
+  ) => {
+    signal.throwIfAborted();
+    if (_subject !== account || !guard) throw Error('Missing safety check.');
+    if (driftBefore && row.id.startsWith(driftBefore)) purges[0].purgedAt++;
+    if (abortRelay && row.id.startsWith('a1-')) {
+      abortRelay = false;
+      const controller = new AbortController();
+      const stop = setTimeout(
+        () => controller.abort(Error('Peer unavailable')),
+        40,
+      );
+      try {
+        await guard(AbortSignal.any([signal, controller.signal]));
+      } finally {
+        clearTimeout(stop);
+      }
+      throw Error('Missing peer accepted');
+    }
+    if (cancelInsert && row.id.startsWith(cancelInsert)) {
+      cancelInsert = '';
+      cancelRead = new AbortController();
+      await guard(AbortSignal.any([signal, cancelRead.signal]));
+      throw Error('Cancelled guard completed');
+    }
+    await guard(signal);
+    signal.throwIfAborted();
+    if (delayInsert && row.id.startsWith(delayInsert)) {
+      delayInsert = '';
+      delayed = () => {
+        if (!slots.has(row.id)) slots.set(row.id, structuredClone(row));
+      };
+      throw Error('Pending delivery');
+    }
+    if (!slots.has(row.id)) slots.set(row.id, structuredClone(row));
+    if (loseNext && row.id.startsWith(loseNext)) {
+      loseNext = '';
+      throw Error('Lost reply');
+    }
+  };
+  type Device = typeof left;
+  const upgrade = async (
+    device: Device,
+    review: Awaited<ReturnType<Device['review']>>,
+    subject = account,
+  ) => {
+    const pair = {
+      lead: await stationId(left.db),
+      peer: await stationId(right.db),
+    };
+    return upgradeStation(device.db, device.options, review, pair, {
+      identity: {
+        issuer: remote.databaseUrl,
+        subject: () => account,
+        token: async () => 'synthetic',
+        addControl: insert,
+        addSeed: insert,
+      },
+      grant: {
+        matches: (_, candidate) => candidate === subject,
+        current: () => {},
+        signal: device.options.signal,
+        setup: false,
+      },
+    });
+  };
+  function ordinary(device: Device) {
+    const guarded = catalogStorage({
+      url: remote.databaseUrl,
+      signal: device.options.signal,
+      account,
+      request: remote.fetch,
+      station: device.db,
+      token: async () => 'synthetic',
+      add: async (slot) => {
+        await insert(account, slot, device.options.signal, async () => {
+          const seed = await guarded.authority();
+          if (
+            !seed ||
+            seed.head.library !== slot.head.library ||
+            slot.head.base === 0
+          )
+            throw Error('Expected an activated transfer.');
+        });
+      },
+    });
+    return dexieCatalog(account, guarded);
+  }
   return {
+    upgrade,
+    ordinary,
+    interruptRelay: () => {
+      abortRelay = true;
+    },
+    abortDuringGuard: (prefix: string) => {
+      cancelInsert = prefix;
+    },
+    cancelledReads: () => reads - offset,
+    delay: (prefix: string) => {
+      delayInsert = prefix;
+    },
+    deliver: () => {
+      if (!delayed) throw Error('Missing delayed insert');
+      delayed();
+    },
+    parts: () => [...parts.keys()] as string[],
+    loseReply: (prefix: string) => {
+      loseNext = prefix;
+    },
+    driftBefore: (prefix: string) => {
+      driftBefore = prefix;
+    },
+    keys: () => [...slots.keys()].map((k) => String(k).slice(0, 2)).sort(),
     left,
     right,
     purges,

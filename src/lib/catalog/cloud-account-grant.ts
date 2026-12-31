@@ -265,6 +265,8 @@ export function catalogGrantService(
       check();
     }
     return {
+      matches: (client: Pick<CatalogIdentity, 'token'>, subject: string) =>
+        client === identity && subject === account,
       remaining,
       signal,
       current,

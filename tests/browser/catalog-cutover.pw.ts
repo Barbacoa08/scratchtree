@@ -222,3 +222,228 @@ test('an empty remote Favorites row can match two detached copies that omit it',
   });
   expect(result).toBe(1);
 });
+
+test('only the two reviewed stations can activate the seed and a terminal withdrawal wins lost replies', async ({
+  page,
+}) => {
+  const result = await page.evaluate(async () => {
+    const f = await probe.prepare();
+    const a = f.left,
+      b = f.right;
+    const fails = async (
+      p: Promise<unknown>,
+      label: string,
+      expected?: string,
+    ) => {
+      try {
+        await p;
+      } catch (e) {
+        if (!expected || String(e).includes(expected)) return;
+        throw e;
+      }
+      throw Error('Expected refusal: ' + label);
+    };
+    const x = await a.review(),
+      y = await b.review();
+    await a.stage(x, y.shared);
+    await b.stage(y, x.shared);
+    await fails(f.upgrade(a, x, 'another-account'), 'unrelated grant');
+    let lead = await f.upgrade(a, x);
+    const peer = await f.upgrade(b, y);
+    await fails(lead.seed(), 'absent preparation');
+    await fails(peer.begin(x.shared), 'peer preparation');
+    f.loseReply('b1');
+    await fails(lead.begin(y.shared), 'prepare', 'Lost reply');
+    await lead.begin(y.shared);
+    await fails(peer.seed(), 'peer publishing');
+    f.loseReply('s1');
+    await fails(lead.seed(), 'seed', 'Lost reply');
+    a.db.close();
+    await a.db.open();
+    lead = await f.upgrade(a, x);
+    const seed = await lead.seed();
+    if (seed.status !== 'confirmed' || !seed.head) throw Error('Missing seed');
+    const join = await peer.seed(seed.head);
+    if (join.status !== 'merge') throw Error('Peer must consent');
+    await peer.seed(seed.head, join.review);
+    await peer.seed(seed.head);
+    const local = await lead.ready();
+    await fails(lead.activate(lead.confirm), 'same station');
+    await fails(
+      lead.activate(async (phase, challenge) => ({
+        phase,
+        challenge,
+        station: local.peer,
+        receipt: local,
+      })),
+      'relabeled lead',
+    );
+    f.loseReply('c1');
+    await fails(peer.ready(), 'peer readiness', 'Lost reply');
+    await peer.ready();
+    const stale = await peer.confirm(
+      'activate',
+      crypto.randomUUID(),
+      b.options.signal,
+    );
+    await fails(
+      lead.activate(async () => stale),
+      'old challenge',
+    );
+    await fails(
+      lead.activate(async (phase, nonce, signal) => ({
+        ...(await peer.confirm(phase, nonce, signal)),
+        receipt: { ...local, epoch: crypto.randomUUID() },
+      })),
+      'wrong transfer',
+    );
+    const draft = (await b.db.drafts
+      .where('epoch')
+      .equals((await b.db.manifest.get('active'))!.epoch)
+      .first())!;
+    await b.db.drafts.put({ ...draft, markdown: 'New private draft' });
+    await fails(lead.activate(peer.confirm), 'peer changed before activation');
+    await b.db.drafts.put(draft);
+    await fails(lead.withdraw(peer.confirm), 'missing activation');
+    await fails(f.ordinary(a).head(), 'not active');
+    await fails(f.ordinary(b).head(), 'not active');
+    f.interruptRelay();
+    let calls = 0;
+    await fails(
+      lead.activate((...args) =>
+        ++calls === 1 ? peer.confirm(...args) : new Promise(() => {}),
+      ),
+      'missing peer on insert',
+      'Peer unavailable',
+    );
+    if (calls !== 2) throw Error('Missing peer guard');
+    f.abortDuringGuard('a1');
+    await fails(
+      lead.activate(peer.confirm),
+      'aborted guard',
+      'Guard cancelled',
+    );
+    if (f.cancelledReads() !== 0)
+      throw Error('Continued reading after cancellation');
+    f.delay('a1');
+    await fails(
+      lead.activate(peer.confirm),
+      'delayed activation',
+      'Pending delivery',
+    );
+    await fails(lead.withdraw(peer.confirm), 'unsettled activation');
+    f.loseReply('a1');
+    await fails(lead.activate(peer.confirm), 'activation', 'Lost reply');
+    lead = await f.upgrade(a, x);
+    const active = await lead.activate(peer.confirm);
+    const one = await f.ordinary(a).head();
+    const two = await f.ordinary(b).head();
+    await b.db.drafts.put({ ...draft, markdown: 'Catalog-only peer work' });
+    await fails(lead.withdraw(peer.confirm), 'new private draft');
+    await b.db.drafts.put(draft);
+    const table = b.db.table('manifest');
+    const ledger = await table.get('catalog-account-v1');
+    await table.put({ ...ledger, replacing: true });
+    await fails(lead.withdraw(peer.confirm), 'pending peer work');
+    await table.put(ledger);
+    f.loseReply('r1');
+    await fails(lead.withdraw(peer.confirm), 'withdrawal', 'Lost reply');
+    await lead.withdraw(peer.confirm);
+    f.deliver();
+    await fails(f.ordinary(a).head(), 'withdrawn');
+    await fails(f.ordinary(b).head(), 'withdrawn');
+    await fails(lead.activate(peer.confirm), 'retired transfer');
+    return {
+      active,
+      one,
+      two,
+      keys: f.keys(),
+      before: [a.original, b.original],
+      after: [await a.read(), await b.read()],
+    };
+  });
+  expect(result.after).toEqual(result.before);
+  expect(result.active.revision).toBe(1);
+  expect(result.one).toEqual(result.active);
+  expect(result.two).toEqual(result.active);
+  expect(result.keys).toEqual(['a1', 'b1', 'c1', 'r1', 's1']);
+});
+for (const phase of ['s1', 'a1']) {
+  test(
+    'a late same-epoch V8 change stops the operator before ' + phase,
+    async ({ page }) => {
+      const result = await page.evaluate(async (phase) => {
+        const f = await probe.prepare();
+        const a = f.left,
+          b = f.right;
+        const x = await a.review(),
+          y = await b.review();
+        await a.stage(x, y.shared);
+        await b.stage(y, x.shared);
+        const lead = await f.upgrade(a, x);
+        await lead.begin(y.shared);
+        f.driftBefore(phase);
+        const attempt = async () => {
+          const seed = await lead.seed();
+          if (seed.status !== 'confirmed' || !seed.head)
+            throw Error('Missing seed');
+          const peer = await f.upgrade(b, y);
+          const join = await peer.seed(seed.head);
+          if (join.status !== 'merge') throw Error('Peer must consent');
+          await peer.seed(seed.head, join.review);
+          await peer.seed(seed.head);
+          await lead.ready();
+          await peer.ready();
+          await lead.activate(peer.confirm);
+        };
+        const failure = await attempt().then(
+          () => '',
+          (e) => String(e),
+        );
+        return { failure, keys: f.keys() };
+      }, phase);
+      expect(result.failure).toContain('differ from the V8 cloud copy');
+      expect(result.keys).toEqual(phase === 's1' ? ['b1'] : ['b1', 'c1', 's1']);
+    },
+  );
+}
+
+test('restarted editors confirm an edit after the original transfer blocks retire', async ({
+  page,
+}) => {
+  const result = await page.evaluate(async () => {
+    const f = await probe.prepare();
+    const { left, right } = f;
+    const x = await left.review(),
+      y = await right.review();
+    await left.stage(x, y.shared);
+    await right.stage(y, x.shared);
+    const a = await f.upgrade(left, x),
+      b = await f.upgrade(right, y);
+    await a.begin(y.shared);
+    const seed = await a.seed();
+    if (seed.status !== 'confirmed' || !seed.head) throw Error('Expected seed');
+    const join = await b.seed(seed.head);
+    if (join.status !== 'merge') throw Error('Expected review');
+    await b.seed(seed.head, join.review);
+    await b.seed(seed.head);
+    await a.ready();
+    await b.ready();
+    const head = await probe.exercise(f, await a.activate(b.confirm));
+    const refused = await a.withdraw(b.confirm).then(
+      () => false,
+      () => true,
+    );
+    return {
+      revision: head.revision,
+      refused,
+      keys: f.keys(),
+      before: [left.original, right.original],
+      after: [await left.read(), await right.read()],
+    };
+  });
+  expect(result.revision).toBe(2);
+  expect(result.refused).toBe(true);
+  expect(result.keys).toEqual(['a1', 'b1', 'c1', 's1', 's1']);
+  expect(result.before).toEqual(result.after);
+});

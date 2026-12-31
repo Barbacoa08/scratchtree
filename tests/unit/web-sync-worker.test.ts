@@ -91,7 +91,7 @@ it('limits catalog sync to the exact SDK, status, and object routes', async () =
     [part, 'GET'],
     [part, 'DELETE'],
     [slot, 'GET'],
-    ...['a', 'b', 'r'].map((tag) => [
+    ...['a', 'b', 'c', 'r'].map((tag) => [
       databaseOrigin + '/my/catalogSlots/' + tag + '1-' + 'a'.repeat(64),
       'GET',
     ]),

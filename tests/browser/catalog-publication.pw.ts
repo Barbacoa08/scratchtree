@@ -304,13 +304,20 @@ test.describe('isolated SDK publication', () => {
         await expect
           .poll(() => page.evaluate(() => slotProbe.databases()))
           .toEqual([]);
+        const preparation = await page.evaluate(() =>
+          slotProbe.prepareStation(),
+        );
+        expect(writes.slice(2)).toEqual([preparation]);
+        await expect
+          .poll(() => page.evaluate(() => slotProbe.databases()))
+          .toEqual([]);
         await page.evaluate(() => slotProbe.orphan());
         expect(await page.evaluate(() => slotProbe.databases())).toHaveLength(
           1,
         );
         await page.evaluate(() => slotProbe.logout());
         expect(await page.evaluate(() => slotProbe.databases())).toEqual([]);
-        expect(writes).toHaveLength(2);
+        expect(writes).toHaveLength(3);
         expect(writes[1]).not.toBe(writes[0]);
         expect(unexpected).toEqual([]);
       } finally {

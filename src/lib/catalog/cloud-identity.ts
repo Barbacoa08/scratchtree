@@ -12,11 +12,18 @@ import {
 } from './cloud-publication';
 import { validCatalogAccount } from './cloud-protocol';
 
+import {
+  type UpgradeControl,
+  validateUpgradeControl,
+} from './cloud-activation';
 import type { Slot } from './cloud-dexie';
 import { validateHead } from './cloud-protocol';
 import { libraryIdForUser } from '../sync/intents';
 
 const requestDeadline = 30_000;
+// Only the operator checks both frozen profiles and their full V8 copies
+// during the SDK insert. Keep routine publication on its shorter deadline.
+const transferDeadline = 180_000;
 const loginDeadline = 5 * 60_000;
 
 export interface CatalogIdentity {
@@ -24,13 +31,29 @@ export interface CatalogIdentity {
     account: string,
     slot: Slot,
     signal: AbortSignal,
-    beforeInsert?: () => Promise<void>,
+    beforeInsert?: (signal: AbortSignal) => Promise<void>,
   ): Promise<void>;
   login: CloudLogin;
   subject(): string | null;
   token(account: string, signal: AbortSignal, force?: boolean): Promise<string>;
   logout(): Promise<void>;
   close(): void;
+}
+
+export interface TransferIdentity extends CatalogIdentity {
+  readonly issuer: string;
+  addSeed(
+    account: string,
+    slot: Slot,
+    caller: AbortSignal,
+    beforeInsert: (signal: AbortSignal) => Promise<void>,
+  ): Promise<void>;
+  addControl(
+    account: string,
+    control: UpgradeControl,
+    caller: AbortSignal,
+    beforeInsert: (signal: AbortSignal) => Promise<void>,
+  ): Promise<void>;
 }
 
 interface LoginBinding {
@@ -71,7 +94,7 @@ export async function openCatalogIdentity(
   signal: AbortSignal,
   register = false,
   openingMode: 'standard' | 'mac-resume' = 'standard',
-): Promise<CatalogIdentity> {
+): Promise<TransferIdentity> {
   signal.throwIfAborted();
   const issuer = issuerOrigin(databaseUrl);
   if (
@@ -248,6 +271,62 @@ export async function openCatalogIdentity(
     return renewed;
   }
 
+  async function publish(
+    account: string,
+    slot: Slot | UpgradeControl,
+    caller: AbortSignal,
+    beforeInsert?: (signal: AbortSignal) => Promise<void>,
+    deadline = requestDeadline,
+  ) {
+    const ownership = new AbortController();
+    const request = budget(
+      deadline,
+      AbortSignal.any([caller, ownership.signal]),
+    );
+    const lastLogin = +cloud.currentUser.getValue().lastLogin;
+    const ownsPublication = () =>
+      subject() === account &&
+      +cloud.currentUser.getValue().lastLogin === lastLogin;
+    const current = () => {
+      request.throwIfAborted();
+      if (!ownsPublication()) throw inactive();
+    };
+    current();
+    const captured = structuredClone(slot);
+    const namespace = await libraryIdForUser(account);
+    if ('head' in captured) {
+      if (captured.id !== 's1-' + namespace + '-' + captured.head.revision)
+        throw inactive();
+    } else validateUpgradeControl(captured, issuer.origin, namespace);
+    current();
+    publications.add(ownership);
+    const user = cloud.currentUser.subscribe(() => {
+      if (!ownsPublication()) ownership.abort(inactive());
+    });
+    try {
+      const credential = await getCredential(
+        account,
+        request,
+        false,
+        sdkRefreshWindow + deadline,
+      );
+      current();
+      await publishCatalogSlot({
+        issuer,
+        account,
+        slot: captured,
+        credential,
+        signal: request,
+        check: current,
+        beforeInsert,
+      });
+      current();
+    } finally {
+      user.unsubscribe();
+      publications.delete(ownership);
+    }
+  }
+
   return {
     login: {
       currentUser: {
@@ -317,55 +396,19 @@ export async function openCatalogIdentity(
       },
     },
     subject,
-    async addSlot(account, slot, caller, beforeInsert) {
-      const ownership = new AbortController();
-      const request = budget(
-        requestDeadline,
-        AbortSignal.any([caller, ownership.signal]),
-      );
-      const lastLogin = +cloud.currentUser.getValue().lastLogin;
-      const ownsPublication = () =>
-        subject() === account &&
-        +cloud.currentUser.getValue().lastLogin === lastLogin;
-      const current = () => {
-        request.throwIfAborted();
-        if (!ownsPublication()) throw inactive();
-      };
-      current();
-      const captured = structuredClone(slot);
-      validateHead(captured.head, account);
-      if (
-        captured.id !==
-        's1-' + (await libraryIdForUser(account)) + '-' + captured.head.revision
-      )
-        throw inactive();
-      current();
-      publications.add(ownership);
-      const user = cloud.currentUser.subscribe(() => {
-        if (!ownsPublication()) ownership.abort(inactive());
-      });
-      try {
-        const credential = await getCredential(
-          account,
-          request,
-          false,
-          sdkRefreshWindow,
-        );
-        current();
-        await publishCatalogSlot({
-          issuer,
-          account,
-          slot: captured,
-          credential,
-          signal: request,
-          check: current,
-          beforeInsert,
-        });
-        current();
-      } finally {
-        user.unsubscribe();
-        publications.delete(ownership);
-      }
+    issuer: issuer.origin,
+    addSlot(account, slot, caller, beforeInsert) {
+      validateHead(slot.head, account);
+      return publish(account, slot, caller, beforeInsert);
+    },
+    addSeed(account, slot, caller, beforeInsert) {
+      validateHead(slot.head, account);
+      if (slot.head.revision !== 1 || !beforeInsert) throw inactive();
+      return publish(account, slot, caller, beforeInsert, transferDeadline);
+    },
+    addControl(account, control, caller, beforeInsert) {
+      if ('head' in control || !beforeInsert) throw inactive();
+      return publish(account, control, caller, beforeInsert, transferDeadline);
     },
     async token(account, caller, force = false) {
       return (await getCredential(account, caller, force)).token;

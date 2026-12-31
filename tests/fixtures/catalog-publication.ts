@@ -1,6 +1,6 @@
 import {
   openCatalogIdentity,
-  type CatalogIdentity,
+  type TransferIdentity,
 } from '../../src/lib/catalog/cloud-identity';
 import {
   catalogPublicationName,
@@ -9,7 +9,7 @@ import {
 import { libraryIdForUser } from '../../src/lib/sync/intents';
 
 const account = 'fixture-user';
-let identity: CatalogIdentity;
+let identity: TransferIdentity;
 let issuer: URL;
 let attempt: AbortController;
 
@@ -82,4 +82,56 @@ export function orphan() {
 }
 export function logout() {
   return identity.logout();
+}
+
+export async function prepareStation() {
+  const id = 'b1-' + (await libraryIdForUser(account));
+  const row = {
+    id,
+    issuer: issuer.origin,
+    shared: '1'.repeat(64),
+    epoch: crypto.randomUUID(),
+    lead: crypto.randomUUID(),
+    peer: crypto.randomUUID(),
+  };
+  const signal = new AbortController().signal;
+  const refuse = async () => {
+    throw Error('Not reviewed');
+  };
+  const allowed = async () => {};
+  for (const [change, guard] of [
+    [{ issuer: 'https://other.dexie.cloud' }, allowed],
+    [{ id: 'b1-' + '0'.repeat(64) }, allowed],
+    [{ lead: row.peer }, allowed],
+    [{}, refuse],
+  ] as const) {
+    let failed = false;
+    try {
+      await identity.addControl(account, { ...row, ...change }, signal, guard);
+    } catch {
+      failed = true;
+    }
+    if (!failed) throw Error('Invalid preparation accepted.');
+  }
+  // A peer that disappears inside an SDK guard must release the lock
+  // without sending the queued control or blocking the next attempt.
+  const interrupted = new AbortController();
+  let entered = false;
+  await identity
+    .addControl(account, row, interrupted.signal, async (signal) => {
+      entered = true;
+      interrupted.abort();
+      if (!signal.aborted) throw Error('Guard kept the wrong signal.');
+      return new Promise<void>(() => {});
+    })
+    .then(
+      () => {
+        throw Error('Interrupted control accepted');
+      },
+      (e) => {
+        if (!entered || e?.name !== 'AbortError') throw e;
+      },
+    );
+  await identity.addControl(account, row, signal, allowed);
+  return id;
 }

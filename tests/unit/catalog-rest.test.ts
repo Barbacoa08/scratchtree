@@ -110,10 +110,10 @@ it.each(['HEAD', 'DELETE'])(
 it('only a direct, unambiguous absence of the exact account pointer admits catalog sync', async () => {
   const namespace = await libraryIdForUser('me');
   const check = () => port().authority();
-  for (let i = 0; i < 4; i++)
+  for (let i = 0; i < 5; i++)
     request.mockResolvedValueOnce(new Response(null, { status: 404 }));
   await expect(check()).resolves.toBeUndefined();
-  expect(request.mock.calls.at(-4)).toMatchObject([
+  expect(request.mock.calls.at(-5)).toMatchObject([
     url + '/my/libraries/' + namespace,
     { method: 'GET', cache: 'no-store', redirect: 'error' },
   ]);
@@ -130,6 +130,15 @@ it('only a direct, unambiguous absence of the exact account pointer admits catal
     request.mockResolvedValueOnce(response);
     await expect(check()).rejects.toThrow();
   }
+});
+
+it('rejects partial slot absence, including a revision-two rollback check', async () => {
+  request.mockResolvedValueOnce(
+    new Response(null, { status: 404, headers: { Link: 'next' } }),
+  );
+  await expect(
+    port().slot('s1-' + (await libraryIdForUser('me')) + '-2'),
+  ).rejects.toThrow();
 });
 
 it('does not acquire or refresh credentials for abandoned uploads', async () => {

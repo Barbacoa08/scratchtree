@@ -379,7 +379,7 @@ function isSyncRequest(request, url) {
       return ['/token', '/sync', '/my/catalogParts'].includes(url.pathname);
     if (
       request.method === 'GET' &&
-      /^\/my\/catalogSlots\/(?:s1-[a-f0-9]{64}-[1-9][0-9]{0,15}|[abr]1-[a-f0-9]{64})$/.test(
+      /^\/my\/catalogSlots\/(?:s1-[a-f0-9]{64}-[1-9][0-9]{0,15}|[abcr]1-[a-f0-9]{64})$/.test(
         url.pathname,
       )
     )

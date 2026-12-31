@@ -1,6 +1,7 @@
 import type { CatalogDatabase } from './database';
 import {
   stationActivation,
+  readinessId,
   verifyActivation,
   preparationId,
   activationId,
@@ -50,9 +51,10 @@ function base64(bytes: Uint8Array) {
   return btoa(text);
 }
 const part = /^p1-[a-f0-9-]{36}-[a-f0-9]{64}$/;
-export function catalogStorage(
-  access: Access,
-): CatalogStorage & { authority(): Promise<Slot | undefined> } {
+export function catalogStorage(access: Access): CatalogStorage & {
+  authority(): Promise<Slot | undefined>;
+  readControl(id: string): Promise<unknown>;
+} {
   const { account, url, token, request = fetch } = access;
   check(
     validCatalogAccount(account) &&
@@ -63,6 +65,7 @@ export function catalogStorage(
   function controlIds(namespace: string) {
     return [
       preparationId(namespace),
+      readinessId(namespace),
       activationId(namespace),
       withdrawalId(namespace),
     ];
@@ -140,7 +143,7 @@ export function catalogStorage(
         );
         return null;
       }
-      if (coordinated)
+      if (coordinated || (table === 'catalogSlots' && method === 'GET'))
         check(!res.headers.has('content-range') && !res.headers.has('link'));
       if (res.status === 404 && method !== 'POST') return null;
       if (method === 'HEAD') {
@@ -169,6 +172,7 @@ export function catalogStorage(
     return call(table, id, 'GET', undefined, undefined, 'transfer');
   }
   return {
+    readControl: (id) => transferRow('catalogSlots', id),
     async authority() {
       const pin =
         access.station &&

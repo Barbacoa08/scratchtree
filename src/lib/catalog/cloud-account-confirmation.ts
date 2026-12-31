@@ -128,7 +128,7 @@ export async function confirmCatalogAccount({
       async addSlot(...args: Parameters<typeof identity.addSlot>) {
         grant.current();
         const [subject, slot, caller] = args;
-        await identity.addSlot(subject, slot, caller, async () => {
+        await identity.addSlot(subject, slot, caller, async (attempt) => {
           grant.current();
           await verifyCatalogPublication(
             slot,
@@ -136,7 +136,7 @@ export async function confirmCatalogAccount({
             identity,
             subject,
             url,
-            caller,
+            attempt,
           );
           grant.current();
           await db.transaction('r', db.manifest, db.holds, async () => {

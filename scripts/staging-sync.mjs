@@ -74,7 +74,7 @@ function syncConfig(databaseOrigin, accountOrigin, register, catalog = false) {
     databaseOrigin,
     accountOrigin,
     // Increment when the app requires a new route or a changed request contract.
-    protocol: catalog ? 5 : 2,
+    protocol: catalog ? 6 : 2,
     ...(catalog && { catalog: true }),
   };
   return {
@@ -118,7 +118,7 @@ export function catalogSyncConfig(env) {
   const policy = {
     databaseOrigin: staging.databaseUrl,
     accountOrigin: staging.accountUrl,
-    protocol: 5,
+    protocol: profile.policy.protocol,
     catalog: true,
     setup: true,
   };

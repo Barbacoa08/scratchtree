@@ -55,6 +55,16 @@ async function readQueue(
   return row;
 }
 
+// The one-time transfer never retires prior publications or assumes that
+// a missing next slot settles an outstanding upload.
+export async function verifyNoAbandonedUploads(
+  db: CatalogDatabase,
+  account: string,
+) {
+  if ((await readQueue(db, account))?.uploads.length !== 0)
+    throw Error('Resolve pending sync before transferring notes.');
+}
+
 // This runs in the transaction that drops the pending ledger entry and its
 // local blocks. The record contains only the proposal's transport metadata.
 export async function rememberAbandonedUpload(

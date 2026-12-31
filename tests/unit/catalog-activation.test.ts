@@ -2,6 +2,8 @@ import { test, expect, vi } from 'vitest';
 import type { CatalogDatabase } from '../../src/lib/catalog/database';
 import {
   preparationFor,
+  readinessFor,
+  stationKey,
   activationId,
   withdrawalId,
 } from '../../src/lib/catalog/cloud-activation';
@@ -34,6 +36,8 @@ async function fixture() {
   const receipt = {
     id: activationId(namespace),
     issuer: url,
+    lead: crypto.randomUUID(),
+    peer: crypto.randomUUID(),
     epoch,
     library,
     publication,
@@ -47,11 +51,19 @@ async function fixture() {
   };
   const rows = new Map<string, object>();
   rows.set(namespace, { id: namespace, epoch });
-  for (const row of [receipt, seed, next, preparationFor(receipt, namespace)])
+  for (const row of [
+    receipt,
+    seed,
+    next,
+    readinessFor(receipt, namespace),
+    preparationFor(receipt, namespace),
+  ])
     rows.set(row.id, row);
-  const pin = { key: 'catalog-upgrade-v1', receipt };
+  const pin = { key: 'catalog-upgrade-v1', station: receipt.lead, receipt };
   const get = vi.fn(async (_key: string): Promise<unknown> =>
-    structuredClone(pin),
+    _key === stationKey
+      ? { key: stationKey, id: receipt.lead }
+      : structuredClone(pin),
   );
   const station = { table: () => ({ get }) } as unknown as CatalogDatabase;
   const reads: string[] = [];
@@ -109,7 +121,12 @@ test('a cloud receipt alone never admits an unprepared station', async () => {
 });
 test('a missing, changed, or redirected source, activation, or seed holds the prepared station', async () => {
   const f = await fixture();
-  for (const key of [f.namespace, f.receipt.id, f.seed.id]) {
+  for (const key of [
+    f.namespace,
+    f.receipt.id,
+    f.seed.id,
+    readinessFor(f.receipt, f.namespace).id,
+  ]) {
     const prior = f.rows.get(key)!;
     f.rows.delete(key);
     await expect(f.port.head()).rejects.toThrow();
@@ -140,6 +157,15 @@ test('a missing, changed, or redirected source, activation, or seed holds the pr
   f.rows.set(f.namespace, { id: f.namespace, epoch: crypto.randomUUID() });
   await expect(f.port.head()).rejects.toThrow();
 });
+test('a copied activation pin requires its own exact station', async () => {
+  const f = await fixture();
+  f.get
+    .mockResolvedValueOnce(f.pin)
+    .mockResolvedValueOnce({ key: stationKey, id: f.receipt.peer });
+  await expect(f.store.authority()).rejects.toThrow();
+  expect(f.reads).toEqual([]);
+});
+
 test('a malformed pin never falls through to an empty account', async () => {
   const f = await fixture();
   f.rows.clear();

@@ -7,7 +7,11 @@ import { check, fields } from './transfer-validation';
 // Only the two explicitly prepared stations have this pin. The first slot
 // outlives its retired content blocks. Neither this nor a later slot can
 // lock an old client, so the old writers must remain stopped.
-export interface Activation {
+export interface StationPair {
+  lead: string;
+  peer: string;
+}
+export interface Activation extends StationPair {
   id: string;
   issuer: string;
   epoch: string;
@@ -17,12 +21,25 @@ export interface Activation {
   seed: string;
 }
 const key = 'catalog-upgrade-v1';
+export const stationKey = 'catalog-upgrade-station-v1';
+export const readinessId = (namespace: string) => 'c1-' + namespace;
+export const readinessFor = (receipt: Activation, namespace: string) => ({
+  ...receipt,
+  id: readinessId(namespace),
+});
+export class CatalogWithdrawn extends Error {}
 export const preparationId = (namespace: string) => 'b1-' + namespace;
 export function preparationFor(
-  { issuer, epoch, shared }: Pick<Activation, 'issuer' | 'epoch' | 'shared'>,
+  {
+    issuer,
+    epoch,
+    shared,
+    lead,
+    peer,
+  }: Pick<Activation, 'issuer' | 'epoch' | 'shared' | 'lead' | 'peer'>,
   namespace: string,
 ) {
-  return { id: preparationId(namespace), issuer, epoch, shared };
+  return { id: preparationId(namespace), issuer, epoch, shared, lead, peer };
 }
 export const activationId = (namespace: string) => 'a1-' + namespace;
 export const withdrawalId = (namespace: string) => 'r1-' + namespace;
@@ -43,6 +60,8 @@ export function validateActivation(
       'library',
       'publication',
       'seed',
+      'lead',
+      'peer',
     ]),
   );
   const row = value as Activation;
@@ -56,12 +75,92 @@ export function validateActivation(
       new TextEncoder().encode(row.epoch).length <= 128 &&
       hash(row.shared) &&
       hash(row.seed) &&
+      uuid(row.lead) &&
+      uuid(row.peer) &&
+      row.lead !== row.peer &&
       uuid(row.library) &&
       uuid(row.publication),
   );
 }
 
+export type UpgradeControl =
+  | Activation
+  | ReturnType<typeof preparationFor>
+  | {
+      id: string;
+      issuer: string;
+      shared: string;
+      epoch: string;
+      activation: string;
+    };
+export function withdrawalFor(receipt: Activation, namespace: string) {
+  const { issuer, shared, epoch, publication } = receipt;
+  return {
+    id: withdrawalId(namespace),
+    issuer,
+    shared,
+    epoch,
+    activation: publication,
+  };
+}
+export function validateUpgradeControl(
+  row: UpgradeControl,
+  issuer: string,
+  namespace: string,
+) {
+  if (row.id === activationId(namespace))
+    return validateActivation(row, issuer, namespace);
+  if (row.id === readinessId(namespace))
+    return validateActivation(
+      { ...row, id: activationId(namespace) },
+      issuer,
+      namespace,
+    );
+  const withdrawing = row.id === withdrawalId(namespace);
+  check(
+    fields(row, [
+      'id',
+      'issuer',
+      'shared',
+      'epoch',
+      ...(withdrawing ? ['activation'] : ['lead', 'peer']),
+    ]),
+  );
+  check(
+    hash(namespace) &&
+      row.issuer === issuer &&
+      hash(row.shared) &&
+      typeof row.epoch === 'string' &&
+      row.epoch.length > 0 &&
+      row.epoch.isWellFormed() &&
+      new TextEncoder().encode(row.epoch).length <= 128,
+  );
+  check(
+    withdrawing
+      ? 'activation' in row && uuid(row.activation)
+      : row.id === preparationId(namespace) &&
+          'lead' in row &&
+          'peer' in row &&
+          uuid(row.lead) &&
+          uuid(row.peer) &&
+          row.lead !== row.peer,
+  );
+}
+
+async function checkStation(db: CatalogDatabase, receipt: Activation) {
+  const own = await db
+    .table<{ key: string; id: string }, string>('manifest')
+    .get(stationKey);
+  check(
+    own &&
+      fields(own, ['key', 'id']) &&
+      own.key === stationKey &&
+      (own.id === receipt.lead || own.id === receipt.peer),
+  );
+  return own.id;
+}
 interface Pin {
+  station: string;
   key: typeof key;
   receipt: Activation;
 }
@@ -73,8 +172,9 @@ export async function stationActivation(
 ) {
   const row = await db.table<Pin, string>('manifest').get(key);
   if (row === undefined) return;
-  check(fields(row, ['key', 'receipt']) && row.key === key);
+  check(fields(row, ['key', 'station', 'receipt']) && row.key === key);
   validateActivation(row.receipt, issuer, await libraryIdForUser(account));
+  check(row.station === (await checkStation(db, row.receipt)));
   return row.receipt;
 }
 
@@ -88,9 +188,11 @@ export async function pinActivation(
   validateActivation(receipt, issuer, await libraryIdForUser(account));
   const table = db.table<Pin, string>('manifest');
   await db.transaction('rw', table, async () => {
+    const station = await checkStation(db, receipt);
     const prior = await table.get(key);
-    if (prior === undefined) await table.add({ key, receipt });
-    else check(canonicalJson(prior) === canonicalJson({ key, receipt }));
+    if (prior === undefined) await table.add({ key, station, receipt });
+    else
+      check(canonicalJson(prior) === canonicalJson({ key, station, receipt }));
   });
 }
 
@@ -109,6 +211,8 @@ export async function verifyActivation(
   );
   const prepared = preparationFor(expected, namespace);
   check(canonicalJson(await read(prepared.id)) === canonicalJson(prepared));
+  const ready = readinessFor(expected, namespace);
+  check(canonicalJson(await read(ready.id)) === canonicalJson(ready));
   const receipt = await read(expected.id);
   check(canonicalJson(receipt) === canonicalJson(expected));
   const first = catalogSlotId(namespace, 1);
@@ -120,6 +224,13 @@ export async function verifyActivation(
       (await digest(seed)) === expected.seed,
   );
   // A withdrawal is terminal, even if an activation reply was delayed.
-  check((await read(withdrawalId(namespace))) === null);
+  const withdrawal = withdrawalFor(expected, namespace);
+  const terminal = await read(withdrawal.id);
+  if (terminal !== null) {
+    check(canonicalJson(terminal) === canonicalJson(withdrawal));
+    throw new CatalogWithdrawn(
+      'Catalog sync for this transfer has been withdrawn.',
+    );
+  }
   return seed;
 }

@@ -22,22 +22,32 @@ import {
 import type { CatalogDatabase } from './database';
 import { check } from './transfer-validation';
 
-interface Station extends ProfileTransfer {
+export interface Station extends ProfileTransfer {
   // The caller supplies a fresh scoped grant for the verified subject.
   remote: RemoteReadOptions;
 }
 
-interface Checkpoint {
+export interface Checkpoint {
   shared: string;
   source: string;
 }
 
-function capture({ sourceName, account, remote, signal }: Station): Station {
+export function captureStation({
+  sourceName,
+  account,
+  remote,
+  signal,
+}: Station): Station {
   const { databaseUrl, token, fetch } = remote;
   return { sourceName, account, signal, remote: { databaseUrl, token, fetch } };
 }
 
-async function inspect({ account, remote, sourceName, signal }: Station) {
+export async function inspectStation({
+  account,
+  remote,
+  sourceName,
+  signal,
+}: Station) {
   signal.throwIfAborted();
   check(
     validCatalogAccount(account) &&
@@ -101,13 +111,13 @@ async function inspect({ account, remote, sourceName, signal }: Station) {
     data.groups ?? null,
   ]);
   signal.throwIfAborted();
-  return { checkpoint: { shared, source: stamp }, data };
+  return { checkpoint: { shared, source: stamp }, data, epoch: view.epoch };
 }
 
 // Only the shared fingerprint is compared across devices. The private
 // checkpoint includes this device's drafts, journals, and archives.
 export async function reviewStation(options: Station): Promise<Checkpoint> {
-  return (await inspect(capture(options))).checkpoint;
+  return (await inspectStation(captureStation(options))).checkpoint;
 }
 
 export async function stageStation(
@@ -118,8 +128,8 @@ export async function stageStation(
 ) {
   const { shared, source } = reviewed;
   check(shared === peerShared, 'The devices reviewed different V8 libraries.');
-  const station = capture(options);
-  const { checkpoint } = await inspect(station);
+  const station = captureStation(options);
+  const { checkpoint } = await inspectStation(station);
   check(
     checkpoint.shared === shared && checkpoint.source === source,
     'Review this V8 transfer again.',
@@ -141,7 +151,7 @@ export async function verifyStation(
   reviewed: Checkpoint,
   port: CatalogPort,
 ) {
-  const station = capture(options);
+  const station = captureStation(options);
   const { account, sourceName, signal } = station;
   const { shared, source } = reviewed;
   const proof = { source, account };
@@ -155,11 +165,13 @@ export async function verifyStation(
       ledger?.baseline &&
       !ledger.pending &&
       !ledger.replacing &&
+      !ledger.priorUpload &&
+      !ledger.maintenanceRevision &&
       equal(ledger.baseline, head),
     'Wait for catalog confirmation on this device.',
   );
   const { data } = await assemble(head, (i) => port.get(head, i));
-  const frozen = await inspect(station);
+  const frozen = await inspectStation(station);
   check(
     frozen.checkpoint.shared === shared &&
       frozen.checkpoint.source === source &&

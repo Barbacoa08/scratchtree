@@ -1,5 +1,6 @@
 import Dexie from 'dexie';
 import dexieCloud from 'dexie-cloud-addon';
+import type { UpgradeControl } from './cloud-activation';
 import type { Slot } from './cloud-dexie';
 import { awaitCatalogSignal } from './cloud-http';
 import {
@@ -14,11 +15,11 @@ export const sdkRefreshWindow = 5 * 60_000;
 interface Publication {
   issuer: URL;
   account: string;
-  slot: Slot;
+  slot: Slot | UpgradeControl;
   credential: { token: string; expiresAt: number };
   signal: AbortSignal;
   check(): void;
-  beforeInsert?(): Promise<void>;
+  beforeInsert?(signal: AbortSignal): Promise<void>;
 }
 
 // Take the same issuer lock for publication and crash cleanup. Never open an
@@ -120,13 +121,15 @@ async function insertOnce({
         cloud.syncState.getValue().phase !== 'in-sync'
       )
         throw unavailable();
-      const table = db.table<Slot, string>('catalogSlots');
+      const table = db.table<Slot | UpgradeControl, string>('catalogSlots');
       // The issuer lock owns this disposable database. Keep the unrelated
       // editor read outside the SDK transaction, after its initial pull.
       const prior = await table.get(slot.id);
       current();
       if (!prior) {
-        await beforeInsert?.();
+        // The guard is read-only. Cancellation stops its requests and
+        // releases the lock even when the peer cannot respond.
+        await beforeInsert?.(signal);
         current();
         await table.add(slot);
       }
