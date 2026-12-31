@@ -122,6 +122,7 @@ async function stage(
   trailer?: () => { counts: Counts; checksum: string },
   options?: RestoreOptions,
   activate?: (next: Manifest) => Promise<void>,
+  permit?: (commit: () => Promise<Manifest>) => Promise<void>,
 ) {
   const validation = new TransferValidation(metadata);
   // A standalone replacement must leave a usable, independently readable
@@ -227,40 +228,51 @@ async function stage(
     };
     // Only the publication transaction changes what a foreground reader sees.
     // No catalog writer can address an unpublished random generation.
-    await db.transaction('rw', db.tables, async () => {
-      await finishStage(db, attempt);
-      const current = await guard(db, profile, expected);
-      // Direct imports can bypass preview. Check the staged rows before
-      // activation, while keeping oversized libraries readable for export.
-      await validateCatalogMetadata(db, manifest);
-      if (prior !== undefined) {
-        check(
-          current && JSON.stringify(current) === prior.manifest,
-          'Catalog changed.',
-        );
-        await retire(db, current, prior.checksum);
-      }
-      for (let i = 0; i < recovery.length; i += 512)
-        await db.recovery.bulkAdd(recovery.slice(i, i + 512));
-      for (const [table, count] of [
-        [db.headers, manifest.items],
-        [db.sources, manifest.items],
-        [db.orders, orders.length],
-        [db.drafts, manifest.drafts],
-        [db.tombstones, manifest.purges],
-        [db.recovery, manifest.recovery],
-        [db.holds, 0],
-        [db.receipts, 0],
-      ] as const)
-        check(
-          (await table.where('epoch').equals(epoch).count()) === count,
-          'Incomplete staging.',
-        );
-      // A sync adoption and its verified account baseline must take effect
-      // together, even when the browser exits during activation.
-      await activate?.(manifest);
-      await db.manifest.put(manifest);
+    const commit = async () => {
+      await db.transaction('rw', db.tables, async () => {
+        await finishStage(db, attempt);
+        const current = await guard(db, profile, expected);
+        // Direct imports can bypass preview. Check the staged rows before
+        // activation, while keeping oversized libraries readable for export.
+        await validateCatalogMetadata(db, manifest);
+        if (prior !== undefined) {
+          check(
+            current && JSON.stringify(current) === prior.manifest,
+            'Catalog changed.',
+          );
+          await retire(db, current, prior.checksum);
+        }
+        for (let i = 0; i < recovery.length; i += 512)
+          await db.recovery.bulkAdd(recovery.slice(i, i + 512));
+        for (const [table, count] of [
+          [db.headers, manifest.items],
+          [db.sources, manifest.items],
+          [db.orders, orders.length],
+          [db.drafts, manifest.drafts],
+          [db.tombstones, manifest.purges],
+          [db.recovery, manifest.recovery],
+          [db.holds, 0],
+          [db.receipts, 0],
+        ] as const)
+          check(
+            (await table.where('epoch').equals(epoch).count()) === count,
+            'Incomplete staging.',
+          );
+        // A sync adoption and its verified account baseline must take effect
+        // together, even when the browser exits during activation.
+        await activate?.(manifest);
+        await db.manifest.put(manifest);
+      });
+      return manifest;
+    };
+    if (!permit) return commit();
+    let committed = false;
+    await permit(async () => {
+      const result = await commit();
+      committed = true;
+      return result;
     });
+    check(committed, 'Catalog publication was interrupted.');
     return manifest;
   }
 }
@@ -271,6 +283,7 @@ export async function stageLibrary(
   data: LibraryInput | TimedLibraryInput,
   expected: Binding | null,
   activate?: (next: Manifest) => Promise<void>,
+  permit?: (commit: () => Promise<Manifest>) => Promise<void>,
 ): Promise<Manifest> {
   check(
     fields(data, [
@@ -316,6 +329,7 @@ export async function stageLibrary(
     undefined,
     undefined,
     activate,
+    permit,
   );
 }
 

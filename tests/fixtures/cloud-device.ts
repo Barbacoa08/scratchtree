@@ -4,6 +4,7 @@ import { stageLibrary, retiredLibraries } from '../../src/lib/catalog/transfer';
 import { CatalogSession } from '../../src/lib/catalog/session';
 import { catalogHttp } from '../../src/lib/catalog/cloud-http';
 import { syncCatalog, type JoinReview } from '../../src/lib/catalog/cloud-sync';
+import { stagedTransfers } from '../../src/lib/catalog/transfer-cleanup';
 
 const profile = { kind: 'local' } as const;
 async function opened<T>(
@@ -48,7 +49,12 @@ export function seed(
     return items.map((i) => i.id);
   });
 }
-export function run(name: string, account = 'synthetic', consent?: JoinReview) {
+export function run(
+  name: string,
+  account = 'synthetic',
+  consent?: JoinReview,
+  expectedEpoch?: string,
+) {
   return opened(name, async (db) => {
     const signal = new AbortController().signal;
     const port = catalogHttp({
@@ -60,10 +66,69 @@ export function run(name: string, account = 'synthetic', consent?: JoinReview) {
     return syncCatalog(db, account, port, {
       signal,
       consent,
+      expectedEpoch,
       adopt: async (commit) => {
         await commit();
       },
     });
+  });
+}
+
+export function stagedCopy(name: string) {
+  return opened(name, async (db) => {
+    const active = await db.manifest.get('active');
+    if (!active) throw Error('Missing active fixture catalog.');
+    return {
+      epoch: active.epoch,
+      transfers: (await stagedTransfers(db)).length,
+      inactiveSources: await db.sources
+        .where('epoch')
+        .notEqual(active.epoch)
+        .count(),
+    };
+  });
+}
+
+export function runWorker(
+  name: string,
+  url: string,
+  permit: 'allow' | 'deny' | 'throw' | 'abort',
+) {
+  return opened(name, async (db) => {
+    // Load the real module worker through Vite's dev server. The otherwise
+    // standalone browser probes are bundled without worker assets.
+    const moduleUrl = '/src/lib/catalog/cloud-pass.ts';
+    const { runCatalogPass } = (await import(
+      /* @vite-ignore */ moduleUrl
+    )) as typeof import('../../src/lib/catalog/cloud-pass');
+    const active = await db.manifest.get('active');
+    if (!active) throw Error('Missing active fixture catalog.');
+    const cancel = new AbortController();
+    return runCatalogPass(
+      {
+        name: db.name,
+        account: 'synthetic',
+        url,
+        expectedEpoch: active.epoch,
+      },
+      cancel.signal,
+      {
+        async addSlot() {
+          throw Error('A fixture join should not publish a catalog.');
+        },
+        token: async () => 'synthetic-token',
+      },
+      async (activate) => {
+        if ((await stagedTransfers(db)).length !== 1)
+          throw Error('Expected exactly one prepared transfer.');
+        if (permit === 'abort') cancel.abort(Error('Stopped fixture worker.'));
+        if (permit === 'throw')
+          throw Error('Editor refused the fixture permit.');
+        if (permit !== 'allow') return false;
+        await activate();
+        return true;
+      },
+    );
   });
 }
 export function done(name: string, id: string) {
@@ -191,5 +256,72 @@ export function replay(
   return opened(name, async (db) => {
     const s = await CatalogSession.open(db, profile);
     await s.commit(command);
+  });
+}
+
+export async function retryUnknownOutcome(name: string, committed: boolean) {
+  const { openCatalogProfile } =
+    await import('../../src/lib/catalog/workspace');
+  const { catalogFiles } = await import('../../src/lib/catalog/browser-files');
+  const { WorkspaceController } =
+    await import('../../src/lib/workspace/controller');
+  return opened(name, async (db) => {
+    const owner = await openCatalogProfile(
+      db,
+      profile,
+      catalogFiles(db, profile),
+      new AbortController().signal,
+    );
+    const controller = new WorkspaceController(owner.workspace.repository);
+    let closed = false;
+    owner.workspace.onRestoreReadFailure?.(() => {
+      closed = true;
+    });
+    try {
+      await controller.start();
+      const key = controller.state.activeKey;
+      const handoff = owner.adoptionOptions();
+      let reads = 0;
+      const accepted = await controller.adoptCatalog(async () => {
+        const before = owner.session.info;
+        controller.editSource('Late text 雪');
+        if (committed)
+          await stageLibrary(
+            db,
+            profile,
+            {
+              items: [item({ id: crypto.randomUUID(), markdown: 'From peer' })],
+              purgedIds: [],
+              drafts: [],
+              undoDeleteIds: [],
+            },
+            before,
+          );
+        return handoff.interrupted(async () => {
+          if (++reads === 1) throw Error('Temporarily unreadable');
+          const latest = await db.manifest.get('active');
+          if (!latest) throw Error('Missing manifest');
+          return before.epoch === latest.epoch ? null : latest;
+        });
+      }, handoff);
+      const held = controller.state.catalogRecovery;
+      const retried = await controller.flush();
+      const epoch = owner.session.bound.epoch;
+      return {
+        accepted,
+        held,
+        closed,
+        retried,
+        reads,
+        draft: (await db.drafts.get([epoch, key]))?.markdown ?? null,
+        recovery: (
+          await db.recovery.where('epoch').equals(epoch).toArray()
+        ).map((r) => (r.record.kind === 'draft' ? r.record.markdown : 'other')),
+        source: controller.state.snapshot.items[0]?.markdown ?? null,
+      };
+    } finally {
+      controller.dispose();
+      owner.workspace.close();
+    }
   });
 }

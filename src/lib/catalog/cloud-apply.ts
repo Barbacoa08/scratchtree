@@ -26,7 +26,7 @@ interface Incoming {
 // The first account merge has its own independent safety copy. Later pulls
 // replace only changed records and their orders. Never leave a complete
 // historical library on disk for every edit from another device.
-export async function applyIncoming(
+export async function prepareIncoming(
   db: CatalogDatabase,
   m: Manifest,
   prior: SharedCatalog,
@@ -88,36 +88,37 @@ export async function applyIncoming(
   else delete next.groups;
   verifyManifest(next, m.profile);
   const additions = recovery.slice(m.recovery ?? 0);
-  return db.transaction('rw', db.tables, async () => {
-    check(
-      equal(await activeCatalog(db), m),
-      'Local notes changed before sync.',
-    );
-    if (removed.length) {
-      await db.headers.bulkDelete(removed);
-      await db.sources.bulkDelete(removed);
-    }
-    if (headers.length) {
-      await db.headers.bulkPut(headers);
-      await db.sources.bulkPut(sources);
-    }
-    if (touched.size)
-      await db.orders.bulkDelete([...touched].map((id) => [epoch, id]));
-    if (orders.length) await db.orders.bulkPut(orders);
-    if (facts.length) await db.tombstones.bulkPut(facts);
-    for (const [offset, record] of additions.entries()) {
-      check(record.kind === 'draft');
-      await db.drafts.delete([epoch, record.draftKey]);
-      await db.recovery.add({
-        epoch,
-        id: record.id,
-        record,
-        index: (m.recovery ?? 0) + offset,
-      });
-    }
-    await validateCatalogMetadata(db, next);
-    await activate(next);
-    await db.manifest.put(next);
-    return next;
-  });
+  return () =>
+    db.transaction('rw', db.tables, async () => {
+      check(
+        equal(await activeCatalog(db), m),
+        'Local notes changed before sync.',
+      );
+      if (removed.length) {
+        await db.headers.bulkDelete(removed);
+        await db.sources.bulkDelete(removed);
+      }
+      if (headers.length) {
+        await db.headers.bulkPut(headers);
+        await db.sources.bulkPut(sources);
+      }
+      if (touched.size)
+        await db.orders.bulkDelete([...touched].map((id) => [epoch, id]));
+      if (orders.length) await db.orders.bulkPut(orders);
+      if (facts.length) await db.tombstones.bulkPut(facts);
+      for (const [offset, record] of additions.entries()) {
+        check(record.kind === 'draft');
+        await db.drafts.delete([epoch, record.draftKey]);
+        await db.recovery.add({
+          epoch,
+          id: record.id,
+          record,
+          index: (m.recovery ?? 0) + offset,
+        });
+      }
+      await validateCatalogMetadata(db, next);
+      await activate(next);
+      await db.manifest.put(next);
+      return next;
+    });
 }

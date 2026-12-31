@@ -1,10 +1,10 @@
 import type { Draft } from '../domain/notes';
-import { applyIncoming } from './cloud-apply';
+import { prepareIncoming } from './cloud-apply';
 import { utf8Bytes } from '../domain/utf8';
 import type { RecoveryRecord } from '../sync/backup';
 import { draftStillApplies, mergeInitialLibraries } from '../sync/rejoin';
 import { LIMITS, type CatalogDatabase, type Manifest } from './database';
-import { stageLibrary } from './transfer';
+import { reclaimInterruptedTransfers, stageLibrary } from './transfer';
 import { validatedRecords } from './transfer-stream';
 import { check, MAX_METADATA } from './transfer-validation';
 import {
@@ -213,18 +213,18 @@ export async function adoptRemote(
     );
   });
   let accepted: Ledger | undefined;
-  await adopt(async () => {
+  const activate = async (next: Manifest) => {
     signal.throwIfAborted();
     check(!accepted);
-    const activate = async (next: Manifest) => {
-      accepted = updateLedger(head.account, next, head, null);
-      await replaceLedger(db, link, accepted, signal, {
-        proposal: head,
-        bytes,
-      });
-    };
-    if (link?.baseline) {
-      return applyIncoming(
+    accepted = updateLedger(head.account, next, head, null);
+    await replaceLedger(db, link, accepted, signal, {
+      proposal: head,
+      bytes,
+    });
+  };
+  if (link?.baseline) {
+    await adopt(
+      await prepareIncoming(
         db,
         m,
         local.shared,
@@ -236,8 +236,9 @@ export async function adoptRemote(
           undoDeleteIds,
         },
         activate,
-      );
-    }
+      ),
+    );
+  } else {
     check(!local.held.size);
     // StageLibrary captures recovery before it begins reading. Finish the
     // draft partition first, without retaining every private draft body.
@@ -255,14 +256,21 @@ export async function adoptRemote(
         }
       }
     }
-    return stageLibrary(
+    const profile = { kind: 'local' } as const;
+    // This pass owns the catalog sync lock. The transfer lock and marker
+    // checks also protect a live importer or an already published catalog.
+    signal.throwIfAborted();
+    await reclaimInterruptedTransfers(db, profile);
+    signal.throwIfAborted();
+    await stageLibrary(
       db,
-      { kind: 'local' },
+      profile,
       { ...merged, drafts: retained(), recovery, undoDeleteIds },
       m,
       activate,
+      adopt,
     );
-  });
+  }
   check(accepted, 'Remote activation did not finish.');
   return accepted;
 }

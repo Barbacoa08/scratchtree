@@ -31,6 +31,7 @@ import {
 import { mergeShared, safeReductions } from './cloud-merge';
 
 interface Options {
+  expectedEpoch?: string;
   signal: AbortSignal;
   // Only the owner of the editor may arrange an incoming activation.
   adopt: AdoptCatalog;
@@ -148,6 +149,10 @@ async function reconcile(
   const { signal } = options;
   signal.throwIfAborted();
   let m = await activeCatalog(db);
+  check(
+    options.expectedEpoch === undefined || options.expectedEpoch === m.epoch,
+    'Local library changed before sync.',
+  );
   let link = await readLedger(db, account, m);
   signal.throwIfAborted();
   const head = await port.head();

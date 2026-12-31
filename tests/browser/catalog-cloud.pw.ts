@@ -3,6 +3,7 @@ import { DatabaseSync } from 'node:sqlite';
 import { installCatalogProbe } from '../fixtures/catalog-probe';
 import { CatalogStore } from '../../server/catalog/store';
 import { createCatalogHandler } from '../../server/catalog/handler';
+import { libraryIdForUser } from '../../src/lib/sync/intents';
 declare const probe: typeof import('../fixtures/cloud-device');
 import type { Page } from '@playwright/test';
 function pair(page: Page, baseURL: string | undefined, interrupt = false) {
@@ -71,6 +72,128 @@ function pair(page: Page, baseURL: string | undefined, interrupt = false) {
     puts: () => puts,
   };
 }
+
+const issuer = 'https://fixture.dexie.cloud';
+const workerSources = 600;
+async function serveWorkerJoin(page: Page, trial: ReturnType<typeof pair>) {
+  await trial.load();
+  const [id] = await page.evaluate(
+    (count) => probe.seed('a', count, 40),
+    workerSources,
+  );
+  await page.evaluate(() => probe.run('a'));
+  await page.evaluate(() => probe.seed('b', 0, 0));
+  const head = (await trial.port.head())!;
+  const slot = {
+    id: 's1-' + (await libraryIdForUser(head.account)) + '-' + head.revision,
+    head,
+    sources: head.chunks.map(() => head.id),
+  };
+  const parts = new Map(
+    await Promise.all(
+      head.chunks.map(
+        async (hash, index) =>
+          [
+            'p1-' + head.id + '-' + hash,
+            Buffer.from(await trial.port.get(head, index)).toString('base64'),
+          ] as const,
+      ),
+    ),
+  );
+  const origin = new URL(page.url()).origin;
+  await page.unrouteAll();
+  await page.context().route(issuer + '/**', async (route) => {
+    const request = route.request();
+    const headers = {
+      'Access-Control-Allow-Origin': origin,
+      'Access-Control-Allow-Headers': 'authorization',
+      'Access-Control-Allow-Methods': 'GET,OPTIONS',
+    };
+    if (request.method() === 'OPTIONS')
+      return route.fulfill({ status: 204, headers });
+    const [, scope, table, key] = new URL(request.url()).pathname.split('/');
+    if (
+      scope !== 'my' ||
+      request.method() !== 'GET' ||
+      request.headers().authorization !== 'Bearer synthetic-token'
+    )
+      return route.fulfill({ status: 401, headers });
+    const data = parts.get(key);
+    const row =
+      table === 'catalogSlots' && key === slot.id
+        ? slot
+        : table === 'catalogParts' && data
+          ? { id: key, data }
+          : null;
+    return row
+      ? route.fulfill({ headers, json: { ...row, realmId: head.account } })
+      : route.fulfill({ status: 404, headers });
+  });
+  return id;
+}
+
+test('a refused first join removes staged copies before another attempt', async ({
+  page,
+  baseURL,
+}) => {
+  const trial = pair(page, baseURL);
+  try {
+    await serveWorkerJoin(page, trial);
+    const before = await page.evaluate(() => probe.stagedCopy('b'));
+    for (const [permit, message] of [
+      ['deny', 'Catalog sync was interrupted'],
+      ['throw', 'Editor refused the fixture permit'],
+      ['deny', 'Catalog sync was interrupted'],
+    ] as const) {
+      await expect(
+        page.evaluate(([url, permit]) => probe.runWorker('b', url, permit), [
+          issuer,
+          permit,
+        ] as const),
+      ).rejects.toThrow(message);
+      expect(await page.evaluate(() => probe.stagedCopy('b'))).toEqual(before);
+    }
+    expect(await page.evaluate(() => probe.retainedCount('b'))).toBe(0);
+  } finally {
+    trial.close();
+  }
+});
+
+test('a first join reclaims an interrupted worker stage without reopening', async ({
+  page,
+  baseURL,
+}) => {
+  const trial = pair(page, baseURL);
+  try {
+    const id = await serveWorkerJoin(page, trial);
+    const before = await page.evaluate(() => probe.stagedCopy('b'));
+    await expect(
+      page.evaluate((url) => probe.runWorker('b', url, 'abort'), issuer),
+    ).rejects.toThrow('Stopped fixture worker');
+    expect(await page.evaluate(() => probe.stagedCopy('b'))).toEqual({
+      ...before,
+      transfers: 1,
+      inactiveSources: workerSources,
+    });
+    expect(
+      (await page.evaluate((url) => probe.runWorker('b', url, 'allow'), issuer))
+        .status,
+    ).toBe('confirmed');
+    const after = await page.evaluate(() => probe.stagedCopy('b'));
+    expect(after).toMatchObject({
+      transfers: 0,
+      inactiveSources: 0,
+    });
+    expect(after.epoch).not.toBe(before.epoch);
+    expect(await page.evaluate((id) => probe.read('b', id), id)).toMatchObject({
+      text: 'Note 0',
+      size: 40,
+    });
+    expect(await page.evaluate(() => probe.retainedCount('b'))).toBe(1);
+  } finally {
+    trial.close();
+  }
+});
 test('a second catalog sees only complete uploads, lost replies resume, and drafts stay on device', async ({
   page,
   baseURL,
@@ -82,6 +205,12 @@ test('a second catalog sees only complete uploads, lost replies resume, and draf
     await load();
     const [id] = await page.evaluate(() => probe.seed('a', 64, 180000));
     await page.evaluate(() => probe.seed('b', 0, 0));
+    await expect(
+      page.evaluate(() =>
+        probe.run('a', 'synthetic', undefined, crypto.randomUUID()),
+      ),
+    ).rejects.toThrow('Local library changed');
+    expect(trial.calls()).toBe(0);
     await expect(page.evaluate(() => probe.run('a'))).rejects.toThrow();
     expect(trial.puts()).toBe(1);
     expect(await port.head()).toBeNull();
@@ -356,3 +485,27 @@ test('a draft preserves a structural acknowledgment, while a pull retires it', a
     trial.close();
   }
 });
+
+for (const committed of [false, true])
+  test(
+    'retry a missing worker reply and unreadable outcome after ' +
+      (committed ? 'commit' : 'rollback'),
+    async ({ page }) => {
+      await installCatalogProbe(page, './cloud-device.ts');
+      const result = await page.evaluate(async (committed) => {
+        const name = crypto.randomUUID();
+        await probe.seed(name, 0, 0);
+        return probe.retryUnknownOutcome(name, committed);
+      }, committed);
+      expect(result).toEqual({
+        accepted: false,
+        held: ['Late text 雪'],
+        closed: false,
+        retried: true,
+        reads: 2,
+        draft: committed ? null : 'Late text 雪',
+        recovery: committed ? ['Late text 雪'] : [],
+        source: committed ? 'From peer' : null,
+      });
+    },
+  );

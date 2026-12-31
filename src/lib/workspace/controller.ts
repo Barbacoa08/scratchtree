@@ -171,6 +171,7 @@ export interface MoveConfirmation {
 }
 
 export interface ViewState {
+  catalogRecovery?: readonly string[];
   windowError?: { ids: readonly string[] };
   groupFeedback: { message: string } | null;
   snapshot: WorkspaceSnapshot;
@@ -211,6 +212,11 @@ export interface ViewState {
 type QueuedCapture = CaptureItem & { epoch: Repository['viewEpoch'] };
 
 export class WorkspaceController {
+  private composing = false;
+  setCatalogComposition(active: boolean) {
+    this.composing = active;
+  }
+
   state: ViewState = {
     groupFeedback: null,
     snapshot: emptyWorkspace(),
@@ -256,6 +262,7 @@ export class WorkspaceController {
   private queue: Promise<unknown> = Promise.resolve();
   private creating: Promise<boolean> | null = null;
   private dirty = new Set<string>();
+  private retryCatalog?: () => Promise<boolean>;
   private pendingRemoteOrigin: string | undefined;
   private queryRevision = 0;
   private indexedSearch?: AbortController;
@@ -477,7 +484,11 @@ export class WorkspaceController {
       errorMessage(e) || 'The local operation failed. Your input is retained.';
     this.patch({ error: safe, status: 'Needs retry', outcome });
   }
-  private run<T>(fn: () => Promise<T>, allowReplacement = false): Promise<T> {
+  private run<T>(
+    fn: () => Promise<T>,
+    allowReplacement = false,
+    allowRecovery = false,
+  ): Promise<T> {
     const generation = this.state.cacheGeneration;
     // Capture the initiating interaction before queueing or checkpointing.
     // The observer follows this command only, never the next queued command.
@@ -486,6 +497,7 @@ export class WorkspaceController {
       observer = this.health?.captureTransition?.();
     });
     const task = this.queue.then(() => {
+      if (this.retryCatalog && !allowRecovery) return false as T;
       if (!allowReplacement && generation !== this.state.cacheGeneration) {
         this.error(
           new Error(
@@ -564,7 +576,7 @@ export class WorkspaceController {
     const current = this.state.location;
     if (s.window) {
       const at = s.window.location;
-      if (!sameLocation(at, current)) {
+      if (!sameLocation(at, current) && !presentation.buffers) {
         // A checkpoint can publish a structural write's pending window before
         // Retry. Expose its composer with the new owner, preserving inline edits.
         const key = composeKey(at);
@@ -896,6 +908,10 @@ export class WorkspaceController {
       error: '',
     });
     clearTimeout(this.timer);
+    if (this.retryCatalog) {
+      this.holdCatalogInput();
+      return;
+    }
     this.timer = setTimeout(() => {
       void this.run(() => this.checkpointBuffers());
     }, 300);
@@ -1106,12 +1122,26 @@ export class WorkspaceController {
 
   flush() {
     return this.run(
-      async () =>
-        (await this.checkpoint(true)) && !this.state.pendingCaptures.length,
+      async () => {
+        if (this.retryCatalog) {
+          this.patch({ operation: 'restore' });
+          try {
+            return await this.retryCatalog();
+          } finally {
+            this.patch({ operation: null });
+          }
+        }
+        return (
+          (await this.checkpoint(true)) && !this.state.pendingCaptures.length
+        );
+      },
+      false,
+      true,
     );
   }
 
   stageKeyboardReorder(ids: readonly string[], direction: -1 | 1) {
+    if (this.retryCatalog) return null;
     if (this.historyBlocksStructure()) return null;
     if (
       this.disposed ||
@@ -1750,6 +1780,8 @@ export class WorkspaceController {
   }
 
   submit(key: string): { capture?: CaptureItem; saved: Promise<boolean> } {
+    if (this.retryCatalog || this.state.operation === 'restore')
+      return { saved: Promise.resolve(false) };
     const compose = composeOwner(key);
     if (!compose) return { saved: this.finishEdit(key) };
     if (this.historyBlocksStructure()) return { saved: Promise.resolve(false) };
@@ -3283,6 +3315,193 @@ export class WorkspaceController {
       }
     });
   }
+  private installReplacement(s: WorkspaceSnapshot, status: string) {
+    this.snapshotEpoch = this.repo.viewEpoch;
+    clearTimeout(this.timer);
+    this.resetHistory();
+    this.sidebarSearch = new ScopedNoteSearch();
+    this.snapshot(s, { query: '' });
+    this.resetBuffers(s);
+    this.patch({
+      ownerId: null,
+      location: { scope: 'live', itemId: null },
+    });
+    this.context(composeKey(null));
+    this.completionIntent++;
+    this.viewIntent++;
+    this.creationIntent = null;
+    this.childIntents.clear();
+    this.uncertainPurgeRetries.clear();
+    this.patch({ purgedItemIds: [] });
+    this.retryIntent = null;
+    this.patch({ mutationRetry: this.uncertainPurgeRetries.size > 0 });
+    this.patch({
+      query: '',
+      status,
+      moveConfirmation: null,
+      error: '',
+      completionRetry: null,
+    });
+  }
+
+  private holdCatalogInput() {
+    clearTimeout(this.timer);
+    const sources = [...this.dirty].map(
+      (key) => this.state.buffers[key].source,
+    );
+    this.patch({
+      catalogRecovery: sources,
+      status: 'Needs retry',
+      error: sources.length
+        ? 'Could not protect unsaved text. Retry or save the text as Markdown before closing.'
+        : 'The updated notes could not be opened. Retry to continue.',
+    });
+  }
+
+  // The incoming catalog already contains the saved drafts and a safety copy.
+  // Never let a remote read overtake outstanding local input or recovery.
+  adoptCatalog(
+    activate: () => Promise<WorkspaceSnapshot | null>,
+    options?: {
+      removed?: () => string[];
+      pendingBinding?: () =>
+        (() => Promise<WorkspaceSnapshot | null>) | undefined;
+      archive?: (
+        buffers: { key: string; markdown: string; revision: number }[],
+      ) => Promise<WorkspaceSnapshot>;
+      status?: string;
+    },
+  ) {
+    return this.run(async () => {
+      if (
+        this.disposed ||
+        this.composing ||
+        !this.state.loaded ||
+        this.state.operation ||
+        this.state.pendingCaptures.length ||
+        this.dirty.size ||
+        this.keyboardReorder ||
+        this.state.preview ||
+        this.pendingRemoteOrigin ||
+        this.retryIntent ||
+        this.state.captureFailure ||
+        this.state.mutationRetry ||
+        this.state.completionRetry ||
+        this.state.historyRetryDirection ||
+        this.state.keyboardReorderError ||
+        this.snapshotEpoch !== this.repo.viewEpoch
+      )
+        return false;
+      this.patch({ operation: 'restore' });
+      try {
+        // Allow bound editors to apply the same read-only guard as restore.
+        await Promise.resolve();
+        if (
+          this.disposed ||
+          this.composing ||
+          this.dirty.size ||
+          this.state.pendingCaptures.length
+        )
+          return false;
+        // Once a generation has committed, a retry can only finish that
+        // handoff. Never call the publishing worker a second time.
+        let load = activate;
+        let status = options?.status ?? 'Synced notes updated';
+        let protectedInput: { key: string; revision: number }[] = [];
+        const finish = async (): Promise<boolean> => {
+          let next: WorkspaceSnapshot;
+          while (true) {
+            try {
+              const outcome = await load();
+              if (!outcome) {
+                // Only the exact original generation may report rollback.
+                // Its dirty buffers still belong to the original editor.
+                const retrying = !!this.retryCatalog;
+                this.retryCatalog = undefined;
+                this.patch({
+                  catalogRecovery: undefined,
+                  error: '',
+                  status: this.dirty.size ? 'Unsaved' : 'Ready',
+                });
+                const saved = await this.checkpointBuffers();
+                return retrying && saved;
+              }
+              next = outcome;
+            } catch (error) {
+              const rebind = options?.pendingBinding?.();
+              if (!rebind && load === activate) throw error;
+              if (rebind) load = rebind;
+              this.retryCatalog = finish;
+              this.holdCatalogInput();
+              return false;
+            }
+            if (this.disposed) return false;
+            if (protectedInput.length) status = 'Late input saved in Recovery.';
+            for (const { key, revision } of protectedInput)
+              if (this.state.buffers[key]?.revision === revision)
+                this.dirty.delete(key);
+            if (!this.dirty.size) break;
+            const late = [...this.dirty].map((key) => {
+              const buffer = this.state.buffers[key];
+              return {
+                key,
+                markdown: buffer.source,
+                revision: buffer.revision,
+              };
+            });
+            protectedInput = late;
+            load = async () => {
+              if (!options?.archive)
+                throw Error('Late input requires recovery.');
+              return options.archive(late);
+            };
+          }
+          this.retryCatalog = undefined;
+          this.patch({ catalogRecovery: undefined, error: '' });
+          if (
+            next.window &&
+            this.state.snapshot.window?.epoch === next.window.epoch
+          ) {
+            const key = this.state.activeKey;
+            const active = next.items.some((item) => item.id === key)
+              ? key
+              : composeKey(next.window.location);
+            const composer = composeKey(next.window.location);
+            const saved = next.drafts.find((d) => d.key === composer);
+            const draft = next.drafts.find((d) => d.key === active);
+            const note = next.items.find((item) => item.id === active);
+            const source = draft?.markdown ?? note?.markdown ?? '';
+            const revision =
+              draft?.revision ?? this.state.buffers[active]?.revision ?? 0;
+            this.snapshotEpoch = this.repo.viewEpoch;
+            this.snapshot(next, {
+              operation: 'navigation-reconcile',
+              status,
+              activeKey: active,
+              source,
+              revision,
+              buffers: {
+                [composer]: {
+                  source: saved?.markdown ?? '',
+                  revision: saved?.revision ?? 0,
+                },
+                [active]: { source, revision },
+              },
+              purgedItemIds: options?.removed?.() ?? [],
+            });
+          } else {
+            this.installReplacement(next, status);
+            this.patch({ cacheGeneration: this.state.cacheGeneration + 1 });
+          }
+          return true;
+        };
+        return await finish();
+      } finally {
+        this.patch({ operation: null });
+      }
+    });
+  }
+
   restore(confirm = true) {
     return this.run(async () => {
       const p = this.state.preview;
@@ -3292,32 +3511,7 @@ export class WorkspaceController {
       try {
         const s = await this.repo.confirmRestore(p.token, confirm);
         if (s) {
-          this.snapshotEpoch = this.repo.viewEpoch;
-          clearTimeout(this.timer);
-          this.resetHistory();
-          this.sidebarSearch = new ScopedNoteSearch();
-          this.snapshot(s, { query: '' });
-          this.resetBuffers(s);
-          this.patch({
-            ownerId: null,
-            location: { scope: 'live', itemId: null },
-          });
-          this.context(composeKey(null));
-          this.completionIntent++;
-          this.viewIntent++;
-          this.creationIntent = null;
-          this.childIntents.clear();
-          this.uncertainPurgeRetries.clear();
-          this.patch({ purgedItemIds: [] });
-          this.retryIntent = null;
-          this.patch({ mutationRetry: this.uncertainPurgeRetries.size > 0 });
-          this.patch({
-            query: '',
-            status: 'Library restored',
-            moveConfirmation: null,
-            error: '',
-            completionRetry: null,
-          });
+          this.installReplacement(s, 'Library restored');
         } else this.patch({ status: 'Restore cancelled' });
         this.patch({ preview: null });
         return true;

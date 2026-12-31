@@ -38,6 +38,21 @@ export class WorkspaceWindows {
   private pinned?: { revision: number; items: NavigationHeader[] };
   constructor(private session: CatalogSession) {}
 
+  // A new binding has no window yet. Preserve its predecessor's viewport
+  // when possible. A move or purge may invalidate the old range or owner.
+  async resume(previous: WorkspaceWindows) {
+    const { location, shown, edit } = previous.presentation;
+    try {
+      return await this.show(location, { requested: shown, edit });
+    } catch {
+      try {
+        return await this.load(location, undefined, shown[0]);
+      } catch {
+        return this.load({ scope: location.scope, itemId: null });
+      }
+    }
+  }
+
   current() {
     return { ...this.presentation.location };
   }

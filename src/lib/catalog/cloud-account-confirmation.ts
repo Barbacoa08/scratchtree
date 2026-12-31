@@ -1,0 +1,211 @@
+import type { WorkspaceController } from '../workspace/controller';
+import type { catalogAccountAccess } from './cloud-account-access';
+import type { catalogGrantService } from './cloud-account-grant';
+import { equal, readLedger } from './cloud-journal';
+import { readCatalogHead, runCatalogPass } from './cloud-pass';
+import { ALLOWANCE, type Head } from './cloud-protocol';
+import type { JoinReview } from './cloud-sync';
+import type { CatalogDatabase, Manifest } from './database';
+import type { openCatalogProfile } from './workspace';
+
+type Saved = Pick<Manifest, 'epoch' | 'sequence' | 'incomingRevision'>;
+export interface Confirmation {
+  saved: Saved;
+  head: Head;
+}
+export function savedRevision({
+  epoch,
+  sequence,
+  incomingRevision,
+}: Manifest): Saved {
+  return { epoch, sequence, incomingRevision };
+}
+export function sameContent(before: Saved, after: Saved | undefined) {
+  return (
+    before.epoch === after?.epoch &&
+    before.sequence === after.sequence &&
+    (before.incomingRevision ?? 0) === (after.incomingRevision ?? 0)
+  );
+}
+export class CatalogAccountMismatch extends Error {
+  constructor() {
+    super(
+      'The account or library changed. Sign out and use the original account.',
+    );
+  }
+}
+function mismatch(): never {
+  throw new CatalogAccountMismatch();
+}
+
+interface Options {
+  db: CatalogDatabase;
+  binding: Awaited<ReturnType<typeof openCatalogProfile>>;
+  controller: WorkspaceController;
+  access: Awaited<ReturnType<typeof catalogAccountAccess>>;
+  authorize: ReturnType<typeof catalogGrantService>;
+  url: string;
+  signal: AbortSignal;
+  verified?: Confirmation;
+  consent?: JoinReview;
+  granted(remaining: () => number): void;
+  transferring(): void;
+}
+
+type Outcome =
+  | { status: 'merge'; review: JoinReview }
+  | { status: 'pending' | 'paused' }
+  | { status: 'confirmed'; confirmation: Confirmation };
+
+// Authorize the worker against the durable binding, then verify that its
+// receipt still describes the saved notes in the editor and on disk. Draft
+// checkpoints advance the generation but do not change the saved revision.
+export async function confirmCatalogAccount({
+  db,
+  binding,
+  controller,
+  access,
+  authorize,
+  url,
+  signal,
+  verified,
+  consent,
+  granted,
+  transferring,
+}: Options): Promise<Outcome> {
+  signal.throwIfAborted();
+  const account = access.marker?.account ?? mismatch();
+  let selected = binding.session;
+  let expected = selected.info;
+  const ledger = await readLedger(db, account, expected).catch(mismatch);
+  if (!ledger && access.marker?.mode === 'attached') mismatch();
+  signal.throwIfAborted();
+  const identity = await access.open(signal);
+  function check() {
+    signal.throwIfAborted();
+    if (
+      identity.subject() !== account ||
+      binding.session !== selected ||
+      selected.bound.epoch !== expected.epoch
+    )
+      mismatch();
+  }
+  check();
+  const grant = await authorize(identity, account, signal, check);
+  try {
+    granted(grant.remaining);
+    return await confirm();
+  } finally {
+    grant.dispose();
+  }
+
+  async function confirm(): Promise<Outcome> {
+    const signal = grant.signal;
+    const guardedIdentity = {
+      ...identity,
+      async token(...args: Parameters<typeof identity.token>) {
+        grant.current();
+        const token = await identity.token(...args);
+        grant.current();
+        return token;
+      },
+      async addSlot(...args: Parameters<typeof identity.addSlot>) {
+        grant.current();
+        await identity.addSlot(...args);
+        grant.current();
+      },
+    };
+    grant.current();
+    if (
+      verified &&
+      sameContent(verified.saved, expected) &&
+      ledger &&
+      !ledger.pending &&
+      equal(verified.head, ledger.baseline)
+    ) {
+      const head = await readCatalogHead(
+        guardedIdentity,
+        account,
+        url,
+        signal,
+        verified.head,
+      );
+      grant.current();
+      if (equal(head, verified.head)) {
+        const current = await db.manifest.get('active');
+        grant.current();
+        return sameContent(expected, current)
+          ? { status: 'confirmed', confirmation: verified }
+          : { status: 'pending' };
+      }
+    }
+
+    transferring();
+    grant.current();
+    const result = await runCatalogPass(
+      {
+        name: db.name,
+        url,
+        account,
+        expectedEpoch: expected.epoch,
+        ...(consent && { consent }),
+      },
+      signal,
+      guardedIdentity,
+      async (activate) => {
+        grant.current();
+        const handoff = binding.adoptionOptions();
+        const adopted = await controller.adoptCatalog(async () => {
+          grant.current();
+          // Once committed, finish rebinding even if logout was requested.
+          let next: Manifest;
+          try {
+            next = await activate();
+          } catch {
+            return handoff.interrupted(async () => {
+              const current = await db.manifest.get('active');
+              if (current && equal(current, selected.info)) return null;
+              if (!current || !(await readLedger(db, account, current)))
+                mismatch();
+              return current;
+            });
+          }
+          return handoff.incoming(next);
+        }, handoff);
+        if (adopted) {
+          selected = binding.session;
+          expected = selected.info;
+        }
+        return adopted;
+      },
+    );
+    grant.current();
+    if (result.status === 'merge') return result;
+    const receipt = await readLedger(db, account, expected).catch(mismatch);
+    grant.current();
+    if (!receipt) mismatch();
+    const current = await db.manifest.get('active');
+    grant.current();
+    if (!current || current.epoch !== expected.epoch) mismatch();
+    const unchanged = sameContent(expected, current);
+    const head = result.status === 'confirmed' ? result.head : null;
+    if (
+      result.status === 'confirmed' &&
+      (!head ||
+        receipt.pending ||
+        !equal(receipt.baseline, head) ||
+        (unchanged && head.bytes !== expected.bytes))
+    )
+      throw Error('Catalog confirmation does not match the ledger.');
+    if (access.marker?.mode === 'cleanup') await access.attach(account);
+    grant.current();
+    if (!unchanged) return { status: 'pending' };
+    if (result.status === 'paused' || expected.bytes > ALLOWANCE)
+      return { status: 'paused' };
+    if (!head) return { status: 'pending' };
+    return {
+      status: 'confirmed',
+      confirmation: { saved: savedRevision(expected), head },
+    };
+  }
+}

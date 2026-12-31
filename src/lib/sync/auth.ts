@@ -371,6 +371,17 @@ export class CloudAuthController implements AuthPort {
     this.patch({ error: null });
     await this.finish(this.attempt);
   }
+  // A first upload paused by storage limits may reach review after sign-in.
+  requestJoin(join: Join) {
+    if (this.state.phase !== 'signed-in') return;
+    this.patch({
+      phase: 'syncing',
+      open: true,
+      join,
+      error: null,
+      canCancel: true,
+    });
+  }
   async mergeNotes() {
     if (!this.state.join || this.finishing) return;
     this.finishing = true;
