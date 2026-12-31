@@ -1,4 +1,5 @@
 import { auditRequests } from './requests';
+import { auditTreeMove } from './tree-move';
 import { catalogFiles } from '../../../src/lib/catalog/browser-files';
 import { CatalogDatabase } from '../../../src/lib/catalog/database';
 import { openLocalCatalog } from '../../../src/lib/catalog/local-editor';
@@ -130,7 +131,7 @@ function fixture(
 
 async function audit(
   size: 'tiny' | 'initial' | 'long-term',
-  mode: 'operators' | 'retention' | 'requests',
+  mode: 'operators' | 'retention' | 'requests' | 'tree',
 ) {
   if (mode === 'requests') return auditRequests();
   const {
@@ -140,6 +141,7 @@ async function audit(
   } = size === 'tiny'
     ? { N: 512, W: 40, F: 100 }
     : params(size === 'initial' ? 100 : 1024);
+  if (mode === 'tree') return auditTreeMove(total, width, step);
   const depth = size === 'tiny' ? 64 : size === 'initial' ? 1024 : 2048;
   const fixtureData = fixture(total, width, depth, draftCount);
   const db = new CatalogDatabase(name);

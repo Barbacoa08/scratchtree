@@ -22,4 +22,16 @@ The operations check loads the catalog-backed workspace controller, enters an ex
 
 The requests check exercises the real IndexedDB paths for versioned writes and deep navigation. It verifies the source batch budget, exact Markdown and versions, transaction rollback after a later invalid source, and exact ancestry validation with both 80 and 4,097 trees. The read counter counts single-header lookups. It excludes the separate count and bulk read on the tree index.
 
+## Move one large tree
+
+```sh
+node tests/scale-app/shapes/run.mjs tiny tree
+node tests/scale-app/shapes/run.mjs initial tree
+node tests/scale-app/shapes/run.mjs long-term tree
+```
+
+The tree check moves one tree between two live parents with existing children. At 512, 100,000, and 250,000 entries, the moved tree has 40, 10,000, and 25,000 descendants, respectively. Up to ten children per parent spread those descendants across multiple levels. The remaining entries sit under a separate Root tree. The short-source fixture measures local structure and excludes drafts, prior purge facts, and sync.
+
+The timings cover controller capture, move and history recording, Undo, Redo, and reopening. Separate checks verify the saved row totals, exact descendant Markdown and parent edges, exact sibling order, and structural receipts. Reported proof rows count both captured states. Receipt sizes measure the UTF-8 length of each serialized local receipt for the move, Undo, and Redo.
+
 Run one fixture at a time. Each run builds an in-memory bundle and passes the output through Playwright request interception. Its fresh profile lives under the ignored `.projects/scale/shapes/` directory and is removed on exit. The launcher samples the profile once per second and at completion. It fails above 950 MiB. Sampling cannot cap usage between checks.
