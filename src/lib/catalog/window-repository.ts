@@ -365,6 +365,16 @@ export function windowRepository(
       current(expectedGeneration);
       return snapshot;
     },
+    async readHistoryItem(id, expectedGeneration, includeLocation) {
+      current(expectedGeneration);
+      const evidence = await session.readHistoryItem(
+        id,
+        expectedGeneration,
+        includeLocation,
+      );
+      current(expectedGeneration);
+      return evidence;
+    },
     workspaceIndex: index,
     async captureGroupHistory(command, expectedGeneration) {
       current();

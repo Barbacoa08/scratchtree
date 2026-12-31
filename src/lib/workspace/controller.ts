@@ -2524,6 +2524,34 @@ export class WorkspaceController {
     return result;
   }
 
+  private async historyItem(
+    snapshot: WorkspaceSnapshot,
+    id: string,
+    includeLocation: boolean,
+  ) {
+    const w = snapshot.window;
+    const read = w && this.repo.readHistoryItem;
+    if (w && read) {
+      if (this.repo.viewEpoch !== w.epoch) throw new ChangedHistory();
+      const result = await read.call(
+        this.repo,
+        id,
+        w.generation,
+        includeLocation,
+      );
+      if (this.repo.viewEpoch !== w.epoch) throw new ChangedHistory();
+      return result;
+    }
+    const structure = w ? await this.structure(snapshot) : snapshot;
+    const items = navigationEntries(structure);
+    const item = items.find((x) => x.id === id);
+    if (item)
+      return {
+        kind: item.kind,
+        ...(includeLocation && { location: itemLocation(items, id) }),
+      };
+  }
+
   async prepareMove(ids: string[], to: Location, gap: number | 'append') {
     const selection = [...ids],
       destination = { ...to };
@@ -3184,14 +3212,13 @@ export class WorkspaceController {
               promotedDestination = undefined;
             } else if (direction === 'redo' && entry.promotionCandidate) {
               const candidate = entry.promotionCandidate;
-              const projection = this.state.snapshot.window
-                ? await this.structure(this.state.snapshot)
-                : this.state.snapshot;
-              const destination = projection.items.find(
-                (item) => item.id === candidate,
+              const destination = await this.historyItem(
+                this.state.snapshot,
+                candidate,
+                false,
               );
               promotedDestination =
-                destination?.kind === 'note' ? destination.id : undefined;
+                destination?.kind === 'note' ? candidate : undefined;
             }
             captured = {
               id: crypto.randomUUID(),
@@ -3202,11 +3229,13 @@ export class WorkspaceController {
             };
           }
           const saved = await this.repo.applyHistory(captured);
-          const structure = saved.window ? await this.structure(saved) : saved;
-          const where = itemLocation(
-            navigationEntries(structure),
+          const evidence = await this.historyItem(
+            saved,
             entry.edit.ids[0],
+            true,
           );
+          const where = evidence?.location;
+          if (!where) throw Error('Missing note.');
           entry.edit = captured.edit;
           this.historyCursor += direction === 'undo' ? -1 : 1;
           this.retryIntent = null;

@@ -13,7 +13,11 @@ import type {
   WorkspaceSnapshot,
   WorkspaceWindow,
 } from '../domain/notes';
-import type { WindowEdit, WindowHydration } from '../platform/workspace';
+import type {
+  HistoryItemEvidence,
+  WindowEdit,
+  WindowHydration,
+} from '../platform/workspace';
 import { attachSavedUsage } from '../domain/saved-usage';
 import { utf8Bytes } from '../domain/utf8';
 
@@ -84,6 +88,20 @@ export class SessionProjection {
       }
     }
     this.usage = { localBytes, trashBytes };
+  }
+
+  historyItem(
+    id: string,
+    includeLocation: boolean,
+  ): HistoryItemEvidence | undefined {
+    const item = this.items.get(id);
+    if (!item) return;
+    return {
+      kind: item.kind,
+      ...(includeLocation && {
+        location: { itemId: item.parentId, scope: this.scopes.get(id)! },
+      }),
+    };
   }
 
   show(location: Location, options: PageOptions = {}): WorkspaceSnapshot {

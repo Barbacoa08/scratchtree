@@ -173,6 +173,10 @@ export function bindSessionRepository(host: SessionCommands): Repository {
       const repo = host.current();
       return optional(repo, repo.readStructure, 'command');
     },
+    get readHistoryItem() {
+      const repo = host.current();
+      return optional(repo, repo.readHistoryItem, 'command');
+    },
     get captureGroupHistory() {
       const repo = host.current();
       return optional(repo, repo.captureGroupHistory, 'command');

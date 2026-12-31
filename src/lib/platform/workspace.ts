@@ -1,4 +1,9 @@
-import type { WorkspaceSnapshot, Location, ColorToken } from '../domain/notes';
+import type {
+  WorkspaceSnapshot,
+  Location,
+  ColorToken,
+  Item,
+} from '../domain/notes';
 import type { HistoryRequest } from '../domain/workspace-history';
 export interface RestorePreview {
   token: string;
@@ -115,11 +120,23 @@ export interface WindowHydration {
 }
 export type BackupExport = 'backup' | 'previous' | 'v8';
 
+export interface HistoryItemEvidence {
+  kind: Item['kind'];
+  location?: Location;
+}
+
 export interface Repository {
   readonly structuralPolicy?: import('../domain/items').StructuralPolicy;
   readonly workspaceIndex?: import('../workspace/workspace-index').WorkspaceIndex;
   /** Read authoritative structural evidence at the captured generation. */
   readStructure?(expectedGeneration?: number): Promise<WorkspaceSnapshot>;
+  /** Return undefined for an absent target and reject a stale generation.
+   * The containing location, when requested, includes inherited Trash scope. */
+  readHistoryItem?(
+    id: string,
+    expectedGeneration: number,
+    includeLocation: boolean,
+  ): Promise<HistoryItemEvidence | undefined>;
   /** Read exact visible rows without changing the accepted window. */
   hydrateWindow?(
     snapshot: WorkspaceSnapshot,

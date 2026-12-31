@@ -226,6 +226,27 @@ async function audit(
             ids.join(),
           'Destination order differs',
         );
+        // Once the move has been recorded, neither history traversal should
+        // request a projection of every note from the repository.
+        const repo = binding.workspace.repository;
+        Object.defineProperty(repo, 'readStructure', {
+          get() {
+            throw Error('History requested the entire structure.');
+          },
+        });
+        const generation = c.state.snapshot.window?.generation;
+        check(generation !== undefined, 'Missing catalog generation');
+        const deep = await repo.readHistoryItem?.(
+          uuid(chain + depth),
+          generation,
+          true,
+        );
+        check(
+          deep?.kind === 'note' &&
+            deep.location?.scope === 'live' &&
+            deep.location.itemId === uuid(chain + depth - 1),
+          'History did not resolve the off-screen deep note',
+        );
         await step('undo large move through controller', async () => {
           check(await c.undoRemove(), c.state.error);
         });

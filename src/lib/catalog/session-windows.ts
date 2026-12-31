@@ -244,6 +244,9 @@ export function sessionWindows(
     async readStructure(expected) {
       return structuredClone(active(expected).source.full);
     },
+    async readHistoryItem(id, expected, includeLocation) {
+      return active(expected).source.historyItem(id, includeLocation);
+    },
     async captureGroupHistory(request, expected) {
       return captureGroupHistory(active(expected).source.full, request);
     },

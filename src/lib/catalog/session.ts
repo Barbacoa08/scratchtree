@@ -18,7 +18,10 @@ import {
   type StructureIndex,
   type StructureRows,
 } from './structure-writes';
-import type { TransitionLocation } from '../platform/workspace';
+import type {
+  HistoryItemEvidence,
+  TransitionLocation,
+} from '../platform/workspace';
 import { captureGroupHistory, type GroupCommand } from '../domain/groups';
 import {
   validateCatalogMetadata,
@@ -172,23 +175,22 @@ function requireHeader(
   );
   return h;
 }
-// The chain is checked in the same transaction as the edit. It includes
-// unmounted ancestors and stops a descendant move even on a deep branch.
-async function inspectBranch(
+// The caller pins the manifest and all exact ancestor headers in one transaction.
+async function readBranch(
   db: CatalogDatabase,
   epoch: string,
-  loc: Location,
+  itemId: string,
   forbidden?: string,
+  revision?: number,
 ) {
-  valid(loc.scope === 'live' || loc.scope === 'trash');
-  if (loc.itemId === null) return;
-  let id: string | null = loc.itemId,
-    owner: Header | undefined;
+  let id: string | null = itemId;
+  let owner: Header | undefined;
   const seen = new Set<string>();
   let ancestors: Map<string, Header> | undefined;
-  let trash = false;
+  let scope: Location['scope'] = 'live';
   while (id !== null) {
     valid(id !== forbidden && !seen.has(id), 'Cyclic destination.');
+    valid(seen.size < LIMITS.items);
     seen.add(id);
     // Shallow branches use keyed reads. For a deep branch, prefetch a
     // bounded tree index once in the same transaction and check each exact
@@ -205,19 +207,35 @@ async function inspectBranch(
         );
     }
     const key = exactKey(id);
-    const h: Header = requireHeader(
-      ancestors?.get(key) ?? (await db.headers.get([epoch, key])),
-      epoch,
-      key,
-      id,
-    );
+    const row: Header | undefined =
+      ancestors?.get(key) ?? (await db.headers.get([epoch, key]));
+    if (!row && !owner) return;
+    const h: Header = requireHeader(row, epoch, key, id);
+    if (revision !== undefined)
+      valid(
+        h.version <= revision && (h.deletedAt === null || counter(h.deletedAt)),
+      );
     if (owner) valid(h.kind === 'tree');
     owner ??= h;
-    if (h.deletedAt !== null) trash = true;
+    if (h.deletedAt !== null) scope = 'trash';
     id = h.parentId;
   }
-  valid((trash ? 'trash' : 'live') === loc.scope, 'Changed location scope.');
-  return owner;
+  if (owner) return { owner, scope };
+}
+
+// Inspect the same chain as part of the edit, including unmounted ancestors.
+async function inspectBranch(
+  db: CatalogDatabase,
+  epoch: string,
+  loc: Location,
+  forbidden?: string,
+) {
+  valid(loc.scope === 'live' || loc.scope === 'trash');
+  if (loc.itemId === null) return;
+  const branch = await readBranch(db, epoch, loc.itemId, forbidden);
+  valid(branch);
+  valid(branch.scope === loc.scope, 'Changed location scope.');
+  return branch.owner;
 }
 async function siblings(
   db: CatalogDatabase,
@@ -672,6 +690,39 @@ export class CatalogSession {
     this.structure = rows;
     return snapshot;
   }
+  async readHistoryItem(
+    id: string,
+    expectedGeneration: number,
+    includeLocation: boolean,
+  ): Promise<HistoryItemEvidence | undefined> {
+    const { bound, db } = this;
+    valid(expectedGeneration === bound.revision);
+    const evidence = await db.transaction(
+      'r',
+      [db.manifest, db.headers],
+      async () => {
+        const { epoch, revision } = await this.verify(bound);
+        if (includeLocation) {
+          const branch = await readBranch(db, epoch, id, undefined, revision);
+          if (!branch) return;
+          const { owner, scope } = branch;
+          valid(owner.kind === 'note' || owner.kind === 'tree');
+          return {
+            kind: owner.kind,
+            location: { itemId: owner.parentId, scope },
+          };
+        }
+        const key = exactKey(id);
+        const row = await db.headers.get([epoch, key]);
+        if (!row) return;
+        const { kind, version } = requireHeader(row, epoch, key, id);
+        valid((kind === 'note' || kind === 'tree') && version <= revision);
+        return { kind };
+      },
+    );
+    valid(same(this.bound, bound));
+    return evidence;
+  }
   // Structural Undo can change the scope of an open descendant. Resolve the
   // effective location from its entire parent chain, even off the current page.
   resolveLocation(location: Location): Promise<Location> {
@@ -679,23 +730,12 @@ export class CatalogSession {
     const { itemId } = location;
     if (itemId === null) return Promise.resolve({ ...location });
     return db.transaction('r', [db.manifest, db.headers], async () => {
-      const { epoch } = await this.verify(bound);
-      const seen = new Set<string>();
-      let id: string | null = itemId;
-      let owner: string | null = itemId;
-      let scope: Location['scope'] = 'live';
-      while (id !== null) {
-        valid(!seen.has(id));
-        seen.add(id);
-        const h: Header = await checkedHeader(db, epoch, id);
-        if (h.kind !== 'tree') {
-          valid(id === itemId);
-          owner = h.parentId;
-        }
-        if (h.deletedAt !== null) scope = 'trash';
-        id = h.parentId;
-      }
-      return { itemId: owner, scope };
+      const { epoch, revision } = await this.verify(bound);
+      const branch = await readBranch(db, epoch, itemId, undefined, revision);
+      valid(branch);
+      const { owner, scope } = branch;
+      valid(owner.kind === 'note' || owner.kind === 'tree');
+      return { itemId: owner.kind === 'tree' ? itemId : owner.parentId, scope };
     });
   }
   header(id: string) {
