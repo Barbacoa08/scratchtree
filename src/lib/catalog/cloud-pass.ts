@@ -2,9 +2,33 @@ import type { JoinReview, SyncResult } from './cloud-sync';
 import type { Manifest } from './database';
 
 import { dexieCatalog, type Slot } from './cloud-dexie';
-import { catalogStorage } from './cloud-rest';
+import { catalogStorage, LegacyLibraryPresent } from './cloud-rest';
 import type { CatalogIdentity } from './cloud-identity';
 
+function probeStorage(
+  identity: CatalogIdentity,
+  account: string,
+  url: string,
+  signal: AbortSignal,
+) {
+  return catalogStorage({
+    url,
+    signal,
+    account,
+    token: (force) => identity.token(account, signal, force),
+    add: async () => {
+      throw Error('Read-only catalog probe.');
+    },
+  });
+}
+export function assertNoLegacyLibrary(
+  identity: CatalogIdentity,
+  account: string,
+  url: string,
+  signal: AbortSignal,
+) {
+  return probeStorage(identity, account, url, signal).assertNoLegacy();
+}
 export function readCatalogHead(
   identity: CatalogIdentity,
   account: string,
@@ -14,15 +38,7 @@ export function readCatalogHead(
 ) {
   return dexieCatalog(
     account,
-    catalogStorage({
-      url,
-      signal,
-      account,
-      token: (force) => identity.token(account, signal, force),
-      add: async () => {
-        throw Error('Read-only catalog probe.');
-      },
-    }),
+    probeStorage(identity, account, url, signal),
     floor,
   ).head();
 }
@@ -40,7 +56,7 @@ export type WorkerRequest =
   | { kind: 'allow' | 'deny' | 'installed' | 'published' };
 export type WorkerReply =
   | { kind: 'token'; force?: boolean }
-  | { kind: 'ready' | 'failed' | 'conflict' }
+  | { kind: 'ready' | 'failed' | 'conflict' | 'legacy' }
   | { kind: 'publish'; slot: Slot }
   | { kind: 'committed'; manifest: Manifest }
   | { kind: 'done'; result: SyncResult };
@@ -169,6 +185,9 @@ export function runCatalogPass(
           break;
         case 'done':
           complete(data.result);
+          break;
+        case 'legacy':
+          fail(new LegacyLibraryPresent());
           break;
         case 'conflict':
           fail(new CatalogConflict());

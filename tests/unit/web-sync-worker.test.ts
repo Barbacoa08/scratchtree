@@ -74,6 +74,7 @@ it('passes only configured account, SDK, and verification requests to the networ
 
 it('limits catalog sync to the exact SDK, status, and object routes', async () => {
   const installed = worker(true);
+  const legacy = databaseOrigin + '/my/libraries/' + 'a'.repeat(64);
   const slot = databaseOrigin + '/my/catalogSlots/s1-' + 'a'.repeat(64) + '-1';
   const part =
     databaseOrigin +
@@ -90,6 +91,7 @@ it('limits catalog sync to the exact SDK, status, and object routes', async () =
     [part, 'GET'],
     [part, 'DELETE'],
     [slot, 'GET'],
+    [legacy, 'GET'],
   ];
   for (const [url, method] of allowed) {
     expect(await (await installed.fetch(url, method)).text()).toBe(
@@ -106,6 +108,11 @@ it('limits catalog sync to the exact SDK, status, and object routes', async () =
     ).toBe(503);
   }
   for (const [url, method] of [
+    [legacy, 'DELETE'],
+    [legacy, 'POST'],
+    [legacy, 'HEAD'],
+    [legacy + 'x', 'GET'],
+    [legacy.slice(0, -1), 'GET'],
     [slot, 'DELETE'],
     [slot + 'x', 'GET'],
     [slot.slice(0, -1) + '0', 'GET'],

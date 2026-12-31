@@ -370,6 +370,11 @@ function isSyncRequest(request, url) {
             )))
       );
     if (url.origin !== syncNetwork.databaseOrigin || url.search) return false;
+    if (
+      request.method === 'GET' &&
+      /^\/my\/libraries\/[a-f0-9]{64}$/.test(url.pathname)
+    )
+      return true;
     if (request.method === 'POST')
       return ['/token', '/sync', '/my/catalogParts'].includes(url.pathname);
     if (

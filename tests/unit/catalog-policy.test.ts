@@ -24,6 +24,8 @@ test('test-only trial setup changes the network policy without changing the loca
     SCRATCHTREE_CATALOG_SETUP: '1',
   })!;
   expect(trial.policy.id).not.toEqual(existing.policy.id);
+  expect(trial.policy.protocol).toBe(5);
+  expect(existing.policy.protocol).toBe(5);
   expect(trial.storageId).toBe(existing.storageId);
   expect(trial.storageId).toBe(
     '0d5360daff934fbdc6237e5f3946e77e924758def120bea551208702b7e61f76',

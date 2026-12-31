@@ -55,6 +55,10 @@ function trial(origin: string) {
     failNextSlot: false,
     beforePublisher: undefined as (() => Promise<void>) | undefined,
     serverOffset: 0,
+    legacy: false,
+    legacyOnRead: false,
+    legacyChecks: 0,
+    uploadedParts: 0,
     slotAttempts: 0,
     parts: 0,
   };
@@ -173,7 +177,20 @@ function trial(origin: string) {
           if (req.headers().authorization !== 'Bearer ' + token)
             return r.fulfill({ status: 401, headers });
           const [, , table, key] = url.pathname.split('/');
+          if (table === 'libraries' && req.method() === 'GET') {
+            control.legacyChecks++;
+            return control.legacy
+              ? r.fulfill({ headers, json: { id: key, realmId: account } })
+              : r.fulfill({ headers, status: 404, json: {} });
+          }
+          if (
+            control.legacyOnRead &&
+            table === 'catalogParts' &&
+            req.method() === 'GET'
+          )
+            control.legacy = true;
           if (table === 'catalogParts' && req.method() === 'POST') {
+            control.uploadedParts++;
             const [part] = req.postDataJSON();
             rows.set(part.id, { ...part, realmId: account });
             return r.fulfill({ headers, json: { ok: true } });
@@ -1494,3 +1511,53 @@ test('a new save during SDK startup supersedes automatic cleanup before its inse
     cloud.close();
   }
 });
+
+for (const during of [
+  'first check',
+  'preparation',
+  'publisher startup',
+] as const) {
+  test(
+    'a V8 library at ' + during + ' prevents a second cloud copy',
+    async ({ page, baseURL }) => {
+      test.setTimeout(45000);
+      const cloud = trial(baseURL!);
+      try {
+        await cloud.install(page);
+        await save(page, 'Preserve this source');
+        if (during === 'first check') cloud.control.legacy = true;
+        else if (during === 'preparation') cloud.control.legacyOnRead = true;
+        else
+          cloud.control.beforePublisher = async () => {
+            cloud.control.legacy = true;
+          };
+        await login(page);
+        await expect(
+          page.getByText(/This account uses the earlier sync format/).first(),
+        ).toBeVisible({ timeout: 15000 });
+        const dialog = page.getByRole('dialog', { name: 'Sign in to sync' });
+        await expect(dialog.getByRole('alert')).toContainText(
+          'Export backup in the sidebar',
+        );
+        await dialog
+          .getByRole('button', { name: 'Close', exact: true })
+          .click();
+        const backup = await copy(page);
+        expect(backup.toString('utf8')).toContain('Preserve this source');
+        expect(cloud.control.legacyChecks).toBeGreaterThan(0);
+        if (during !== 'publisher startup')
+          expect(cloud.control.uploadedParts).toBe(0);
+        expect(cloud.control.slotAttempts).toBe(0);
+        expect(await cloud.port.head()).toBeUndefined();
+        expect(cloud.control.ready).toBe(0);
+        expect(cloud.unexpected).toEqual([]);
+        await page.reload();
+        await expect(saved(page, 'Preserve this source')).toBeVisible({
+          timeout: 12000,
+        });
+      } finally {
+        cloud.close();
+      }
+    },
+  );
+}

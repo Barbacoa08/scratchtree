@@ -23,6 +23,7 @@ import {
 export type { Slot } from './cloud-head';
 
 export interface CatalogStorage {
+  assertNoLegacy?(): Promise<void>;
   slot(key: string): Promise<unknown>;
   add(slot: Slot): Promise<void>;
   read(key: string): Promise<Uint8Array | null>;
@@ -71,6 +72,7 @@ export function dexieCatalog(
     return slot;
   }
   async function head() {
+    await storage.assertNoLegacy?.();
     const current = await discoverCatalogHead(read, latest);
     if (!current) return null;
     verified = current;
@@ -142,6 +144,9 @@ export function dexieCatalog(
         }
         await verifyPart(p, i, bytes);
       }
+      // Computing a large proposal and checking its blocks may take long
+      // enough for another installation to create a V8 library.
+      if (missing.length) await storage.assertNoLegacy?.();
       return missing;
     },
     async put(p, i, bytes) {

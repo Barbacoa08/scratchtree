@@ -2,7 +2,11 @@ import type { WorkspaceController } from '../workspace/controller';
 import type { catalogAccountAccess } from './cloud-account-access';
 import type { catalogGrantService } from './cloud-account-grant';
 import { activeCatalog, equal, readLedger } from './cloud-journal';
-import { readCatalogHead, runCatalogPass } from './cloud-pass';
+import {
+  readCatalogHead,
+  runCatalogPass,
+  assertNoLegacyLibrary,
+} from './cloud-pass';
 import { ALLOWANCE, type Head } from './cloud-protocol';
 import type { JoinReview } from './cloud-sync';
 import type { CatalogDatabase, Manifest } from './database';
@@ -125,6 +129,8 @@ export async function confirmCatalogAccount({
         grant.current();
         const [subject, slot, caller] = args;
         await identity.addSlot(subject, slot, caller, async () => {
+          grant.current();
+          await assertNoLegacyLibrary(identity, subject, url, caller);
           grant.current();
           await db.transaction('r', db.manifest, db.holds, async () => {
             const active = await db.manifest.get('active');

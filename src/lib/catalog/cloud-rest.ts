@@ -1,3 +1,4 @@
+import { libraryIdForUser } from '../sync/intents';
 import type { CatalogStorage, Slot } from './cloud-dexie';
 import {
   CATALOG_SLOT_BYTES,
@@ -13,6 +14,14 @@ import {
   CATALOG_HTTP_TIMEOUT,
 } from './cloud-http';
 import { check } from './transfer-validation';
+
+export class LegacyLibraryPresent extends Error {
+  constructor() {
+    super(
+      'This account uses the earlier sync format. Sync is paused. To save a copy of the notes on this device, close any open dialog and choose Export backup in the sidebar.',
+    );
+  }
+}
 
 interface Access {
   url: string;
@@ -30,20 +39,25 @@ function base64(bytes: Uint8Array) {
   return btoa(text);
 }
 const part = /^p1-[a-f0-9-]{36}-[a-f0-9]{64}$/;
-export function catalogStorage(access: Access): CatalogStorage {
+export function catalogStorage(
+  access: Access,
+): CatalogStorage & { assertNoLegacy(): Promise<void> } {
   const { account, url, token, request = fetch } = access;
   check(
     validCatalogAccount(account) &&
       /^https:\/\/[a-z0-9-]+\.dexie\.cloud$/.test(url) &&
       url !== cloudConfiguration.databaseUrl,
   );
+  const legacyKey = libraryIdForUser(account);
   async function call(
-    table: 'catalogSlots' | 'catalogParts',
+    table: 'catalogSlots' | 'catalogParts' | 'libraries',
     key: string,
     method: 'GET' | 'POST' | 'DELETE' | 'HEAD',
     bytes?: Uint8Array,
   ) {
-    check((table === 'catalogParts' ? part : catalogSlotKey).test(key));
+    if (table === 'libraries')
+      check(method === 'GET' && key === (await legacyKey));
+    else check((table === 'catalogParts' ? part : catalogSlotKey).test(key));
     const signal = AbortSignal.any([
       access.signal,
       AbortSignal.timeout(CATALOG_HTTP_TIMEOUT),
@@ -84,6 +98,17 @@ export function catalogStorage(access: Access): CatalogStorage {
     }
     try {
       check(!res.redirected && (!res.url || res.url === endpoint));
+      if (table === 'libraries') {
+        // Do not parse, migrate, update, or delete a V8 pointer. Only its
+        // unambiguous absence permits this separate test protocol.
+        if (res.status === 200) throw new LegacyLibraryPresent();
+        check(
+          res.status === 404 &&
+            !res.headers.has('content-range') &&
+            !res.headers.has('link'),
+        );
+        return null;
+      }
       if (res.status === 404 && method !== 'POST') return null;
       if (method === 'HEAD') {
         if ([405, 501].includes(res.status)) return null;
@@ -108,6 +133,9 @@ export function catalogStorage(access: Access): CatalogStorage {
     }
   }
   return {
+    async assertNoLegacy() {
+      await call('libraries', await legacyKey, 'GET');
+    },
     slot: (id) => call('catalogSlots', id, 'GET'),
     add: access.add,
     async present(key, size) {

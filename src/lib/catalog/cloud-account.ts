@@ -16,6 +16,7 @@ import {
   catalogGrantService,
   CatalogSetupExpired,
 } from './cloud-account-grant';
+import { LegacyLibraryPresent } from './cloud-rest';
 import { CatalogConflict } from './cloud-pass';
 import { ALLOWANCE } from './cloud-protocol';
 import type { JoinReview } from './cloud-sync';
@@ -396,7 +397,10 @@ export async function attachCatalogAccount(
       } else if (error instanceof CatalogAccessError) {
         issue = error.issue;
         detail = error.message;
-      } else if (error instanceof CatalogConflict) {
+      } else if (
+        error instanceof CatalogConflict ||
+        error instanceof LegacyLibraryPresent
+      ) {
         issue = 'syncIncoming';
         detail = error.message;
       }

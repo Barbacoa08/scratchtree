@@ -1,3 +1,4 @@
+import { libraryIdForUser } from '../../src/lib/sync/intents';
 import { it, expect, vi } from 'vitest';
 import { catalogStorage } from '../../src/lib/catalog/cloud-rest';
 const url = 'https://fixture.dexie.cloud';
@@ -105,3 +106,27 @@ it.each(['HEAD', 'DELETE'])(
     expect(request).toHaveBeenCalledTimes(5);
   },
 );
+
+it('only a direct, unambiguous absence of the exact account pointer admits catalog sync', async () => {
+  const namespace = await libraryIdForUser('me');
+  const check = () => port().assertNoLegacy();
+  request.mockResolvedValueOnce(new Response(null, { status: 404 }));
+  await expect(check()).resolves.toBeUndefined();
+  expect(request.mock.calls.at(-1)).toMatchObject([
+    url + '/my/libraries/' + namespace,
+    { method: 'GET', cache: 'no-store', redirect: 'error' },
+  ]);
+  for (const response of [
+    Response.json({ id: namespace }),
+    new Response(null, {
+      status: 404,
+      headers: { 'Content-Range': 'bytes */0' },
+    }),
+    new Response(null, { status: 404, headers: { Link: 'next' } }),
+    new Response(null, { status: 403 }),
+    new Response(null, { status: 503 }),
+  ]) {
+    request.mockResolvedValueOnce(response);
+    await expect(check()).rejects.toThrow();
+  }
+});

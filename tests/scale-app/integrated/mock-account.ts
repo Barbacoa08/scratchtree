@@ -51,6 +51,14 @@ export function mockAccount(origin: string, enabled: boolean) {
     if (url.origin === issuer) {
       const [, scope, table, key] = url.pathname.split('/');
       if (
+        authorized &&
+        scope === 'my' &&
+        table === 'libraries' &&
+        method === 'GET' &&
+        /^[a-f0-9]{64}$/.test(key)
+      )
+        return reply({}, 404);
+      if (
         scope === 'my' &&
         authorized &&
         ['catalogParts', 'catalogSlots'].includes(table)

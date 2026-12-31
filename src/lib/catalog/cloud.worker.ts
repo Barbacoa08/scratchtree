@@ -1,5 +1,5 @@
 import { CatalogDatabase } from './database';
-import { catalogStorage } from './cloud-rest';
+import { catalogStorage, LegacyLibraryPresent } from './cloud-rest';
 import { dexieCatalog } from './cloud-dexie';
 import { syncCatalog } from './cloud-sync';
 import type { PassRequest, WorkerRequest, WorkerReply } from './cloud-pass';
@@ -59,6 +59,7 @@ async function run({
     });
     send({ kind: 'done', result });
   } catch (error) {
+    if (error instanceof LegacyLibraryPresent) return send({ kind: 'legacy' });
     const message = error instanceof Error ? error.message : '';
     send({
       kind:
