@@ -1,4 +1,9 @@
 import type { CatalogStorage, Slot } from './cloud-dexie';
+import {
+  CATALOG_SLOT_BYTES,
+  catalogSlotKey,
+  privateCatalogRow,
+} from './cloud-head';
 import { cloudConfiguration } from '../sync/configuration';
 import { CHUNK_BYTES, validCatalogAccount } from './cloud-protocol';
 import {
@@ -25,7 +30,6 @@ function base64(bytes: Uint8Array) {
   return btoa(text);
 }
 const part = /^p1-[a-f0-9-]{36}-[a-f0-9]{64}$/;
-const slot = /^s1-[a-f0-9]{64}-[1-9][0-9]{0,15}$/;
 export function catalogStorage(access: Access): CatalogStorage {
   const { account, url, token, request = fetch } = access;
   check(
@@ -39,7 +43,7 @@ export function catalogStorage(access: Access): CatalogStorage {
     method: 'GET' | 'POST' | 'DELETE' | 'HEAD',
     bytes?: Uint8Array,
   ) {
-    check((table === 'catalogParts' ? part : slot).test(key));
+    check((table === 'catalogParts' ? part : catalogSlotKey).test(key));
     const signal = AbortSignal.any([
       access.signal,
       AbortSignal.timeout(CATALOG_HTTP_TIMEOUT),
@@ -92,20 +96,13 @@ export function catalogStorage(access: Access): CatalogStorage {
         res,
         table === 'catalogParts'
           ? 4 * Math.ceil(CHUNK_BYTES / 3) + 8192
-          : 65536,
+          : CATALOG_SLOT_BYTES,
         signal,
       );
       const row = JSON.parse(
         new TextDecoder('utf-8', { fatal: true }).decode(raw),
       );
-      check(
-        row &&
-          row.id === key &&
-          row.realmId === account &&
-          (!Object.hasOwn(row, 'owner') || row.owner === account),
-      );
-      const { owner, realmId, ...payload } = row;
-      return payload;
+      return privateCatalogRow(row, key, account);
     } finally {
       if (res.body && !res.bodyUsed) void res.body.cancel().catch(() => {});
     }

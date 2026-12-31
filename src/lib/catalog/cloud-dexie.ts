@@ -1,6 +1,11 @@
 import { libraryIdForUser, canonicalJson } from '../sync/intents';
-import { uuid } from '../domain/validation';
-import { check, fields, integer } from './transfer-validation';
+import { check, integer } from './transfer-validation';
+import {
+  catalogSlotId,
+  discoverCatalogHead,
+  validateCatalogSlot,
+  type Slot,
+} from './cloud-head';
 import {
   ALLOWANCE,
   partStart,
@@ -15,15 +20,10 @@ import {
   type PublishResult,
 } from './cloud-protocol';
 
-// A slot is small immutable publication metadata. Large staged objects use
-// the user-scoped data API and are never included in the SDK schema here.
-export interface Slot {
-  id: string;
-  head: Head;
-  sources: string[];
-}
+export type { Slot } from './cloud-head';
+
 export interface CatalogStorage {
-  slot(key: string): Promise<Slot | null>;
+  slot(key: string): Promise<unknown>;
   add(slot: Slot): Promise<void>;
   read(key: string): Promise<Uint8Array | null>;
   present?(key: string, size: number): Promise<boolean>;
@@ -31,16 +31,6 @@ export interface CatalogStorage {
   remove(key: string): Promise<void>;
 }
 const same = (a: unknown, b: unknown) => canonicalJson(a) === canonicalJson(b);
-function verify(slot: Slot, key: string, revision: number, account: string) {
-  check(fields(slot, ['id', 'head', 'sources']) && slot.id === key);
-  validateHead(slot.head, account);
-  check(
-    slot.head.revision === revision &&
-      Array.isArray(slot.sources) &&
-      slot.sources.length === slot.head.chunks.length,
-  );
-  for (const id of slot.sources) check(uuid(id) && id === id.toLowerCase());
-}
 function block(source: string, digest: string) {
   return 'p1-' + source + '-' + digest;
 }
@@ -70,41 +60,19 @@ export function dexieCatalog(
   check(validCatalogAccount(account));
   if (floor) validateHead(floor, account);
   const namespace = libraryIdForUser(account);
-  const name = async (n: number) => 's1-' + (await namespace) + '-' + n;
+  const name = async (revision: number) =>
+    catalogSlotId(await namespace, revision);
   let latest = floor;
   let verified: Slot | undefined;
-  async function read(n: number) {
-    check(integer(n) && n > 0);
-    const key = await name(n);
+  async function read(revision: number) {
+    const key = await name(revision);
     const slot = await storage.slot(key);
-    if (slot !== null) verify(slot, key, n, account);
+    if (slot !== null) validateCatalogSlot(slot, key, revision, account);
     return slot;
   }
   async function head() {
-    // Exact lookups avoid treating a truncated collection or local SDK view
-    // as authoritative. Cold lookup is logarithmic, a warm check reads two slots.
-    let n = latest?.revision ?? 1;
-    let current = await read(n);
-    if (latest) check(current && same(current.head, latest));
+    const current = await discoverCatalogHead(read, latest);
     if (!current) return null;
-    let step = 1;
-    for (;;) {
-      const next = await read(n + step);
-      if (!next) break;
-      check(next.head.library === current.head.library);
-      current = next;
-      n += step;
-      step *= 2;
-    }
-    while (step > 1) {
-      step /= 2;
-      const next = await read(n + step);
-      if (next) {
-        check(next.head.library === current.head.library);
-        current = next;
-        n += step;
-      }
-    }
     verified = current;
     latest = current.head;
     return current.head;

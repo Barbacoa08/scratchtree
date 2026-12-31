@@ -9,6 +9,7 @@ import {
 } from '../../src/lib/sync/checkout-policy';
 import { type EarlyBilling, type EarlyReservation } from './early';
 import { newTrial } from './trial';
+import { readCatalogProof, type VerifyCatalogReady } from './catalog-ready';
 import {
   createHash,
   createHmac,
@@ -218,6 +219,7 @@ interface AccountOptions {
     libraryId: string,
     epoch: string,
   ): Promise<boolean>;
+  verifyCatalogReady?: VerifyCatalogReady;
   billing?: Billing;
   reminders?: RenewalReminders;
   checkoutDiagnostic?: (entry: {
@@ -2008,6 +2010,12 @@ export function createAccountService(options: AccountOptions) {
         Buffer.byteLength(epoch) > 128
       )
         throw new RequestError(400, 'Invalid library confirmation.');
+      const tagged = body && Object.hasOwn(body, 'catalog');
+      const catalog = tagged ? readCatalogProof(body) : undefined;
+      const verifyCatalogReady =
+        options.environment === 'live' ? undefined : options.verifyCatalogReady;
+      if (tagged && (!catalog || !verifyCatalogReady))
+        throw new RequestError(400, 'Invalid library confirmation.');
       const row = await load(key);
       if (row?.account.trial || row?.account.lifetime || row?.account.purchase)
         return json(grant(row.account));
@@ -2015,7 +2023,9 @@ export function createAccountService(options: AccountOptions) {
         !row ||
         !setupOnly(row.account) ||
         setupDeadline(row.account) <= now() ||
-        !(await options.verifyReady(token, identity, libraryId, epoch))
+        !(await (catalog && verifyCatalogReady
+          ? verifyCatalogReady(token, identity, epoch, catalog)
+          : options.verifyReady(token, identity, libraryId, epoch)))
       )
         throw new RequestError(409, 'The verified library is not ready.');
       const result = await update(key, (account) => {
