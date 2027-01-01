@@ -39,6 +39,7 @@ import { retireAbandonedUploads } from './cloud-abandoned';
 import { mergeIncomingShared, safeReductions } from './cloud-merge';
 
 interface Options {
+  mergeIncoming?: typeof mergeIncomingShared;
   checked?: Head;
   batch?: { base: Head; submit: (batch: Batch) => Promise<BatchProof> };
   expectedEpoch?: string;
@@ -85,6 +86,7 @@ async function send(
   signal: AbortSignal,
   confirmedBaseline = false,
   batch?: Options['batch'],
+  prior?: SharedCatalog,
 ): Promise<SyncResult> {
   const p = link.pending!;
   const { data, bytes } = await stored(db, p);
@@ -109,6 +111,17 @@ async function send(
           signal.throwIfAborted();
           if (!equal(m, latest)) throw new MaintenanceDraftChanged();
         };
+  // A record publication reads its moving tip together with the changed
+  // rows. Finish the local comparison first so that read is authoritative.
+  // A later local save invalidates the comparison, even across suspension.
+  const matchesLocal = async (manifest: Manifest) =>
+    manifest.bytes === sourceBytes &&
+    equal((await readLocal(db, manifest)).shared, ordered(noteContents(data)));
+  const compared =
+    port.provesTipOnPublish && !beforeInsert
+      ? await matchesLocal(m)
+      : undefined;
+  signal.throwIfAborted();
   let proof: BatchProof | undefined;
   let result: PublishResult;
   try {
@@ -124,7 +137,12 @@ async function send(
         bytes,
       });
       result = proof;
-    } else result = await port.publish(p, sourceBytes, beforeInsert);
+    } else
+      result = await port.publish(p, sourceBytes, beforeInsert, {
+        data,
+        bytes,
+        prior,
+      });
   } catch (error) {
     if (!(error instanceof MaintenanceDraftChanged) || !beforeInsert)
       throw error;
@@ -211,11 +229,11 @@ async function send(
   }
   // The original generation remains editable throughout the upload. Only
   // confirm after reading the actual current outcome on both sides.
-  const published = noteContents(data);
   const matches =
     latest &&
-    local.bytes === accepted.bytes &&
-    equal((await readLocal(db, local)).shared, ordered(published));
+    (compared === undefined
+      ? await matchesLocal(local)
+      : compared && sameSavedCatalog(m, local));
   // If the user restored while this upload was unresolved, its receipt
   // belongs to the retired copy. Only a new publication can confirm the restore.
   const next = updateLedger(
@@ -403,7 +421,7 @@ async function reconcile(
       if (!equal(options.consent, review)) return { status: 'merge', review };
       candidate = firstJoin(local.shared, shared, library);
     } else if (base) {
-      const incoming = mergeIncomingShared(
+      const incoming = (options.mergeIncoming ?? mergeIncomingShared)(
         base,
         local.shared,
         shared,
@@ -537,7 +555,7 @@ async function reconcile(
   check(validateShared(candidate, library) <= ALLOWANCE);
   const next = updateLedger(account, m, head, frozen.proposal, replacing);
   await saveLedger(db, m, link, next, signal, frozen);
-  return send(db, m, next, port, head, signal, false, batch);
+  return send(db, m, next, port, head, signal, false, batch, wire?.data);
 }
 
 // Each pass publishes at most one immutable revision. A retry can advance a

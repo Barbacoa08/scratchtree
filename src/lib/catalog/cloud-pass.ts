@@ -116,6 +116,27 @@ export function runCatalogPass(
   const worker = new Worker(new URL('./cloud.worker.ts', import.meta.url), {
     type: 'module',
   });
+  return runCatalogWorker(request, signal, worker, adopt, progress, {
+    identity,
+    submit,
+  });
+}
+
+// A dedicated journal worker can request local adoption, never credentials
+// or direct publication. Only the block worker receives those capabilities.
+export function runCatalogWorker(
+  request: PassRequest,
+  signal: AbortSignal,
+  worker: Worker,
+  adopt: (activate: () => Promise<Manifest>) => Promise<boolean>,
+  progress?: SyncCheckProgress,
+  blocks?: {
+    identity: Pick<CatalogIdentity, 'token' | 'addSlot'>;
+    submit?: (batch: Batch) => Promise<BatchProof>;
+  },
+) {
+  signal.throwIfAborted();
+  const { identity, submit } = blocks ?? {};
   const send = (message: WorkerRequest) => worker.postMessage(message);
   let cleanup = () => worker.terminate();
   return new Promise<SyncResult>((resolve, reject) => {
@@ -207,6 +228,7 @@ export function runCatalogPass(
       if (reconciled && data.kind !== 'done') return failure();
       switch (data.kind) {
         case 'token':
+          if (!identity || signal.aborted) return failure();
           void identity
             .token(request.account, signal, data.force)
             .then((token) => {
@@ -224,6 +246,7 @@ export function runCatalogPass(
             .catch(fail);
           break;
         case 'publish':
+          if (!identity || signal.aborted) return failure();
           void identity
             .addSlot(request.account, data.slot, signal)
             .then(() => {

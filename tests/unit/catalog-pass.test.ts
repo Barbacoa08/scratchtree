@@ -1,6 +1,7 @@
 import { afterEach, expect, it, vi } from 'vitest';
 import {
   runCatalogPass,
+  runCatalogWorker,
   type WorkerReply,
 } from '../../src/lib/catalog/cloud-pass';
 import type { SyncResult } from '../../src/lib/catalog/cloud-sync';
@@ -120,4 +121,23 @@ it('distinguishes the worker deadline from an unknown worker failure', async () 
   await vi.advanceTimersByTimeAsync(5 * 60_000);
   expect(stage.mock.calls).toEqual([['transfer']]);
   expect(await outcome).toMatchObject({ category: 'timeout' });
+});
+
+it('refuses credential requests from the record journal worker', async () => {
+  const worker = new SyntheticWorker();
+  const pass = runCatalogWorker(
+    {
+      name: 'synthetic',
+      url: 'https://fixture.dexie.cloud',
+      account: 'fixture',
+      expectedEpoch: crypto.randomUUID(),
+    },
+    new AbortController().signal,
+    worker as unknown as Worker,
+    async () => false,
+  );
+  worker.onmessage?.({ data: { kind: 'token' } });
+  await expect(pass).rejects.toThrow();
+  expect(worker.postMessage).toHaveBeenCalledTimes(1);
+  expect(worker.terminate).toHaveBeenCalled();
 });

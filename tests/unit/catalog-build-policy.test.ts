@@ -47,11 +47,18 @@ it.each(['mac-sync', 'public-web-sync'])(
     expect(() =>
       policy.verifyReleaseProfile(profile, liveEditor),
     ).not.toThrow();
+    expect(() =>
+      policy.verifyReleaseProfile(
+        liveSyncConfig({ SCRATCHTREE_RECORD_SYNC: '1' }),
+        liveEditor,
+      ),
+    ).not.toThrow();
     for (const bad of [
       null,
       { ...profile, accountUrl: 'https://account.example.org' },
       { ...profile, databaseUrl: staging },
       { ...profile, policy: { ...profile.policy, billing: false } },
+      { ...profile, policy: { ...profile.policy, protocol: 9 } },
       { ...profile, register: false },
     ])
       expect(() => policy.verifyReleaseProfile(bad, liveEditor)).toThrow();

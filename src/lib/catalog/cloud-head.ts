@@ -56,10 +56,9 @@ export function validateCatalogSlot(
 }
 
 /** Discover the head through sequential exact reads of the contiguous slots. */
-export async function discoverCatalogHead(
-  read: (revision: number) => Promise<Slot | null>,
-  floor?: Head,
-) {
+export async function discoverCatalogHead<
+  T extends { head: { library: string; revision: number } },
+>(read: (revision: number) => Promise<T | null>, floor?: T['head']) {
   let revision = floor?.revision ?? 1;
   let current = await read(revision);
   if (floor)

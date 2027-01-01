@@ -2,6 +2,8 @@
 
 Scale is the development app for testing Scratchtree with synthetic libraries. It lives beside the editor so a storage, search, or navigation change can be tested against the same source revision. Use it when a change can affect large libraries. The regular app and its public downloads retain the existing storage limits.
 
+Use the [record sync experiment](records/README.md) to measure changed rows and verify two-client recovery in an isolated editor.
+
 ## Run the standalone web editor
 
 From the repository root, use the [normal development toolchain](../../README.md#run-and-verify). Use one build at a time in a checkout because SvelteKit shares its generated directory. Build and check the isolated editor with the following commands.

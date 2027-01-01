@@ -71,7 +71,9 @@ export type DeployContext = {
 };
 function accountMode(
   env: NodeJS.ProcessEnv,
-): { environment: BillingEnvironment; catalogSetup: boolean } | undefined {
+):
+  | { environment: BillingEnvironment; catalogSetup: boolean; records: boolean }
+  | undefined {
   const environment = env.SCRATCHTREE_BILLING_ENVIRONMENT ?? 'sandbox';
   if (environment !== 'sandbox' && environment !== 'live') return;
   const live = environment === 'live';
@@ -80,10 +82,10 @@ function accountMode(
     ? 'SCRATCHTREE_PADDLE_SANDBOX_'
     : 'SCRATCHTREE_PADDLE_LIVE_';
   if (Object.keys(env).some((k) => k.startsWith(forbidden) && env[k])) return;
-  return {
-    environment,
-    catalogSetup: !live && env.SCRATCHTREE_CATALOG_SETUP === '1',
-  };
+  const catalogSetup = !live && env.SCRATCHTREE_CATALOG_SETUP === '1';
+  const records = env.SCRATCHTREE_RECORD_SYNC === '1';
+  if (records && !live && !catalogSetup) return;
+  return { environment, catalogSetup, records };
 }
 function deploymentEnabled(
   context: DeployContext,
@@ -112,7 +114,7 @@ export function billingEnabled(context: DeployContext, env = process.env) {
 export function createAccountRuntime(env = process.env) {
   const mode = accountMode(env);
   if (!mode) throw Error('Billing environment unavailable.');
-  const { environment, catalogSetup } = mode;
+  const { environment, catalogSetup, records } = mode;
   const live = environment === 'live';
   const liveCatalog = live && env.SCRATCHTREE_LIVE_CATALOG_READY === '1';
   const provider = paddleEnvironment[environment];
@@ -308,14 +310,15 @@ export function createAccountRuntime(env = process.env) {
   const changed = new Set<string>();
   const dexie = createDexieVerification({
     databaseUrl: database.origin,
-    catalogReady: catalogSetup ? 'sandbox' : liveCatalog ? 'live' : undefined,
+    catalogReady:
+      catalogSetup || liveCatalog || records ? environment : undefined,
   });
   const handle = createAccountService({
     seatChanged(key) {
       changed.add(key);
     },
     environment,
-    liveCatalog,
+    syncFormat: records ? 'catalog-v2' : liveCatalog ? 'catalog-v1' : undefined,
     store,
     origins,
     databaseUrl: database.origin,

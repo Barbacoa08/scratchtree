@@ -135,6 +135,38 @@ test('counts Unicode points and inherited Trash, including each active tree once
     trashBytes: 10,
   });
 });
+test('recounts changed text and scope without counting a surrogate pair twice', () => {
+  const note = {
+    id: 'a',
+    parentId: null,
+    deletedAt: null,
+    kind: 'note',
+    markdown: '',
+  } as Item;
+  const snapshot = { ...emptyWorkspace(), items: [note] };
+  for (const markdown of [
+    'a'.repeat(1_048_576),
+    '北京 🌲🌲 e\u0301',
+    '\ud800\ud800x\udc00',
+    'same length',
+    'other text!',
+    '',
+  ]) {
+    note.markdown = markdown;
+    const bytes = new TextEncoder().encode(markdown).byteLength;
+    for (const trash of [false, true]) {
+      note.deletedAt = trash ? 1 : null;
+      expect(measure(snapshot, null)).toEqual({
+        notes: trash ? 0 : 1,
+        characters: trash ? 0 : [...markdown].length,
+        trash: trash ? 1 : 0,
+        bytes: null,
+        savedBytes: trash ? 0 : bytes,
+        trashBytes: trash ? bytes : 0,
+      });
+    }
+  }
+});
 test('only explicit feedback fields reach Sentry', () => {
   const text = envelope(
     { kind: 'support', message: 'my report', attachments: [] },

@@ -34,6 +34,9 @@ export type PublishResult =
   | { status: 'stale' | 'full'; head: Head | null };
 export interface CatalogPort {
   readonly reuseParts?: boolean;
+  // The publication result includes the current provider tip. Compare the
+  // frozen local snapshot before publishing, then fence it by manifest.
+  readonly provesTipOnPublish?: boolean;
   head(): Promise<Head | null>;
   prepare(proposal: Proposal): Promise<number[]>;
   put(proposal: Proposal, index: number, bytes: Uint8Array): Promise<void>;
@@ -42,6 +45,9 @@ export interface CatalogPort {
     proposal: Proposal,
     sourceBytes?: number,
     beforeInsert?: () => Promise<void>,
+    // A record transport can compare the two verified journal views. A
+    // resumed proposal may have no prior view and must use full discovery.
+    frozen?: { data: SharedCatalog; bytes: Uint8Array; prior?: SharedCatalog },
   ): Promise<PublishResult>;
   // Resolve an exact cancelled upload without inserting a slot. Return the
   // next part to retry, or null when the publication outcome settles the record.

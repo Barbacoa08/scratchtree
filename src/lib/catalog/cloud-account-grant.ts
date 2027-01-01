@@ -1,3 +1,4 @@
+import { recordSync } from './records/profile';
 import { libraryIdForUser } from '../sync/intents';
 import type { Head } from './cloud-protocol';
 import { liveServices } from './build-policy';
@@ -55,7 +56,7 @@ type AccountRequest =
       proof: {
         libraryId: string;
         epoch: string;
-        catalog: { version: 1; library: string; revision: number };
+        catalog: { version: 1 | 2; library: string; revision: number };
       };
       current: () => boolean;
     };
@@ -181,7 +182,7 @@ export function catalogGrantService(
             void response.body.cancel().catch(() => {});
         }
       },
-      liveServices,
+      recordSync ? 'catalog-v2' : liveServices,
     );
   }
 
@@ -376,7 +377,7 @@ export function catalogGrantService(
             libraryId,
             epoch: head.id,
             catalog: {
-              version: 1,
+              version: recordSync ? 2 : 1,
               library: head.library,
               revision: head.revision,
             },

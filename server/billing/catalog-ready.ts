@@ -11,24 +11,28 @@ import {
   privateCatalogRow,
   validateCatalogSlot,
 } from '../../src/lib/catalog/cloud-head';
+import { recordSlot, recordTipId } from '../../src/lib/catalog/records/receipt';
 import { check, fields } from '../../src/lib/catalog/transfer-validation';
 import { uuid } from '../../src/lib/domain/validation';
 import type { Identity } from './service';
 
 interface CatalogProof {
-  version: 1;
+  version: 1 | 2;
   library: string;
   revision: number;
 }
 
-export function readCatalogProof(body: Record<string, unknown>) {
+export function readCatalogProof(
+  body: Record<string, unknown>,
+  version: CatalogProof['version'],
+) {
   const value = body.catalog as CatalogProof;
   if (
     fields(body, ['libraryId', 'epoch', 'catalog']) &&
     uuid(body.epoch) &&
     body.epoch === body.epoch.toLowerCase() &&
     fields(value, ['version', 'library', 'revision']) &&
-    value.version === 1 &&
+    value.version === version &&
     uuid(value.library) &&
     value.library === value.library.toLowerCase() &&
     Number.isSafeInteger(value.revision) &&
@@ -80,6 +84,21 @@ export function catalogReadyVerification(
       }
     }
 
+    async function readPrivateRow(response: Response, key: string) {
+      check(
+        response.status === 200 && mediaType(response.headers) === JSON_TYPE,
+      );
+      const bytes = await readCatalogBody(response, CATALOG_SLOT_BYTES, signal);
+      const length = response.headers.get('content-length');
+      const encoding = response.headers.get('content-encoding');
+      if (length !== null && (!encoding || encoding === 'identity'))
+        check(bytes.length === Number(length));
+      const json: unknown = JSON.parse(
+        new TextDecoder('utf-8', { fatal: true }).decode(bytes),
+      );
+      return privateCatalogRow(json, key, identity.subject);
+    }
+
     let lastMissing: number | undefined;
     async function readSlot(revision: number) {
       const key = catalogSlotId(identity.libraryId, revision);
@@ -89,26 +108,24 @@ export function catalogReadyVerification(
           lastMissing = revision;
           return null;
         }
-        check(
-          response.status === 200 && mediaType(response.headers) === JSON_TYPE,
-        );
-        const bytes = await readCatalogBody(
-          response,
-          CATALOG_SLOT_BYTES,
-          signal,
-        );
-        const length = response.headers.get('content-length');
-        const encoding = response.headers.get('content-encoding');
-        if (length !== null && (!encoding || encoding === 'identity'))
-          check(bytes.length === Number(length));
-        const json: unknown = JSON.parse(
-          new TextDecoder('utf-8', { fatal: true }).decode(bytes),
-        );
-        const slot = privateCatalogRow(json, key, identity.subject);
-        validateCatalogSlot(slot, key, revision, identity.subject);
-        // A valid newer revision is enough to reject the submitted proof.
+        const slot = await readPrivateRow(response, key);
+        // A present successor invalidates the submitted proof.
         check(revision <= proof.revision);
+        if (proof.version === 2 && slot.format === 4) {
+          return recordSlot(slot, identity.subject, revision);
+        }
+        validateCatalogSlot(slot, key, revision, identity.subject);
         return slot;
+      });
+    }
+
+    async function verifyMarker() {
+      const key = recordTipId(proof.library);
+      return readExact('/my/catalogParts/' + key, async (response) => {
+        const marker = await readPrivateRow(response, key);
+        return (
+          fields(marker, ['id', 'publication']) && marker.publication === epoch
+        );
       });
     }
 
@@ -127,10 +144,16 @@ export function catalogReadyVerification(
       )
         return false;
 
-      // Binary discovery can finish on a present slot. In that case, check
-      // its immediate successor again so the final observation is exact.
+      if (
+        proof.version === 2 &&
+        (!('format' in slot) || slot.format !== 4 || !(await verifyMarker()))
+      )
+        return false;
+
+      // Finish on an exact successor check after a record marker read, or
+      // when binary discovery finished on a present block slot.
       const next = slot.head.revision + 1;
-      if (lastMissing !== next) await readSlot(next);
+      if (proof.version === 2 || lastMissing !== next) await readSlot(next);
       signal.throwIfAborted();
       return lastMissing === next;
     } catch (error) {

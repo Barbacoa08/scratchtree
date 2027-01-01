@@ -7,7 +7,12 @@ const user = 'fixture-user';
 const email = 'fixture@example.test';
 const token = 'fixture-bearer';
 
-export function mockAccount(origin: string, enabled: boolean) {
+export function mockAccount(
+  origin: string,
+  enabled: boolean,
+  now = Date.now,
+  records = false,
+) {
   const rows = new Map<string, Record<string, unknown>>();
   const slots = new Map<string, Slot>();
   const blocked: string[] = [];
@@ -18,7 +23,7 @@ export function mockAccount(origin: string, enabled: boolean) {
     'Access-Control-Allow-Headers': 'authorization,content-type',
     'Access-Control-Allow-Methods': 'GET,POST,HEAD,DELETE,OPTIONS',
   };
-  async function route(r: Route) {
+  async function route(r: Pick<Route, 'request' | 'continue' | 'fulfill'>) {
     const req = r.request();
     const url = new URL(req.url());
     const method = req.method();
@@ -37,7 +42,10 @@ export function mockAccount(origin: string, enabled: boolean) {
       authorized
     ) {
       counts.grants++;
+      if (records && req.postDataJSON()?.syncFormat !== 'catalog-v2')
+        return reply({}, 409);
       return reply({
+        ...(records && { syncFormat: 'catalog-v2' }),
         subject: user,
         email,
         state: 'lifetime',
@@ -46,7 +54,7 @@ export function mockAccount(origin: string, enabled: boolean) {
         retainUntil: null,
         automaticUpdates: true,
         version: 1,
-        serverTime: new Date().toISOString(),
+        serverTime: new Date(now()).toISOString(),
       });
     }
     if (url.origin === issuer) {
@@ -144,6 +152,7 @@ export function mockAccount(origin: string, enabled: boolean) {
     route,
     counts,
     blocked,
+    snapshot: () => ({ slots: [...slots.values()], parts: [...rows.values()] }),
     head: () => [...slots.values()].at(-1)?.head,
   };
 }

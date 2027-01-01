@@ -164,6 +164,25 @@ async function fixture(settings: NodeJS.ProcessEnv = sandbox()) {
     blobs,
     connect,
     proof,
+    recordSlot(revision: number) {
+      const id = catalogSlotId(libraryId, revision);
+      return {
+        id,
+        format: 4,
+        owner: subject,
+        realmId: subject,
+        head: {
+          account: subject,
+          library,
+          id: epoch,
+          revision,
+          base: revision - 1,
+          size: 20,
+          bytes: 0,
+          digest: 'a'.repeat(64),
+        },
+      };
+    },
     replies,
     slotPath,
     legacyPath,
@@ -508,6 +527,7 @@ it.each([
 );
 
 const catalogStatus = { syncFormat: 'catalog-v1' };
+const recordsStatus = { syncFormat: 'catalog-v2' };
 
 it.each([undefined, 'true'])(
   'serves only V8 sync grants before the explicit live switch (flag %s)',
@@ -520,6 +540,7 @@ it.each([undefined, 'true'])(
     );
     const { client, post, response } = f.connect();
     expect((await post('status', catalogStatus)).status).toBe(409);
+    expect((await post('status', recordsStatus)).status).toBe(409);
     expect(f.blobs.getWithMetadata).not.toHaveBeenCalled();
     expect(f.blobs.setJSON).not.toHaveBeenCalled();
     const v8Status = await (await post('status', {})).json();
@@ -552,6 +573,7 @@ it.each([undefined, 'true'])(
 it('activates one live Catalog trial with the existing checkout, billing, and seat features', async () => {
   const settings = production({
     SCRATCHTREE_LIVE_CATALOG_READY: '1',
+    SCRATCHTREE_RECORD_SYNC: 'true',
     SCRATCHTREE_PADDLE_LIVE_API_KEY: 'pdl_live_apikey_fixture',
     SCRATCHTREE_PADDLE_LIVE_WEBHOOK_SECRET: 'synthetic-webhook-secret',
     SCRATCHTREE_PADDLE_LIVE_CLIENT_TOKEN: 'live_' + '1'.repeat(27),
@@ -708,4 +730,179 @@ it('only allows live readiness at the published production account site and issu
     createAccountRuntime({ ...env, SCRATCHTREE_DEXIE_DATABASE_URL: database }),
   ).toThrow('Dexie configuration is unavailable.');
   expect(getStore).not.toHaveBeenCalled();
+});
+
+it.each([production, sandbox])(
+  'negotiates record grants and rejects earlier clients before account lookup',
+  async (settings) => {
+    const f = await fixture(settings({ SCRATCHTREE_RECORD_SYNC: '1' }));
+    const { post } = f.connect();
+    for (const route of ['status', 'setup'])
+      for (const body of [{}, catalogStatus])
+        expect((await post(route, body)).status).toBe(409);
+    expect(f.blobs.getWithMetadata).not.toHaveBeenCalled();
+    expect(f.blobs.setJSON).not.toHaveBeenCalled();
+
+    expect(await (await post('status', recordsStatus)).json()).toMatchObject({
+      state: 'setup',
+      ...recordsStatus,
+    });
+    vi.setSystemTime(start + hour);
+    expect(await (await post('setup', recordsStatus)).json()).toMatchObject({
+      state: 'setup',
+      ...recordsStatus,
+      setupEndsAt: new Date(start + 2 * hour).toISOString(),
+    });
+  },
+);
+
+it('requires the isolated Sandbox setup gates before enabling records there', () => {
+  expect(() =>
+    createAccountRuntime(
+      sandbox({
+        SCRATCHTREE_CATALOG_SETUP: undefined,
+        SCRATCHTREE_RECORD_SYNC: '1',
+      }),
+    ),
+  ).toThrow();
+  expect(getStore).not.toHaveBeenCalled();
+});
+
+it.each([1, 2])(
+  'starts one trial for a current format 4 receipt at revision %s',
+  async (revision) => {
+    const f = await fixture(production({ SCRATCHTREE_RECORD_SYNC: '1' }));
+    const { post } = f.connect();
+    expect((await post('status', recordsStatus)).status).toBe(200);
+    const slot = f.recordSlot(revision);
+    const tip = `n2-${slot.head.library}-tip`;
+    const nextSlot = f.recordSlot(revision + 1);
+    const proof = {
+      ...f.proof,
+      catalog: { ...f.proof.catalog, version: 2, revision },
+    };
+    f.replies.set('/my/catalogSlots/' + slot.id, () => Response.json(slot));
+    f.replies.set('/my/catalogParts/' + tip, () =>
+      Response.json({ id: tip, publication: slot.head.id, realmId: subject }),
+    );
+    f.replies.set('/my/catalogSlots/' + nextSlot.id, () =>
+      Response.json({
+        ...nextSlot,
+        head: { ...nextSlot.head, id: crypto.randomUUID() },
+      }),
+    );
+    expect((await post('ready', proof)).status).toBe(409);
+    f.replies.delete('/my/catalogSlots/' + nextSlot.id);
+
+    f.clearReads();
+    const first = await post('ready', proof);
+    expect(first.status).toBe(200);
+    const grant = await first.json();
+    expect(grant).toMatchObject({
+      ...recordsStatus,
+      state: 'trial',
+      trialEndsAt: new Date(start + 14 * 24 * hour).toISOString(),
+    });
+    expect(f.reads()).toContain('/my/catalogSlots/' + nextSlot.id);
+    expect(f.reads()).toContain('/my/catalogSlots/' + slot.id);
+    expect(f.reads()).toContain('/my/catalogParts/' + tip);
+    expect(f.reads()).toContain(f.legacyPath);
+
+    vi.setSystemTime(start + hour);
+    const replay = await post('ready', proof);
+    expect(replay.status).toBe(200);
+    expect(await replay.json()).toEqual({
+      ...grant,
+      serverTime: new Date(start + hour).toISOString(),
+    });
+    expect((await post('ready', f.proof)).status).toBe(409);
+    expect(f.blobs.setJSON).toHaveBeenCalledTimes(2);
+  },
+);
+
+it('requires authenticated exact format 4 receipt and marker, with no V8 pointer', async () => {
+  const f = await fixture(production({ SCRATCHTREE_RECORD_SYNC: '1' }));
+  const { post } = f.connect();
+  expect((await post('status', recordsStatus)).status).toBe(200);
+  const proof = { ...f.proof, catalog: { ...f.proof.catalog, version: 2 } };
+  f.blobs.getWithMetadata.mockClear();
+  expect((await post('ready', f.proof)).status).toBe(409);
+  expect(
+    (await post('ready', { libraryId: proof.libraryId, epoch: proof.epoch }))
+      .status,
+  ).toBe(409);
+  expect(f.blobs.getWithMetadata).not.toHaveBeenCalled();
+  expect((await post('ready', proof)).status).toBe(409); // Block receipt.
+
+  const slot = f.recordSlot(1);
+  const tip = `n2-${slot.head.library}-tip`;
+  const markerPath = '/my/catalogParts/' + tip;
+  const marker = { id: tip, publication: slot.head.id, realmId: subject };
+  f.replies.set(markerPath, () => Response.json(marker));
+  for (const bad of [
+    { ...slot, format: 3 },
+    { ...slot, owner: outsider },
+    { ...slot, realmId: outsider },
+    { ...slot, head: { ...slot.head, base: 1 } },
+    { ...slot, head: { ...slot.head, digest: 'not-a-digest' } },
+    { ...slot, head: { ...slot.head, library: crypto.randomUUID() } },
+    { ...slot, head: { ...slot.head, id: crypto.randomUUID() } },
+    { ...slot, head: { ...slot.head, account: outsider } },
+  ]) {
+    f.replies.set(f.slotPath, () => Response.json(bad));
+    expect((await post('ready', proof)).status).toBe(409);
+  }
+
+  f.replies.set(f.slotPath, () => Response.json(slot));
+  f.replies.delete(markerPath);
+  expect((await post('ready', proof)).status).toBe(409);
+  for (const bad of [
+    { ...marker, id: 'other-marker' },
+    { ...marker, realmId: outsider },
+    { ...marker, owner: outsider },
+    { ...marker, publication: crypto.randomUUID() },
+    { ...marker, data: 'unexpected' },
+  ]) {
+    f.replies.set(markerPath, () => Response.json(bad));
+    expect((await post('ready', proof)).status).toBe(409);
+  }
+
+  f.replies.set(markerPath, () => new Response(null, { status: 503 }));
+  expect((await post('ready', proof)).status).toBe(503);
+  f.replies.set(markerPath, () => Response.json(marker));
+  f.replies.set(f.legacyPath, () => Response.json({ id: proof.libraryId }));
+  expect((await post('ready', proof)).status).toBe(409);
+  f.replies.delete(f.legacyPath);
+
+  // A writer can advance after discovery, while the marker read is in flight.
+  const successor = f.recordSlot(2);
+  f.replies.set(markerPath, () => {
+    f.replies.set('/my/catalogSlots/' + successor.id, () =>
+      Response.json(successor),
+    );
+    return Response.json(marker);
+  });
+  expect((await post('ready', proof)).status).toBe(409);
+  expect(f.blobs.setJSON).toHaveBeenCalledTimes(1);
+});
+
+it('carries the lifetime grant into record mode without testing the retained V8 pointer', async () => {
+  const f = await fixture(
+    production({
+      SCRATCHTREE_LIVE_CATALOG_READY: '1',
+      SCRATCHTREE_LIFETIME_SUBJECT: subject,
+    }),
+  );
+  const { post: before } = f.connect();
+  const previous = await (await before('status', catalogStatus)).json();
+  expect(previous).toMatchObject({ state: 'lifetime', ...catalogStatus });
+  f.replies.set(f.legacyPath, () =>
+    Response.json({ id: f.proof.libraryId, realmId: subject }),
+  );
+  f.clearReads();
+  const { post } = f.connect({ SCRATCHTREE_RECORD_SYNC: '1' });
+  const current = await (await post('status', recordsStatus)).json();
+  expect(current).toEqual({ ...previous, ...recordsStatus });
+  expect(f.reads()).toEqual(['/token/validate']);
+  expect(f.blobs.setJSON).toHaveBeenCalledTimes(1);
 });

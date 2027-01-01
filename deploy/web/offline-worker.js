@@ -395,7 +395,26 @@ function isSyncRequest(request, url) {
               url.pathname,
             )))
       );
-    if (url.origin !== syncNetwork.databaseOrigin || url.search) return false;
+    if (url.origin !== syncNetwork.databaseOrigin) return false;
+    // Protocol 8 adds readback of a library tip and one v4 publication.
+    if (syncNetwork.protocol === 8 && request.method === 'GET') {
+      if (
+        url.href === url.origin + url.pathname &&
+        /^\/my\/catalogParts\/n2-[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}-tip$/.test(
+          url.pathname,
+        )
+      )
+        return true;
+      if (
+        url.pathname === '/my/catalogParts' &&
+        url.href === url.origin + url.pathname + url.search &&
+        /^\?publication=[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/.test(
+          url.search,
+        )
+      )
+        return true;
+    }
+    if (url.search) return false;
     if (
       request.method === 'GET' &&
       /^\/my\/libraries\/[a-f0-9]{64}$/.test(url.pathname)

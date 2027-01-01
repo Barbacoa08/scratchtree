@@ -214,7 +214,7 @@ function validGrant(value: unknown, subject: string): value is StagingGrant {
 export function createStagingAccount(
   endpoint: string,
   request = fetch,
-  catalog = false,
+  catalog: boolean | 'catalog-v2' = false,
 ) {
   const live = endpoint === liveAccount;
   async function post(
@@ -277,18 +277,21 @@ export function createStagingAccount(
   ) {
     // A pre-cutover account service may ignore a new request field. Require
     // a positive response too before allowing this editor to start syncing.
-    const requireCatalog =
-      live && catalog && (action === 'status' || action === 'setup');
+    const records = catalog === 'catalog-v2';
+    const format = records ? 'catalog-v2' : 'catalog-v1';
+    const tagRequest =
+      (records || (live && catalog)) &&
+      (action === 'status' || action === 'setup');
     const value = await post(
       action,
       identity,
-      requireCatalog ? { ...body, syncFormat: 'catalog-v1' } : (body ?? {}),
+      tagRequest ? { ...body, syncFormat: format } : (body ?? {}),
       signal,
     );
     if (
       !validGrant(value, identity.subject) ||
-      (requireCatalog &&
-        (!('syncFormat' in value) || value.syncFormat !== 'catalog-v1'))
+      ((tagRequest || records) &&
+        (!('syncFormat' in value) || value.syncFormat !== format))
     )
       throw new Error('Account status could not be verified.');
     return value;

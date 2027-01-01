@@ -1,3 +1,4 @@
+import { utf8Bytes } from '../domain/utf8';
 import { scopeIndex } from '../domain/hierarchy';
 import type { WorkspaceSnapshot } from '../domain/notes';
 import {
@@ -257,15 +258,24 @@ export function measure(
     characters = 0,
     savedBytes = 0,
     trashBytes = 0;
-  const encoder = new TextEncoder();
   for (const item of snapshot.items) {
-    const size = encoder.encode(item.markdown).byteLength;
+    const size = utf8Bytes(item.markdown);
     if (scopes.get(item.id) === 'live') {
       savedBytes += size;
       notes++;
-      for (let i = 0; i < item.markdown.length; i++) {
-        characters++;
-        if (item.markdown.codePointAt(i)! > 0xffff) i++;
+      // UTF-16 length already counts code points unless the text contains
+      // a surrogate pair. Avoid a per-character JS loop on ordinary notes.
+      characters += item.markdown.length;
+      if (
+        size !== item.markdown.length &&
+        /[\uD800-\uDBFF]/.test(item.markdown)
+      ) {
+        for (let i = 0; i < item.markdown.length; i++) {
+          if (item.markdown.codePointAt(i)! > 0xffff) {
+            characters--;
+            i++;
+          }
+        }
       }
     } else trashBytes += size;
   }

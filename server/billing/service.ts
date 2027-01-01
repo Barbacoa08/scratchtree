@@ -205,7 +205,7 @@ export interface EarlyIntent {
 interface AccountOptions {
   seatChanged?(key: string): void;
   environment?: BillingEnvironment;
-  liveCatalog?: boolean;
+  syncFormat?: 'catalog-v1' | 'catalog-v2';
   earlyHandoff?: (intent: EarlyIntent) => Promise<string>;
   store: StrongStore;
   origins: ReadonlySet<string>;
@@ -1029,17 +1029,17 @@ export async function checkoutDeadline(
 export function createAccountService(options: AccountOptions) {
   const now = options.now ?? Date.now;
   const live = options.environment === 'live';
-  const syncFormat = live && options.liveCatalog ? 'catalog-v1' : undefined;
+  const syncFormat = options.syncFormat;
+  const records = syncFormat === 'catalog-v2';
   const incompatibleSync = () =>
     new RequestError(409, 'This app version cannot sync with this library.');
 
   async function readSyncGrantRequest(request: Request) {
     const body = record(JSON.parse((await readText(request, 1024)) || '{}'));
     if (
-      live &&
-      (syncFormat
+      syncFormat
         ? body?.syncFormat !== syncFormat
-        : body && Object.hasOwn(body, 'syncFormat'))
+        : live && body && Object.hasOwn(body, 'syncFormat')
     )
       throw incompatibleSync();
     return body;
@@ -1951,7 +1951,7 @@ export function createAccountService(options: AccountOptions) {
         return json(syncGrant(account));
       }
       if (route === 'setup') {
-        if (live) await readSyncGrantRequest(request);
+        if (live || syncFormat) await readSyncGrantRequest(request);
         const result = await update(key, (account) => {
           if (!account || !setupOnly(account))
             throw new RequestError(
@@ -2033,13 +2033,18 @@ export function createAccountService(options: AccountOptions) {
         throw new RequestError(400, 'Invalid library confirmation.');
       const tagged = body && Object.hasOwn(body, 'catalog');
       if (syncFormat && !tagged) throw incompatibleSync();
-      const catalog = tagged ? readCatalogProof(body) : undefined;
+      if (records && record(body?.catalog)?.version !== 2)
+        throw incompatibleSync();
+      const catalog = tagged
+        ? readCatalogProof(body, records ? 2 : 1)
+        : undefined;
       const verifyCatalogReady = options.verifyCatalogReady;
       if (tagged && (!catalog || !verifyCatalogReady))
         throw new RequestError(400, 'Invalid library confirmation.');
+      const readyGrant = records ? syncGrant : grant;
       const row = await load(key);
       if (row?.account.trial || row?.account.lifetime || row?.account.purchase)
-        return json(grant(row.account));
+        return json(readyGrant(row.account));
       if (
         !row ||
         !setupOnly(row.account) ||
@@ -2068,7 +2073,7 @@ export function createAccountService(options: AccountOptions) {
           },
         };
       });
-      return json(grant(result.account!));
+      return json(readyGrant(result.account!));
     } catch (error) {
       if (error instanceof RequestError)
         return json({ error: error.message }, error.status);

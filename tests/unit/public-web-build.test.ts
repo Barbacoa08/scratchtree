@@ -11,7 +11,10 @@ import {
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, expect, test } from 'vitest';
-import { liveSyncConfig } from '../../scripts/staging-sync.mjs';
+import {
+  catalogSyncConfig,
+  liveSyncConfig,
+} from '../../scripts/staging-sync.mjs';
 import { cloudConfiguration } from '../../src/lib/sync/configuration';
 import { liveAccount } from '../../src/lib/sync/production';
 
@@ -71,6 +74,7 @@ function artifact(
       SCRATCHTREE_STAGING_DATABASE_URL: '',
       SCRATCHTREE_STAGING_ACCOUNT_URL: '',
       SCRATCHTREE_STAGING_REGISTRATION: '',
+      SCRATCHTREE_RECORD_SYNC: '',
       ...staging,
     },
   });
@@ -158,6 +162,7 @@ test('a normal editor build ignores ambient staging configuration', () => {
     {
       SCRATCHTREE_STAGING_DATABASE_URL: 'https://disposable.dexie.cloud',
       SCRATCHTREE_STAGING_ACCOUNT_URL: 'https://account.example.test',
+      SCRATCHTREE_RECORD_SYNC: '1',
     },
     undefined,
     'public-web',
@@ -261,6 +266,48 @@ test('build profiles reject mismatched live and disposable services', () => {
     ),
   ).toThrow();
 });
+
+test.each([
+  ['public-web-sync', 'catalog-v1', 'offline-worker.js', liveSyncConfig, {}],
+  [
+    'public-web-catalog',
+    'synthetic-catalog-v1',
+    'catalog-worker.js',
+    catalogSyncConfig,
+    {
+      SCRATCHTREE_CATALOG_SYNC: '1',
+      SCRATCHTREE_STAGING_DATABASE_URL: 'https://disposable.dexie.cloud',
+      SCRATCHTREE_STAGING_ACCOUNT_URL: 'https://account.example.test',
+      SCRATCHTREE_STAGING_REGISTRATION: 'off',
+    },
+  ],
+] as const)(
+  'the %s record worker keeps the shell storage and uses its own policy ID',
+  (mode, storage, workerName, configure, settings) => {
+    const block = configure(settings)!;
+    const recordSettings = { ...settings, SCRATCHTREE_RECORD_SYNC: '1' };
+    const record = configure(recordSettings)!;
+    const build = (env: NodeJS.ProcessEnv, id: string) =>
+      artifact(
+        'self.appearance = 1',
+        undefined,
+        env,
+        undefined,
+        mode + '.' + id,
+      );
+    const previous = build(settings, block.policy.id);
+    const next = build(recordSettings, record.policy.id);
+    expect(next.manifest.storage).toBe(storage);
+    expect(next.manifest.storage).toBe(previous.manifest.storage);
+    expect(next.manifest.release).not.toBe(previous.manifest.release);
+    const worker = readFileSync(join(next.dir, workerName), 'utf8');
+    expect(JSON.parse(/^const syncNetwork = (.+);$/m.exec(worker)![1])).toEqual(
+      record.policy,
+    );
+    expect(() => build(recordSettings, block.policy.id)).toThrow();
+    expect(() => build(settings, record.policy.id)).toThrow();
+  },
+);
 
 test('the live Mac override retains the Mac shell and limits connections to the existing database and new account service', () => {
   const base = JSON.parse(readFileSync('src-tauri/tauri.conf.json', 'utf8'));
