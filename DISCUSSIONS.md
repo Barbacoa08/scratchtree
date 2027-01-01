@@ -76,6 +76,10 @@ A full library can be up to date. Above the allowance, preserve local editing an
 
 **Accepted for the initial migration.** Use a controlled cloud-only transfer for the single existing account, followed by two clean installations. Finish sync on every device, preserve wanted private work separately, export one complete personal V8 backup, and confirm sign-out and shutdown. Stop the scheduled Trash job and every other legacy writer. Verify an independent cloud archive against the export before separately authorized device cleanup. Preserve the original V8 rows, require exact readback before release, and verify the first fresh sign-in before the second. A later return to V8 requires separate review of all new work. Keep the [cloud-only and paired rehearsals](tests/scale-app/upgrade.md) isolated from release builds. Installation alone must never start a transfer.
 
+### Changing Catalog sync from blocks to records
+
+**Selected for the next coordinated upgrade.** Retain Dexie, the library identity, device profiles, local drafts, and the existing editor experience. After sync, backup verification, and a coordinated shutdown, append the first record revision to the verified block history. Keep the old journal. Upgrade one closed Mac at a time in place, retaining sign-in and verifying both directions before distribution. Follow the [upgrade rehearsal](tests/scale-app/records/coordinated/README.md) and [release safeguards](docs/RELEASING.md#catalog-block-to-record-upgrade). This decision leaves the release, live transfer, and any rollback subject to separate approval.
+
 ### Long plain-text previews
 
 **Accepted for very large plain-text notes.** A collapsed card may render only its opening text. Expand the card for full browser Find, text selection, and screen reader access. Scratchtree Search, Copy Markdown, Expand, and editing use the full source.
