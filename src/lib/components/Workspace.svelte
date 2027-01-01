@@ -392,7 +392,27 @@
   let detailsOpen = $state(false);
   let groupsOpen = $state(false);
   let helpOpen = $state(false);
-  let troubleshooting = $state(false);
+  let helpPanel = $state<HelpPanel>();
+  let storageNotice = $state<StorageNotice>();
+  const helpAction = $derived(
+    helpOpen ? 'Hide Help & support' : 'Show Help & support',
+  );
+  const helpIndicator = $derived.by(() => {
+    const notice = storageNotice?.indicator();
+    const status = helpPanel?.status();
+    const description = [
+      status?.saveAlert,
+      notice && 'Sync storage — ' + notice.title,
+      status?.running && 'Troubleshooting in progress',
+    ]
+      .filter(Boolean)
+      .join(' · ');
+    if (!description) return;
+    return {
+      description,
+      tone: status?.saveAlert ? 'urgent' : (notice?.tone ?? 'info'),
+    };
+  });
   let helpToggle = $state<HTMLButtonElement>();
   let storageView = $state<StorageView>();
   let accountView = $state<StagingAccount>();
@@ -4009,22 +4029,20 @@
         ><Icon name="panel" /></button
       ><button
         class="toolbar-button help-toggle"
-        class:running={troubleshooting}
+        data-indicator={helpIndicator?.tone}
         bind:this={helpToggle}
-        title={troubleshooting
-          ? 'Troubleshooting in progress'
-          : helpOpen
-            ? 'Hide Help & support'
-            : 'Show Help & support'}
-        aria-label={helpOpen ? 'Hide Help & support' : 'Show Help & support'}
-        aria-describedby={troubleshooting ? 'help-running' : undefined}
+        title={helpIndicator
+          ? helpAction + ' · ' + helpIndicator.description
+          : helpAction}
+        aria-label={helpAction}
+        aria-describedby={helpIndicator ? 'help-status' : undefined}
         aria-expanded={helpOpen}
         aria-controls="workspace-help"
         onclick={(event) => togglePanel('help', event)}
         ><Icon name="help" /></button
       >
-      {#if troubleshooting}<span class="sr-only" id="help-running"
-          >Troubleshooting in progress</span
+      {#if helpIndicator}<span class="sr-only" id="help-status"
+          >{helpIndicator.description}</span
         >{/if}
     {/if}
   </header>
@@ -4818,6 +4836,7 @@
         {@render feedback(!detailsOpen)}
       </div>
       <HelpPanel
+        bind:this={helpPanel}
         visible={helpOpen}
         onstorage={storageView
           ? (source) => storageView?.show(source)
@@ -4826,12 +4845,12 @@
           ? (source) => accountView?.show(source)
           : undefined}
         blocked={operationBlocked}
-        onactive={(running) => (troubleshooting = running)}
         onopen={(source, target) => diagnosticsPanel?.open(source, target)}
       >
         {#snippet footer()}
           {#if storageView && showAllowance}
             <StorageNotice
+              bind:this={storageNotice}
               {storage}
               localKnown={!!usage}
               scope={syncState.scope}

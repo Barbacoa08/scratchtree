@@ -48,3 +48,12 @@ The [before](note-copy/before.png) and [after](note-copy/after.png) examples pai
 ## Note size and paste
 
 [Warning near 1 MiB](near-limit.png) and [saving an oversized paste as Markdown](paste-limit.png) show synthetic notes in the 0.4.15 development build in Chromium. The desktop save dialog and browser download UI are outside these captures.
+
+## Help & support indicators
+
+These WebKit screenshots use synthetic storage measurements. The [open panel](help-notices/dark-urgent-open.png) shows how the red dot corresponds to the paused sync notice.
+
+| Theme | No notice                               | Information                              | Almost full                                  | Sync paused                               |
+| ----- | --------------------------------------- | ---------------------------------------- | -------------------------------------------- | ----------------------------------------- |
+| Dark  | ![No dot](help-notices/dark-quiet.png)  | ![Blue dot](help-notices/dark-info.png)  | ![Amber dot](help-notices/dark-warning.png)  | ![Red dot](help-notices/dark-urgent.png)  |
+| Light | ![No dot](help-notices/light-quiet.png) | ![Blue dot](help-notices/light-info.png) | ![Amber dot](help-notices/light-warning.png) | ![Red dot](help-notices/light-urgent.png) |

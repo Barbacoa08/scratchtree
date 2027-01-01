@@ -16,7 +16,6 @@
     blocked,
     onstorage,
     onaccount,
-    onactive,
     onopen,
   }: {
     footer?: Snippet;
@@ -24,7 +23,6 @@
     blocked: boolean;
     onstorage?: (source: HTMLButtonElement) => void;
     onaccount?: (source: HTMLButtonElement) => void;
-    onactive: (active: boolean) => void;
     onopen: (source: HTMLElement, target: DiagnosticTarget) => void;
   } = $props();
   const d = diagnostics();
@@ -36,6 +34,14 @@
   let notice = $state.raw<Troubleshooting>();
   let deadline = 0;
   const running = $derived(remaining > 0);
+  const saveAlert = $derived(
+    problem
+      ? 'This device couldn’t save diagnostic history or preferences.'
+      : undefined,
+  );
+  export function status() {
+    return { running, saveAlert };
+  }
   function refresh() {
     const session = d.sessions.at(-1);
     if (deadline && !d.until && session && session.end === deadline)
@@ -49,7 +55,6 @@
     const last = session?.events.at(-1);
     latest = last ? describe(last) : 'Waiting for activity…';
     problem = d.problem;
-    onactive(!!deadline);
   }
   onMount(() => {
     d.prune();
@@ -166,9 +171,7 @@
         </button>
       {/each}
     </div>
-    {#if problem}<p role="alert">
-        This device couldn’t save diagnostic history or preferences.
-      </p>{/if}
+    {#if saveAlert}<p role="alert">{saveAlert}</p>{/if}
   </div>
   {@render footer?.()}
   <small class="version">Scratchtree {version}</small>

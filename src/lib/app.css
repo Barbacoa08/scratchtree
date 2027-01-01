@@ -2070,7 +2070,7 @@ dialog.framed > .dialog-body {
 .help-toggle {
   position: relative;
 }
-.help-toggle.running::after {
+.help-toggle[data-indicator]::after {
   content: '';
   position: absolute;
   right: 0.1rem;
@@ -2080,6 +2080,19 @@ dialog.framed > .dialog-body {
   border-radius: 50%;
   background: var(--focus);
   box-shadow: 0 0 0 1px var(--panel);
+}
+.help-toggle[data-indicator='warning']::after {
+  background: light-dark(#a35a00, #ffc461);
+}
+.help-toggle[data-indicator='urgent']::after {
+  background: light-dark(#bf302b, #ff8982);
+}
+@media (forced-colors: active) {
+  .help-toggle[data-indicator]::after {
+    background: ButtonText;
+    forced-color-adjust: none;
+    box-shadow: 0 0 0 1px ButtonFace;
+  }
 }
 .group-shortcuts {
   display: grid;
