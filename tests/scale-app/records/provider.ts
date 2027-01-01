@@ -35,16 +35,35 @@ export function provider(origin: string) {
   const account = mockAccount(origin, true, () => Date.now() + offset);
   const commits: Change[][] = [];
   const refused: number[] = [];
-  const requests: string[] = [];
+  const requests: { path: string; sent: number; received?: number }[] = [];
   const user = 'fixture-user';
   let drop = false;
+  let afterMarker: (() => Promise<void>) | undefined;
   let corrupt = false;
   let damagedCache = false;
-  async function route(r: Route) {
-    const req = r.request();
+  let damagedReceipt = false;
+  // Read bodies at the mock provider. Browser response events can omit the
+  // body of a request intercepted by the offline worker or report it twice.
+  async function route(route: Route) {
+    const req = route.request();
     const url = new URL(req.url());
-    if (req.method() !== 'OPTIONS' && url.origin !== origin)
-      requests.push(url.pathname.split('/').slice(0, 3).join('/'));
+    if (req.method() === 'OPTIONS' || url.origin === origin)
+      return account.route(route);
+    const entry: (typeof requests)[number] = {
+      path: url.pathname.split('/').slice(0, 3).join('/'),
+      sent: req.postDataBuffer()?.length ?? 0,
+    };
+    requests.push(entry);
+    const r: Pick<Route, 'request' | 'continue' | 'fulfill' | 'abort'> = {
+      request: () => req,
+      continue: () => route.continue(),
+      abort: () => route.abort(),
+      fulfill(options) {
+        assert(options?.json !== undefined);
+        entry.received = Buffer.byteLength(JSON.stringify(options.json));
+        return route.fulfill(options);
+      },
+    };
     if (
       req.method() === 'GET' &&
       url.origin === issuer &&
@@ -60,6 +79,15 @@ export function provider(origin: string) {
           if (op.type === 'delete')
             for (const id of op.keys) current.delete(id);
         }
+      }
+      if (damagedReceipt && table === 'catalogSlots' && key) {
+        damagedReceipt = false;
+        current.set(key, { id: key, realmId: user });
+      }
+      if (afterMarker && table === 'catalogParts' && key?.endsWith('-tip')) {
+        const run = afterMarker;
+        afterMarker = undefined;
+        await run();
       }
       const headers = {
         'Access-Control-Allow-Origin': origin,
@@ -172,8 +200,14 @@ export function provider(origin: string) {
       offset += days * 86400000;
     },
     counts: account.counts,
+    afterNextMarker: (run: () => Promise<void>) => {
+      afterMarker = run;
+    },
     dropReply: () => {
       drop = true;
+    },
+    damageReceipt: () => {
+      damagedReceipt = true;
     },
     damageColdCache: () => {
       damagedCache = true;

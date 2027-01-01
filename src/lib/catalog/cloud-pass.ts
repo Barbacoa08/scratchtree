@@ -111,11 +111,14 @@ export function runCatalogPass(
   adopt: (activate: () => Promise<Manifest>) => Promise<boolean>,
   progress?: SyncCheckProgress,
   submit?: (batch: Batch) => Promise<BatchProof>,
+  dedicatedWorker?: Worker,
 ) {
   signal.throwIfAborted();
-  const worker = new Worker(new URL('./cloud.worker.ts', import.meta.url), {
-    type: 'module',
-  });
+  const worker =
+    dedicatedWorker ??
+    new Worker(new URL('./cloud.worker.ts', import.meta.url), {
+      type: 'module',
+    });
   const send = (message: WorkerRequest) => worker.postMessage(message);
   let cleanup = () => worker.terminate();
   return new Promise<SyncResult>((resolve, reject) => {

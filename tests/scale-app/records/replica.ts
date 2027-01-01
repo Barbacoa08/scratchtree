@@ -22,7 +22,6 @@ import {
   encodeRows,
   decodeRows,
   changedRows,
-  recordDelta,
   type RecordChanges,
   type RecordRows,
 } from '../../../src/lib/catalog/record-layout';
@@ -100,62 +99,58 @@ export async function records(db: Dexie, account: string) {
     const rows = encodeRows(head.library, data, before.rows);
     check(equal(decodeRows(head.library, rows), data));
     const delta = changedRows(before.rows, rows);
-    return commit(head, bytes, delta, current, guard);
+    return commit(head, delta, current, guard);
   }
 
   async function update(
     base: Head,
     head: Head,
-    frozen: { prior: SharedCatalog; data: SharedCatalog; bytes: Uint8Array },
+    compute: (
+      load: (prefix: string) => Promise<RecordRows>,
+    ) => Promise<RecordChanges>,
     current: () => void,
   ) {
     validateHead(head, account);
     check(base.library === head.library && base.revision === head.base);
     const expected = await compact(base);
-    const { data, bytes, prior } = frozen;
-    check(bytes.length === head.size);
-    const delta = await db.transaction(
-      'r',
-      slots,
-      parts,
-      libraries,
-      async () => {
-        check(
-          (await libraries.count()) === 0 &&
-            (await slots.count()) === base.revision,
-        );
-        check(equal(await receipt(base.revision), expected));
-        const tip = 'n2-' + base.library + '-tip';
-        check(
-          equal(privateCatalogRow(await parts.get(tip), tip, account), {
-            id: tip,
-            publication: base.id,
-          }),
-        );
-        return recordDelta(base.library, prior, data, async (prefix) => {
-          const rows: RecordRows = new Map();
-          await parts
-            .where(':id')
-            .startsWith(prefix)
-            .each((row) => {
-              const value = privateCatalogRow(row, row.id, account);
-              check(
-                fields(value, ['id', 'data', 'publication']) &&
-                  typeof value.data === 'string' &&
-                  typeof value.publication === 'string',
-              );
-              rows.set(row.id, value.data);
-            });
-          return rows;
+    await db.transaction('r', slots, parts, libraries, async () => {
+      check(
+        (await libraries.count()) === 0 &&
+          (await slots.count()) === base.revision,
+      );
+      check(equal(await receipt(base.revision), expected));
+      const tip = 'n2-' + base.library + '-tip';
+      check(
+        equal(privateCatalogRow(await parts.get(tip), tip, account), {
+          id: tip,
+          publication: base.id,
+        }),
+      );
+    });
+    // The issuer lock owns the disposable replica until the write finishes.
+    // Do not hold an IndexedDB transaction open across worker messages.
+    const delta = await compute(async (prefix) => {
+      current();
+      const rows: RecordRows = new Map();
+      await parts
+        .where(':id')
+        .startsWith(prefix)
+        .each((row) => {
+          const value = privateCatalogRow(row, row.id, account);
+          check(
+            fields(value, ['id', 'data', 'publication']) &&
+              typeof value.data === 'string' &&
+              typeof value.publication === 'string',
+          );
+          rows.set(row.id, value.data);
         });
-      },
-    );
-    return commit(head, bytes, delta, current);
+      return rows;
+    });
+    return commit(head, delta, current);
   }
 
   async function commit(
     head: Head,
-    bytes: Uint8Array,
     delta: RecordChanges,
     current: () => void,
     guard?: () => Promise<void>,
@@ -179,7 +174,7 @@ export async function records(db: Dexie, account: string) {
     current();
     await db.cloud.sync({ purpose: 'push', wait: true });
     current();
-    return { receipt, changes, remove: delta.remove, view: { bytes, head } };
+    return { receipt, changes, remove: delta.remove };
   }
   return { read, write, receipt, update };
 }

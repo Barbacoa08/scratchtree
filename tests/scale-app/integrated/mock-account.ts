@@ -18,7 +18,7 @@ export function mockAccount(origin: string, enabled: boolean, now = Date.now) {
     'Access-Control-Allow-Headers': 'authorization,content-type',
     'Access-Control-Allow-Methods': 'GET,POST,HEAD,DELETE,OPTIONS',
   };
-  async function route(r: Route) {
+  async function route(r: Pick<Route, 'request' | 'continue' | 'fulfill'>) {
     const req = r.request();
     const url = new URL(req.url());
     const method = req.method();
