@@ -262,7 +262,6 @@
     height: 9rem;
     overflow-y: auto;
     overscroll-behavior: contain;
-    scrollbar-gutter: stable;
   }
   .session-heading {
     margin: 0.85rem 0 0.25rem;
@@ -311,5 +310,7 @@
   }
   form .send button {
     min-width: min(100%, 10.5rem);
+    text-align: center;
+    justify-content: center;
   }
 </style>

@@ -162,3 +162,38 @@ it('does not acquire or refresh credentials for abandoned uploads', async () => 
     new Headers(request.mock.calls[0][1]?.headers).get('authorization'),
   ).toBe('Bearer existing-token');
 });
+
+it('identifies bounded categories without passing upstream details to the worker', async () => {
+  const privateValue = 'synthetic note content at a private route';
+  for (const [status, category] of [
+    [401, 'sign-in'],
+    [403, 'denied'],
+    [429, 'unavailable'],
+    [503, 'unavailable'],
+    [200, 'invalid-response'],
+  ] as const) {
+    if (status === 401)
+      request.mockResolvedValueOnce(new Response(privateValue, { status }));
+    request.mockResolvedValueOnce(new Response(privateValue, { status }));
+    await expect(port().read(key)).rejects.toMatchObject({
+      message: 'Catalog request failed.',
+      category,
+    });
+  }
+  request.mockRejectedValueOnce(new TypeError(privateValue));
+  await expect(port().read(key)).rejects.toMatchObject({
+    message: 'Catalog request failed.',
+    category: 'network',
+  });
+});
+
+it('classifies malformed content without exposing its payload', async () => {
+  for (const data of ['###', 'AA', 0]) {
+    request.mockResolvedValueOnce(
+      Response.json({ realmId: 'me', id: key, data }),
+    );
+    await expect(port().read(key)).rejects.toMatchObject({
+      category: 'invalid-response',
+    });
+  }
+});

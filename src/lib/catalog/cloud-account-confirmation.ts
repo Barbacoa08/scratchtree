@@ -1,14 +1,21 @@
+import { checkSnapshot, publishBatch } from './cloud-batch';
 import type { WorkspaceController } from '../workspace/controller';
+import type { SyncCheckProgress } from '../diagnostics/sync-check';
 import type { catalogAccountAccess } from './cloud-account-access';
 import type { catalogGrantService } from './cloud-account-grant';
-import { activeCatalog, equal, readLedger } from './cloud-journal';
+import {
+  activeCatalog,
+  equal,
+  readLedger,
+  MaintenanceDraftChanged,
+} from './cloud-journal';
 import {
   readCatalogHead,
   runCatalogPass,
   verifyCatalogPublication,
 } from './cloud-pass';
 import { ALLOWANCE, type Head } from './cloud-protocol';
-import type { JoinReview } from './cloud-sync';
+import type { JoinReview, SyncResult } from './cloud-sync';
 import type { CatalogDatabase, Manifest } from './database';
 import type { openCatalogProfile } from './workspace';
 
@@ -57,6 +64,7 @@ interface Options {
   granted(remaining: () => number): void;
   merged(): void;
   transferring(): void;
+  progress?: SyncCheckProgress;
 }
 
 type Outcome =
@@ -81,6 +89,7 @@ export async function confirmCatalogAccount({
   granted,
   merged,
   transferring,
+  progress,
 }: Options): Promise<Outcome> {
   signal.throwIfAborted();
   const account = access.marker?.account ?? mismatch();
@@ -89,6 +98,7 @@ export async function confirmCatalogAccount({
   const ledger = await readLedger(db, account, expected).catch(mismatch);
   if (!ledger && access.marker?.mode === 'attached') mismatch();
   signal.throwIfAborted();
+  progress?.('access');
   const identity = await access.open(signal);
   function check() {
     signal.throwIfAborted();
@@ -128,6 +138,7 @@ export async function confirmCatalogAccount({
       async addSlot(...args: Parameters<typeof identity.addSlot>) {
         grant.current();
         const [subject, slot, caller] = args;
+        if (checked) transferring();
         await identity.addSlot(subject, slot, caller, async (attempt) => {
           grant.current();
           await verifyCatalogPublication(
@@ -149,7 +160,7 @@ export async function confirmCatalogAccount({
               latest.maintenanceRevision !== undefined &&
               latest.maintenanceRevision !== (await activeCatalog(db)).revision
             )
-              throw Error('Local notes changed.');
+              throw new MaintenanceDraftChanged();
           });
           grant.current();
         });
@@ -158,25 +169,40 @@ export async function confirmCatalogAccount({
     };
     grant.current();
     const day = Math.floor(grant.serverTime / 86_400_000);
-    if (
+    let checked: Head | undefined;
+    let batchBase: Head | undefined;
+    const ordinary =
       !grant.setup &&
+      !consent &&
       verified &&
-      verified.checkedDay === day &&
-      sameContent(verified.saved, expected) &&
       ledger &&
+      !ledger.replacing &&
       !ledger.pending &&
-      equal(verified.head, ledger.baseline)
+      equal(verified.head, ledger.baseline);
+    const attempt = identity.withAttempt;
+    if (
+      ordinary &&
+      verified &&
+      sameContent(verified.saved, expected) &&
+      (attempt || verified.checkedDay === day)
     ) {
-      const head = await readCatalogHead(
-        guardedIdentity,
-        account,
-        url,
-        signal,
-        verified.head,
-        db,
-      );
+      progress?.('discovery');
+      const head = attempt
+        ? await attempt(account, signal, (scope) =>
+            checkSnapshot(scope, db, verified.head),
+          )
+        : await readCatalogHead(
+            guardedIdentity,
+            account,
+            url,
+            signal,
+            verified.head,
+            db,
+          );
       grant.current();
-      if (equal(head, verified.head)) {
+      if (equal(head, verified.head)) checked = verified.head;
+      if (checked && verified.checkedDay === day) {
+        progress?.('confirmation');
         const current = await db.manifest.get('active');
         grant.current();
         return sameContent(expected, current)
@@ -185,14 +211,27 @@ export async function confirmCatalogAccount({
       }
     }
 
-    transferring();
+    if (
+      ordinary &&
+      verified &&
+      attempt &&
+      !sameContent(verified.saved, expected) &&
+      verified.head.chunks.length === 1
+    )
+      batchBase = verified.head;
+
+    if (!checked) transferring();
     grant.current();
+    progress?.('reconciliation');
+    const deferred = Error('Waiting for a private draft checkpoint.');
     const result = await runCatalogPass(
       {
         name: db.name,
         url,
         account,
         expectedEpoch: expected.epoch,
+        ...(batchBase && { batchBase }),
+        ...(checked && { checked }),
         ...(consent && { consent }),
         ...(!grant.setup &&
           !consent &&
@@ -203,30 +242,75 @@ export async function confirmCatalogAccount({
       async (activate) => {
         grant.current();
         const handoff = binding.adoptionOptions();
-        const adopted = await controller.adoptCatalog(async () => {
-          grant.current();
-          // Once committed, finish rebinding even if logout was requested.
-          let next: Manifest;
-          try {
-            next = await activate();
-          } catch {
-            return handoff.interrupted(async () => {
-              const current = await db.manifest.get('active');
-              if (current && equal(current, selected.info)) return null;
-              if (!current || !(await readLedger(db, account, current)))
-                mismatch();
-              return current;
-            });
-          }
-          return handoff.incoming(next);
-        }, handoff);
+        let pendingComposer = false;
+        const adopted = await controller.adoptCatalog(
+          async () => {
+            grant.current();
+            // Once committed, finish rebinding even if logout was requested.
+            let next: Manifest;
+            try {
+              next = await activate();
+            } catch {
+              return handoff.interrupted(async () => {
+                const current = await db.manifest.get('active');
+                if (current && equal(current, selected.info)) return null;
+                if (!current || !(await readLedger(db, account, current)))
+                  mismatch();
+                return current;
+              });
+            }
+            return handoff.incoming(next);
+          },
+          {
+            ...handoff,
+            pendingComposer: () => {
+              pendingComposer = true;
+            },
+          },
+        );
+        if (
+          !adopted &&
+          pendingComposer &&
+          ledger?.baseline &&
+          !grant.setup &&
+          !consent &&
+          !ledger.replacing
+        )
+          throw deferred;
         if (adopted) {
           selected = binding.session;
           expected = selected.info;
         }
         return adopted;
       },
-    );
+      progress,
+      batchBase && attempt
+        ? async (batch) => {
+            grant.current();
+            if (!equal(batch.base, batchBase)) mismatch();
+            const proof = await attempt(account, signal, (scope) =>
+              publishBatch(
+                {
+                  ...scope,
+                  check: () => {
+                    scope.check();
+                    grant.current();
+                  },
+                },
+                db,
+                batch,
+                progress,
+              ),
+            );
+            grant.current();
+            return proof;
+          }
+        : undefined,
+    ).catch((error): SyncResult => {
+      if (error !== deferred) throw error;
+      return { status: 'pending', head: null };
+    });
+    progress?.('confirmation');
     grant.current();
     if (result.status === 'merge') return result;
     const receipt = await readLedger(db, account, expected).catch(mismatch);

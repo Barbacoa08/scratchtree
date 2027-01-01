@@ -85,7 +85,11 @@ async function* pages<T extends { epoch: string }>(
   }
 }
 
-async function* records(db: CatalogDatabase, m: Manifest): AsyncGenerator<Row> {
+async function* records(
+  db: CatalogDatabase,
+  m: Manifest,
+  includeDrafts: boolean,
+): AsyncGenerator<Row> {
   const { epoch } = m;
   // Only the skeletal order is retained across pages. Verify the exact
   // owner and persistent rank while joining each header with its source.
@@ -170,10 +174,12 @@ async function* records(db: CatalogDatabase, m: Manifest): AsyncGenerator<Row> {
     }
   }
   check(!placements.size);
-  for await (const page of pages(db.drafts, epoch, (d) => d.key, 16)) {
-    for (const { epoch: stored, ...draft } of page) {
-      check(stored === epoch);
-      yield ['draft', draft];
+  if (includeDrafts) {
+    for await (const page of pages(db.drafts, epoch, (d) => d.key, 16)) {
+      for (const { epoch: stored, ...draft } of page) {
+        check(stored === epoch);
+        yield ['draft', draft];
+      }
     }
   }
   for await (const page of pages(db.tombstones, epoch, (t) => t.key)) {
@@ -199,7 +205,11 @@ function* chunks(bytes: Uint8Array) {
 
 // Both formats require every row, the complete graph, and matching counts.
 // Consume rows to completion, then recheck the original generation before publishing.
-export function validatedRecords(db: CatalogDatabase, m: Manifest) {
+export function validatedRecords(
+  db: CatalogDatabase,
+  m: Manifest,
+  mode: 'complete' | 'saved' = 'complete',
+) {
   const metadata = {
     ...(m.groups !== undefined && { groups: m.groups }),
     undoDeleteIds: m.undoDeleteIds,
@@ -209,22 +219,29 @@ export function validatedRecords(db: CatalogDatabase, m: Manifest) {
   return { metadata, counts, rows: rows() };
 
   async function* rows() {
-    for await (const row of records(db, m)) {
+    for await (const row of records(db, m, mode === 'complete')) {
       validation.accept(row);
       yield row;
     }
     validation.finish(m.epoch);
-    for (const key of Object.keys(counts) as (keyof Counts)[])
+    const { drafts, draftBytes, ...saved } = counts;
+    for (const key of Object.keys(saved) as (keyof typeof saved)[])
       check(counts[key] === (key === 'recovery' ? (m.recovery ?? 0) : m[key]));
     for (const [table, expected] of [
       [db.headers, counts.items],
       [db.sources, counts.items],
-      [db.drafts, counts.drafts],
       [db.tombstones, counts.purges],
     ] as const)
       check(
         (await table.where('epoch').equals(m.epoch).count()) === expected,
         'Incomplete catalog source.',
+      );
+    if (mode === 'complete')
+      check(
+        drafts === m.drafts &&
+          draftBytes === m.draftBytes &&
+          (await db.drafts.where('epoch').equals(m.epoch).count()) === drafts,
+        'Incomplete catalog drafts.',
       );
   }
 }

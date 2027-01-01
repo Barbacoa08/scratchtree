@@ -1,6 +1,6 @@
 import type { Draft, Item } from '../domain/notes';
 import type { RecoveryRecord } from '../sync/backup';
-import { activeCatalog, equal } from './cloud-journal';
+import { activeCatalog, equal, sameSavedCatalog } from './cloud-journal';
 import type { SharedCatalog } from './cloud-protocol';
 import {
   splitItem,
@@ -18,7 +18,7 @@ import { check, owner, TransferValidation } from './transfer-validation';
 interface Incoming {
   shared: SharedCatalog;
   items: AsyncIterable<Item>;
-  drafts: AsyncIterable<Draft>;
+  drafts: (current: Manifest) => AsyncIterable<Draft>;
   undoDeleteIds: string[];
   recovery: RecoveryRecord[];
 }
@@ -63,8 +63,6 @@ export async function prepareIncoming(
     touched.add(owner(item));
     return [epoch, exactKey(item.id)] as [string, string];
   });
-  for await (const draft of incoming.drafts)
-    validation.accept(['draft', draft]);
   const priorFacts = new Map(prior.purges.map((row) => [row.id, row.purgedAt]));
   const facts: Tombstone[] = [];
   for (const fact of shared.purges) {
@@ -81,21 +79,56 @@ export async function prepareIncoming(
     .finish(epoch)
     .filter((order) => touched.has(order.owner));
   for (const order of orders) touched.delete(order.owner);
-  const next: Manifest = {
-    ...m,
-    ...validation.counts,
-    revision,
-    incomingRevision: revision,
-    undoDeleteIds,
-  };
-  if (shared.groups) next.groups = shared.groups;
-  else delete next.groups;
-  verifyManifest(next, m.profile);
-  const additions = recovery.slice(m.recovery ?? 0);
-  return () =>
-    db.transaction('rw', db.tables, async () => {
+  const knownRecovery = recovery.length;
+  // Scan private bodies while the editor remains writable. A checkpoint
+  // can change keys or bytes between pages. Only a newer draft generation
+  // permits discarding that read and rebuilding the partition at admission.
+  const prepared = await activeCatalog(db);
+  check(sameSavedCatalog(m, prepared), 'Local notes changed before sync.');
+  try {
+    await validation.incomingDrafts(incoming.drafts(prepared));
+  } catch (error) {
+    const latest = await activeCatalog(db);
+    if (
+      latest.revision === prepared.revision ||
+      !sameSavedCatalog(prepared, latest)
+    )
+      throw error;
+  }
+  return async () => {
+    const active = await activeCatalog(db);
+    check(
+      sameSavedCatalog(prepared, active),
+      'Local notes changed before sync.',
+    );
+    if (active.revision !== prepared.revision)
+      await validation.incomingDrafts(incoming.drafts(active));
+    // A draft displaced by a peer edit must be recoverable in this commit.
+    try {
+      for (const entry of recovery.slice(knownRecovery))
+        validation.accept(['recovery', entry]);
+    } catch (cause) {
+      throw Error('Review competing note changes.', { cause });
+    }
+    const version = active.revision + 1;
+    if (version !== revision) {
+      for (const header of headers) header.version = version;
+      for (const source of sources) source.version = version;
+    }
+    const next: Manifest = {
+      ...active,
+      ...validation.counts,
+      revision: version,
+      incomingRevision: version,
+      undoDeleteIds,
+    };
+    if (shared.groups) next.groups = shared.groups;
+    else delete next.groups;
+    verifyManifest(next, m.profile);
+    const additions = recovery.slice(m.recovery ?? 0);
+    return db.transaction('rw', db.tables, async () => {
       check(
-        equal(await activeCatalog(db), m),
+        equal(await activeCatalog(db), active),
         'Local notes changed before sync.',
       );
       if (removed.length) {
@@ -126,4 +159,5 @@ export async function prepareIncoming(
       await db.manifest.put(next);
       return next;
     });
+  };
 }

@@ -41,6 +41,27 @@ export type Row =
   | ['purge', string, number]
   | ['recovery', RecoveryRecord];
 export const MAX_METADATA = 32 * 1024 * 1024;
+export function validateCatalogDraft(
+  draft: Draft,
+  has: (id: string) => boolean,
+) {
+  check(
+    fields(draft, ['key', 'markdown', 'revision', 'updatedAt']) &&
+      typeof draft.key === 'string' &&
+      typeof draft.markdown === 'string' &&
+      draft.markdown.length <= MAX_SOURCE &&
+      integer(draft.revision) &&
+      integer(draft.updatedAt),
+  );
+  const parent = composeOwner(draft.key);
+  check(
+    parent ? parent.ownerId === null || has(parent.ownerId) : has(draft.key),
+  );
+  const size = utf8Bytes(draft.markdown);
+  check(size <= MAX_SOURCE);
+  return size;
+}
+
 export function check(
   ok: unknown,
   message = 'Invalid catalog transfer.',
@@ -227,25 +248,25 @@ export class TransferValidation {
     return size;
   }
   private draft(d: Draft) {
-    check(
-      fields(d, ['key', 'markdown', 'revision', 'updatedAt']) &&
-        typeof d.key === 'string' &&
-        typeof d.markdown === 'string' &&
-        d.markdown.length <= MAX_SOURCE &&
-        integer(d.revision) &&
-        integer(d.updatedAt),
-    );
-    const parent = composeOwner(d.key);
-    check(
-      parent
-        ? parent.ownerId === null || this.edges.has(parent.ownerId)
-        : this.edges.has(d.key),
-    );
+    const size = validateCatalogDraft(d, (id) => this.edges.has(id));
     unique(this.draftKeys, d.key);
-    const size = utf8Bytes(d.markdown);
     this.counts.draftBytes += size;
-    check(++this.counts.drafts <= LIMITS.drafts && size <= MAX_SOURCE);
+    check(++this.counts.drafts <= LIMITS.drafts);
     return size;
+  }
+  // Incoming pulls validate the saved graph before asking the editor for
+  // permission. Complete that plan with the exact draft set at admission.
+  // Ordered backup streams continue to use accept() for every row.
+  async incomingDrafts(drafts: AsyncIterable<Draft>) {
+    this.draftKeys.clear();
+    this.counts.drafts = this.counts.draftBytes = 0;
+    for await (const draft of drafts) {
+      this.draft(draft);
+      check(
+        this.counts.bytes + this.counts.draftBytes <= LIMITS.bytes,
+        'Catalog source capacity exceeded.',
+      );
+    }
   }
   accept(row: Row): number {
     const phase = ['item', 'draft', 'purge', 'recovery'].indexOf(row[0]);

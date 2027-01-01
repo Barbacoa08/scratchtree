@@ -6,6 +6,8 @@ import { permittedIssuer } from './build-policy';
 import { awaitCatalogSignal, catalogToken } from './cloud-http';
 import { catalogIdentityName } from './cloud-publication-names';
 import {
+  type Attempt,
+  SnapshotCursor,
   publishCatalogSlot,
   removePublicationCaches,
   sdkRefreshWindow,
@@ -27,6 +29,11 @@ const transferDeadline = 180_000;
 const loginDeadline = 5 * 60_000;
 
 export interface CatalogIdentity {
+  withAttempt?<T>(
+    account: string,
+    caller: AbortSignal,
+    run: (attempt: Attempt) => Promise<T>,
+  ): Promise<T>;
   addSlot(
     account: string,
     slot: Slot,
@@ -112,12 +119,18 @@ export async function openCatalogIdentity(
   let loggingIn = false;
   let signingOut: Promise<void> | undefined;
   let bearer: CachedBearer | undefined;
+  const metadata = new SnapshotCursor();
+  // Reuse a read-only proof for a burst of edits. Keep the short-lived
+  // content copy separate from metadata used for periodic checks.
+  const proof = new SnapshotCursor(60_000);
   const publications = new Set<AbortController>();
 
   function stop(reason: unknown) {
     if (lifetime.signal.aborted) return;
     bearer = undefined;
     lifetime.abort(reason);
+    metadata.clear();
+    proof.clear();
     signal.removeEventListener('abort', abort);
     db.close();
   }
@@ -171,6 +184,8 @@ export async function openCatalogIdentity(
   };
 
   async function clearSignIn() {
+    metadata.clear();
+    proof.clear();
     bearer = undefined;
     for (const publication of publications) publication.abort(inactive());
     const logoutSignal = budget(requestDeadline);
@@ -271,11 +286,10 @@ export async function openCatalogIdentity(
     return renewed;
   }
 
-  async function publish(
+  async function withAttempt<T>(
     account: string,
-    slot: Slot | UpgradeControl,
     caller: AbortSignal,
-    beforeInsert?: (signal: AbortSignal) => Promise<void>,
+    run: (attempt: Attempt) => Promise<T>,
     deadline = requestDeadline,
   ) {
     const ownership = new AbortController();
@@ -292,13 +306,6 @@ export async function openCatalogIdentity(
       if (!ownsPublication()) throw inactive();
     };
     current();
-    const captured = structuredClone(slot);
-    const namespace = await libraryIdForUser(account);
-    if ('head' in captured) {
-      if (captured.id !== 's1-' + namespace + '-' + captured.head.revision)
-        throw inactive();
-    } else validateUpgradeControl(captured, issuer.origin, namespace);
-    current();
     publications.add(ownership);
     const user = cloud.currentUser.subscribe(() => {
       if (!ownsPublication()) ownership.abort(inactive());
@@ -311,20 +318,44 @@ export async function openCatalogIdentity(
         sdkRefreshWindow + deadline,
       );
       current();
-      await publishCatalogSlot({
+      const result = await run({
         issuer,
         account,
-        slot: captured,
         credential,
         signal: request,
         check: current,
-        beforeInsert,
+        snapshots: { metadata, proof, login: lastLogin },
       });
       current();
+      return result;
     } finally {
       user.unsubscribe();
       publications.delete(ownership);
     }
+  }
+
+  async function publish(
+    account: string,
+    slot: Slot | UpgradeControl,
+    caller: AbortSignal,
+    beforeInsert?: (signal: AbortSignal) => Promise<void>,
+    deadline = requestDeadline,
+  ) {
+    const captured = structuredClone(slot);
+    return withAttempt(
+      account,
+      caller,
+      async (attempt) => {
+        const namespace = await libraryIdForUser(account);
+        if ('head' in captured) {
+          if (captured.id !== 's1-' + namespace + '-' + captured.head.revision)
+            throw inactive();
+        } else validateUpgradeControl(captured, issuer.origin, namespace);
+        attempt.check();
+        await publishCatalogSlot({ ...attempt, slot: captured, beforeInsert });
+      },
+      deadline,
+    );
   }
 
   return {
@@ -396,6 +427,7 @@ export async function openCatalogIdentity(
       },
     },
     subject,
+    withAttempt,
     issuer: issuer.origin,
     addSlot(account, slot, caller, beforeInsert) {
       validateHead(slot.head, account);

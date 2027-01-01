@@ -1,4 +1,5 @@
 import type { WebWorkspace } from '../platform/web-workspace';
+import { beginSyncCheck } from '../diagnostics/runtime';
 import { CloudAuthController } from '../sync/auth';
 import type { SyncPort, SyncState } from '../sync/service-types';
 import type { syncProfile } from '../sync/sync-profile';
@@ -20,6 +21,10 @@ import {
 import { catalogBilling } from './cloud-billing';
 import { LegacyLibraryPresent } from './cloud-rest';
 import { CatalogConflict } from './cloud-pass';
+import {
+  CatalogSyncError,
+  catalogFailureCategory,
+} from './cloud-diagnostic-error';
 import { ALLOWANCE } from './cloud-protocol';
 import type { JoinReview } from './cloud-sync';
 import type { CatalogDatabase } from './database';
@@ -379,6 +384,7 @@ export async function attachCatalogAccount(
     consent?: JoinReview,
   ): Promise<Review | null> {
     caller.throwIfAborted();
+    const check = beginSyncCheck();
     let detail = retryMessage;
     let issue: SyncState['issue'] = 'syncFailed';
     const attempt = { manual: trigger !== 'automatic' };
@@ -395,7 +401,7 @@ export async function attachCatalogAccount(
         ((setup || restart) && !(await controller.flush()))
       ) {
         detail = saveFirst;
-        throw Error(detail);
+        throw new CatalogSyncError('local-write', detail);
       }
       if (!sameOwner(owner)) throw new CatalogAccountMismatch();
       const result = await confirmCatalogAccount({
@@ -409,6 +415,7 @@ export async function attachCatalogAccount(
         verified,
         consent,
         restartSetup: restart,
+        progress: check?.stage,
         granted: (remaining) => {
           owner.grantRemaining = remaining;
         },
@@ -442,6 +449,7 @@ export async function attachCatalogAccount(
           issue: 'syncSignIn',
         });
         auth.requestJoin(counts);
+        check?.finish('merge');
         return counts;
       }
       review = undefined;
@@ -461,6 +469,7 @@ export async function attachCatalogAccount(
           confirmedStorage: { epoch: latest.epoch, bytes: verified.head.bytes },
           recoveries: latest.recovery ?? 0,
         });
+        check?.finish('confirmed');
       } else if (result.status === 'paused') {
         publish({
           state: 'needs-sync',
@@ -469,7 +478,13 @@ export async function attachCatalogAccount(
           detail:
             'Sync is paused above 36 MB. Keep writing locally or reduce your saved text to resume.',
         });
-      } else publish({ state: 'syncing', pending: true });
+        check?.finish('paused');
+      } else {
+        // A peer may have advanced. Rediscover its head before another proposal.
+        verified = undefined;
+        publish({ state: 'syncing', pending: true });
+        check?.finish('pending');
+      }
       return null;
     } catch (error) {
       caller.throwIfAborted();
@@ -477,16 +492,26 @@ export async function attachCatalogAccount(
       // invalidate billing or restart the updater's hourly schedule.
       if (!owner.grantRemaining || error instanceof CatalogAccessError)
         billing?.invalidateUpdates();
+      let category = catalogFailureCategory(error);
       if (error instanceof CatalogAccountMismatch) {
+        category = 'sign-in';
         issue = 'syncSignIn';
         detail = error.message;
       } else if (error instanceof CatalogAccessError) {
+        category = (
+          {
+            syncSignIn: 'sign-in',
+            syncDenied: 'denied',
+            syncUnavailable: 'unavailable',
+          } as const
+        )[error.issue];
         issue = error.issue;
         detail = error.message;
       } else if (
         error instanceof CatalogConflict ||
         error instanceof LegacyLibraryPresent
       ) {
+        category = error instanceof CatalogConflict ? 'conflict' : 'legacy';
         issue = 'syncIncoming';
         detail = error.message;
       }
@@ -505,6 +530,7 @@ export async function attachCatalogAccount(
         pending: true,
         attempt,
       });
+      check?.finish('failed', category);
       throw Error(detail);
     }
   }

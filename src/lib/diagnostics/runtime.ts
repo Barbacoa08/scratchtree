@@ -52,6 +52,9 @@ export function syncResult(state: SyncState) {
   d.sync.observe(state);
   deliverSoon(d);
 }
+export function beginSyncCheck() {
+  return instance?.beginSyncCheck();
+}
 export function resetSyncTiming() {
   instance?.sync.reset();
 }

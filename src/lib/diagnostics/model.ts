@@ -1,5 +1,12 @@
 import { scopeIndex } from '../domain/hierarchy';
 import type { WorkspaceSnapshot } from '../domain/notes';
+import {
+  readSyncCheck,
+  syncCheckStages,
+  syncCheckFailures,
+  syncCheckOutcomes,
+  type SyncCheck,
+} from './sync-check';
 export const day = 86400000;
 export const labels = {
   failures: 'Failed write attempts',
@@ -25,6 +32,7 @@ export const labels = {
   syncConflict: 'Conflicting changes detected',
   syncOngoing: 'Sync still in progress when session ended',
   syncInProgress: 'Sync already in progress',
+  syncCheck: 'Sync check finished',
   interrupted: 'Sync interrupted before confirmation',
   attempts: 'Local write attempts',
   capture: 'New note saved',
@@ -61,6 +69,7 @@ export interface Incident {
   queue?: number;
   totalBand?: number;
   attempts?: number;
+  sync?: SyncCheck;
 }
 // Interaction vocabulary is deliberately separate from reportable health codes.
 export const actions = {
@@ -138,6 +147,7 @@ export function problemKind(event: SessionEvent) {
       'connectionRestored',
       'syncOngoing',
       'syncInProgress',
+      'syncCheck',
     ].includes(event.code)
   )
     return 'error';
@@ -302,6 +312,19 @@ export function describe(event: SessionEvent) {
           ? 'Pointer · '
           : '') + actions[event.action]
     );
+  const sync = event.code === 'syncCheck' && readSyncCheck(event.sync);
+  if (sync) {
+    const { failure, outcome } = sync;
+    return (
+      syncCheckOutcomes[outcome] +
+      (failure
+        ? ' · ' +
+          syncCheckStages[failure.stage] +
+          ' · ' +
+          syncCheckFailures[failure.category]
+        : '')
+    );
+  }
   return (
     labels[event.code] +
     (event.attempts ? ' · ' + event.attempts + ' attempts' : '') +
@@ -348,6 +371,8 @@ export function attachment(
       events.map((e) => ({
         time: new Date(e.at).toISOString(),
         result: describe(e),
+        ...('code' in e &&
+          e.code === 'syncCheck' && { sync: readSyncCheck(e.sync) }),
       })),
       null,
       2,

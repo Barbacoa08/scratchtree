@@ -1,3 +1,4 @@
+import type { Batch, BatchProof } from './cloud-batch';
 import type { CatalogDatabase, Manifest } from './database';
 import { check } from './transfer-validation';
 import {
@@ -7,6 +8,7 @@ import {
   validateShared,
   type Head,
   type CatalogPort,
+  type PublishResult,
   type SharedCatalog,
 } from './cloud-protocol';
 import {
@@ -14,7 +16,9 @@ import {
   assemble,
   equal,
   freeze,
+  MaintenanceDraftChanged,
   readLedger,
+  sameSavedCatalog,
   saveLedger,
   segment,
   stored,
@@ -25,6 +29,7 @@ import {
   adoptRemote,
   firstJoin,
   ordered,
+  readDraftKeys,
   readLocal,
   type AdoptCatalog,
 } from './cloud-local';
@@ -34,6 +39,8 @@ import { retireAbandonedUploads } from './cloud-abandoned';
 import { mergeIncomingShared, safeReductions } from './cloud-merge';
 
 interface Options {
+  checked?: Head;
+  batch?: { base: Head; submit: (batch: Batch) => Promise<BatchProof> };
   expectedEpoch?: string;
   sweepAt?: number;
   signal: AbortSignal;
@@ -54,6 +61,21 @@ export type SyncResult =
   | { status: 'merge'; review: JoinReview }
   | { status: 'confirmed' | 'pending' | 'paused'; head: Head | null };
 
+async function currentCatalog(
+  db: CatalogDatabase,
+  account: string,
+  expected: Ledger | undefined,
+) {
+  return db.transaction('r', [db.manifest, db.holds], async () => {
+    const active = await activeCatalog(db);
+    check(
+      equal(expected, await readLedger(db, account, active)),
+      'The sync session changed.',
+    );
+    return active;
+  });
+}
+
 async function send(
   db: CatalogDatabase,
   m: Manifest,
@@ -61,13 +83,15 @@ async function send(
   port: CatalogPort,
   head: Head | null,
   signal: AbortSignal,
+  confirmedBaseline = false,
+  batch?: Options['batch'],
 ): Promise<SyncResult> {
   const p = link.pending!;
   const { data, bytes } = await stored(db, p);
   const sourceBytes = validateShared(data, p.library);
   check(sourceBytes <= ALLOWANCE);
   signal.throwIfAborted();
-  if ((head?.revision ?? 0) === p.base) {
+  if (!batch && (head?.revision ?? 0) === p.base) {
     const missing = await port.prepare(p);
     for (const index of missing) {
       signal.throwIfAborted();
@@ -81,15 +105,50 @@ async function send(
     link.maintenanceRevision === undefined
       ? undefined
       : async () => {
-          const latest = await activeCatalog(db);
-          check(
-            equal(m, latest) &&
-              equal(link, await readLedger(db, link.account, latest)),
-            'Local notes changed.',
-          );
+          const latest = await currentCatalog(db, link.account, link);
           signal.throwIfAborted();
+          if (!equal(m, latest)) throw new MaintenanceDraftChanged();
         };
-  const result = await port.publish(p, sourceBytes, beforeInsert);
+  let proof: BatchProof | undefined;
+  let result: PublishResult;
+  try {
+    if (batch) {
+      check(
+        !beforeInsert &&
+          equal(batch.base, head) &&
+          p.base === batch.base.revision,
+      );
+      proof = await batch.submit({
+        base: batch.base,
+        head: { ...p, revision: p.base + 1, bytes: sourceBytes },
+        bytes,
+      });
+      result = proof;
+    } else result = await port.publish(p, sourceBytes, beforeInsert);
+  } catch (error) {
+    if (!(error instanceof MaintenanceDraftChanged) || !beforeInsert)
+      throw error;
+    // Both guards can refuse before the slot insert. Any other error may
+    // leave an uncertain receipt and must preserve the pending proposal.
+    const current = await currentCatalog(db, link.account, link);
+    check(
+      current.revision > m.revision && sameSavedCatalog(m, current),
+      'Local notes changed.',
+    );
+    if (!confirmedBaseline) return { status: 'pending', head: link.baseline };
+    const next = updateLedger(link.account, current, link.baseline, null);
+    await saveLedger(db, current, link, next, signal, undefined, {
+      cancelledMaintenance: true,
+    });
+    return {
+      status:
+        equal(await port.head(), link.baseline) &&
+        sameSavedCatalog(current, await currentCatalog(db, link.account, next))
+          ? 'confirmed'
+          : 'pending',
+      head: link.baseline,
+    };
+  }
   signal.throwIfAborted();
   if (result.status !== 'accepted') {
     const next = updateLedger(
@@ -115,7 +174,8 @@ async function send(
     }),
     'Unexpected publication receipt.',
   );
-  const current = await port.head();
+  const snapshot = proof?.status === 'accepted' ? proof : undefined;
+  const current = snapshot?.current ?? (await port.head());
   validateHead(current, p.account);
   check(
     current.library === accepted.library &&
@@ -127,6 +187,10 @@ async function send(
     const inherited = new Set(link.baseline?.chunks);
     await assemble(current, (i) => {
       signal.throwIfAborted();
+      if (snapshot) {
+        check(i === 0 && snapshot.bytes);
+        return Promise.resolve(snapshot.bytes);
+      }
       return port.get(
         current,
         i,
@@ -165,8 +229,8 @@ async function send(
   if (
     !link.priorUpload &&
     matches &&
-    equal(await port.head(), accepted) &&
-    equal(await activeCatalog(db), local) &&
+    (snapshot || equal(await port.head(), accepted)) &&
+    sameSavedCatalog(local, await currentCatalog(db, link.account, next)) &&
     !signal.aborted
   )
     return { status: 'confirmed', head: accepted };
@@ -199,7 +263,23 @@ async function reconcile(
   );
   let link = await readLedger(db, account, m);
   signal.throwIfAborted();
-  const head = await port.head();
+  // Prepare an ordinary edit against the verified baseline. The publisher
+  // still checks the current cloud view before attempting its exact insert.
+  const stable =
+    link?.baseline &&
+    !link.pending &&
+    !link.replacing &&
+    !options.consent &&
+    m.bytes <= ALLOWANCE;
+  const batch =
+    stable && options.batch && equal(link?.baseline, options.batch.base)
+      ? options.batch
+      : undefined;
+  const checked =
+    stable && options.checked && equal(link?.baseline, options.checked)
+      ? options.checked
+      : undefined;
+  const head = batch?.base ?? checked ?? (await port.head());
   signal.throwIfAborted();
   if (head !== null) validateHead(head, account);
   if (link?.baseline) {
@@ -280,7 +360,17 @@ async function reconcile(
     (link.replacing || (base && remote.data.generation !== base.generation))
   ) {
     check(equal(await port.head(), head), 'The synced library changed.');
-    await adoptReplacement(db, m, link, remote, head, signal, options.adopt);
+    const latest = await currentCatalog(db, account, link);
+    check(sameSavedCatalog(m, latest), 'Local notes changed before sync.');
+    await adoptReplacement(
+      db,
+      latest,
+      link,
+      remote,
+      head,
+      signal,
+      options.adopt,
+    );
     return { status: 'pending', head };
   }
   if (paused && link?.replacing)
@@ -324,9 +414,14 @@ async function reconcile(
     } else candidate = content(local.shared) ? local.shared : ordered(shared);
     check(equal(await port.head(), head), 'The synced library changed.');
     if (joining || recoverySourceIds?.size || !equal(candidate, local.shared)) {
-      link = await adoptRemote(
+      const latest = await currentCatalog(db, account, link);
+      check(
+        sameSavedCatalog(m, latest) && (!joining || equal(m, latest)),
+        'Local notes changed before sync.',
+      );
+      const adopted = await adoptRemote(
         db,
-        m,
+        latest,
         link,
         local,
         candidate,
@@ -336,14 +431,11 @@ async function reconcile(
         options.adopt,
         recoverySourceIds,
       );
-      const previous = m;
+      link = adopted.link;
       m = await activeCatalog(db);
       check(
-        m.epoch === link.epoch &&
-          (base
-            ? m.revision === previous.revision + 1 &&
-              m.sequence === previous.sequence
-            : m.sequence === 0),
+        sameSavedCatalog(adopted.installed, m),
+        'Local notes changed after sync.',
       );
       if (paused && m.bytes <= ALLOWANCE) {
         // A peer reduction has released held local growth. Re-read its
@@ -377,12 +469,23 @@ async function reconcile(
       : undefined,
   );
   if (
+    batch &&
+    (frozen.proposal.chunks.length !== 1 ||
+      equal(frozen.proposal.chunks, head?.chunks))
+  )
+    return reconcile(db, account, port, { ...options, batch: undefined });
+  if (
     head &&
     equal(frozen.proposal.chunks, head.chunks) &&
     frozen.proposal.size === head.size
   ) {
     check(
-      equal(await port.head(), head) && equal(await activeCatalog(db), m),
+      checked || equal(await port.head(), head),
+      'The synced library changed.',
+    );
+    const current = await currentCatalog(db, account, link);
+    check(
+      sameSavedCatalog(m, current),
       'The library changed during confirmation.',
     );
     if (
@@ -392,13 +495,19 @@ async function reconcile(
       link?.baseline &&
       wire &&
       options.sweepAt !== undefined &&
-      !options.consent
+      !options.consent &&
+      candidate.items.some((item) => item.deletedAt !== null)
     ) {
-      const swept = expiredCatalogTrash(
-        candidate,
-        options.sweepAt,
-        local.draftKeys,
+      const { latest, draftKeys } = await db.transaction(
+        'r',
+        [db.manifest, db.holds, db.drafts],
+        async () => {
+          const latest = await activeCatalog(db);
+          check(sameSavedCatalog(current, latest), 'Local notes changed.');
+          return { latest, draftKeys: await readDraftKeys(db, latest) };
+        },
       );
+      const swept = expiredCatalogTrash(candidate, options.sweepAt, draftKeys);
       if (swept) {
         const next = ordered(swept);
         validateShared(next, library);
@@ -410,12 +519,17 @@ async function reconcile(
           port.reuseParts ? { proposal: head, bytes: wire.bytes } : undefined,
         );
         const request: Ledger = {
-          ...updateLedger(account, m, head, cleanup.proposal),
-          maintenanceRevision: m.revision,
+          ...updateLedger(account, latest, head, cleanup.proposal),
+          maintenanceRevision: latest.revision,
           ...(port.retireAbandoned && { retireOnCancellation: true as const }),
         };
-        await saveLedger(db, m, link, request, signal, cleanup);
-        return send(db, m, request, port, head, signal);
+        try {
+          await saveLedger(db, latest, link, request, signal, cleanup);
+        } catch (error) {
+          if (!(error instanceof MaintenanceDraftChanged)) throw error;
+          return { status: 'confirmed', head };
+        }
+        return send(db, latest, request, port, head, signal, true);
       }
     }
     return { status: paused ? 'paused' : 'confirmed', head };
@@ -423,7 +537,7 @@ async function reconcile(
   check(validateShared(candidate, library) <= ALLOWANCE);
   const next = updateLedger(account, m, head, frozen.proposal, replacing);
   await saveLedger(db, m, link, next, signal, frozen);
-  return send(db, m, next, port, head, signal);
+  return send(db, m, next, port, head, signal, false, batch);
 }
 
 // Each pass publishes at most one immutable revision. A retry can advance a

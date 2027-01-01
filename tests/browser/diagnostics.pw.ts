@@ -311,6 +311,51 @@ test('Help is independent and remembers visibility alongside Details and groups'
   await expect(b('Show Details')).toBeVisible();
 });
 
+test('selected support rows fill the list and send labels stay centered', async ({
+  page,
+}) => {
+  await page.addInitScript(() => {
+    const start = Date.now() - 60000;
+    localStorage.setItem(
+      'scratchtree.diagnostics.v1.sessions',
+      JSON.stringify([
+        {
+          start,
+          end: start + 1000,
+          total: 1,
+          events: [{ at: start, action: 'help', input: 'keyboard' }],
+        },
+      ]),
+    );
+  });
+  await page.goto('/?fixture');
+  const button = (name: string) =>
+    page.getByRole('button', { name, exact: true });
+  await button('Show Help & support').click();
+  await button('Contact support').click();
+  const list = page.getByRole('group', {
+    name: 'Include a troubleshooting session',
+  });
+  await list.getByRole('checkbox').check();
+  const gap = await list.evaluate((el) => {
+    const row = el.querySelector('label')!;
+    return (
+      el.getBoundingClientRect().right -
+      el.clientLeft -
+      row.getBoundingClientRect().right
+    );
+  });
+  expect.soft(gap).toBeLessThanOrEqual(1);
+  const offset = await button('Send with session').evaluate((el) => {
+    const r = document.createRange();
+    r.selectNodeContents(el);
+    const text = r.getBoundingClientRect();
+    const box = el.getBoundingClientRect();
+    return Math.abs(text.left + text.width / 2 - box.left - box.width / 2);
+  });
+  expect(offset).toBeLessThanOrEqual(1);
+});
+
 test('a session keeps running with Help closed and shows results without attaching them', async ({
   page,
 }) => {

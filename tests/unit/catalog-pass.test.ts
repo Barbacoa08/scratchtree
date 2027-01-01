@@ -65,3 +65,59 @@ it.each(['cleanup timeout', 'owner cancellation'] as const)(
     expect(worker.terminate).toHaveBeenCalledOnce();
   },
 );
+
+it('forwards worker stages and a safe failure category without the work payload', async () => {
+  vi.stubGlobal('Worker', SyntheticWorker);
+  const stage = vi.fn();
+  const pass = runCatalogPass(
+    {
+      account: 'synthetic',
+      name: 'synthetic',
+      url: 'https://fixture.dexie.cloud',
+      expectedEpoch: crypto.randomUUID(),
+    },
+    new AbortController().signal,
+    { token: async () => 'test', addSlot: async () => {} },
+    async () => false,
+    stage,
+  );
+  const outcome = pass.catch((error: unknown) => error);
+  const worker = SyntheticWorker.opened;
+  expect(worker.postMessage.mock.calls[0][0].request.trace).toBe(true);
+  worker.onmessage?.({ data: { kind: 'stage', stage: 'discovery' } });
+  worker.onmessage?.({
+    data: { kind: 'failed', category: 'invalid-response' },
+  });
+  const error = await outcome;
+  expect(stage.mock.calls).toEqual([['discovery']]);
+  expect(error).toMatchObject({
+    message: 'Catalog sync was interrupted. Retry sync.',
+    category: 'invalid-response',
+  });
+  expect(worker.terminate).toHaveBeenCalledOnce();
+});
+
+it('distinguishes the worker deadline from an unknown worker failure', async () => {
+  vi.useFakeTimers();
+  vi.stubGlobal('Worker', SyntheticWorker);
+  const stage = vi.fn();
+  const pass = runCatalogPass(
+    {
+      account: 'synthetic',
+      name: 'synthetic',
+      url: 'https://fixture.dexie.cloud',
+      expectedEpoch: crypto.randomUUID(),
+    },
+    new AbortController().signal,
+    { token: async () => 'test', addSlot: async () => {} },
+    async () => false,
+    stage,
+  );
+  const outcome = pass.catch((error: unknown) => error);
+  SyntheticWorker.opened.onmessage?.({
+    data: { kind: 'stage', stage: 'transfer' },
+  });
+  await vi.advanceTimersByTimeAsync(5 * 60_000);
+  expect(stage.mock.calls).toEqual([['transfer']]);
+  expect(await outcome).toMatchObject({ category: 'timeout' });
+});

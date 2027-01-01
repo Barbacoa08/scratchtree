@@ -1,4 +1,5 @@
 import { SyncLog } from './sync-log';
+import { readSyncCheck, traceSyncCheck } from './sync-check';
 import { healthNotice, healthNotices } from './retention';
 import {
   allowed,
@@ -52,6 +53,7 @@ function recent(
   now: number,
   age: number,
   max: number,
+  includeSyncCheck = false,
 ): Incident[] {
   if (!Array.isArray(rows)) return [];
   return rows.slice(-max).flatMap((row) => {
@@ -59,7 +61,8 @@ function recent(
       !validNumber(row?.at) ||
       row.at > now ||
       now - row.at >= age ||
-      !codes.includes(row.code)
+      !codes.includes(row.code) ||
+      (!includeSyncCheck && row.code === 'syncCheck')
     )
       return [];
     const duration =
@@ -81,6 +84,7 @@ function recent(
         duration,
         queue,
         totalBand,
+        ...(row.code === 'syncCheck' && { sync: readSyncCheck(row.sync) }),
         ...(validNumber(row.attempts) &&
         row.attempts > 1 &&
         row.attempts <= 1000000
@@ -114,7 +118,7 @@ function readSession(row: Troubleshooting, time: number): Troubleshooting {
               input === 'keyboard' || input === 'pointer' ? input : undefined,
           });
         }
-      } else events.push(...recent([event], time, 7 * day, 1));
+      } else events.push(...recent([event], time, 7 * day, 1, true));
     }
   const end =
     validNumber(row.end) &&
@@ -500,6 +504,16 @@ export class Diagnostics {
     session.events = [...session.events.slice(1 - sessionLimit), event];
     // Serialize bounded history once per burst, outside save acknowledgment.
     this.historyTimer ??= setTimeout(() => this.persistHistory(), 100);
+  }
+  beginSyncCheck(clock = () => performance.now()) {
+    if (this.until <= this.now()) return;
+    const session = this.sessions.at(-1);
+    return traceSyncCheck(clock, (sync) => {
+      const at = this.now();
+      if (this.until <= at || session !== this.sessions.at(-1)) return;
+      this.append({ at, code: 'syncCheck', sync });
+      this.changed();
+    });
   }
   activity(action: Action, input?: InputMethod) {
     if (!this.until) return;

@@ -47,6 +47,7 @@ export async function buildEditor(
       'src',
       'static',
       'tests/fixtures/catalog-local.ts',
+      'tests/fixtures/catalog-snapshot.ts',
       'tests/performance/catalog',
       'tests/scale-app/integrated',
       'deploy/web',
