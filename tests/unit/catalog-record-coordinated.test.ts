@@ -22,6 +22,7 @@ import { uuid } from '../performance/catalog/workload';
 import {
   archiveBlockJournal,
   migrateBlockJournal,
+  preflightBlockJournal,
   type CoordinatedProvider,
   type JournalView,
   type PrivateRecordRow,
@@ -429,4 +430,25 @@ it('accepts inherited block keys only from the immediate predecessor', async () 
   await archiveBlockJournal(provider, account);
   pointTo(uuid(700));
   await expect(archiveBlockJournal(provider, account)).rejects.toThrow();
+});
+
+it('preflights the exact transfer offline without modifying the archive or publishing', async () => {
+  const { provider, batches, publications } = await fixture();
+  const archive = await archiveBlockJournal(provider, account);
+  const original = structuredClone(archive);
+  const plan = await preflightBlockJournal(archive, publication);
+  expect(archive).toEqual(original);
+  expect(batches).toHaveLength(0);
+  expect(publications()).toBe(0);
+  const result = await migrateBlockJournal(provider, archive, publication);
+  expect(plan).toEqual({
+    head: result.head,
+    batches: batches.length,
+    largestBatchBytes: Math.max(
+      ...batches.map(
+        (batch) => new TextEncoder().encode(JSON.stringify(batch)).length,
+      ),
+    ),
+    stagedRows: batches.flat().length,
+  });
 });

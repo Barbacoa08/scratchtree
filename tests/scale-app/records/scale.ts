@@ -275,9 +275,10 @@ const header = {
 };
 const headerRows = encodeRows(library, header);
 roundTrip(header, headerRows);
-const headerRow = headerRows.get(prefix + 'header');
-assert(headerRow);
-addRow(prefix + 'header', headerRow);
+const headerKey = prefix + 'header';
+assert(headerRows.has(headerKey) || headerRows.has(headerKey + '-0'));
+for (const [key, row] of headerRows)
+  if (key === headerKey || key.startsWith(headerKey + '-')) addRow(key, row);
 // This is an evidence fingerprint of this traversal and its emitted order.
 const streamingRowScanDigest = checksum.digest('hex');
 const rowScanMs = Math.round(performance.now() - started);

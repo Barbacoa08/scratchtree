@@ -1,9 +1,16 @@
 import type { Item } from '../domain/notes';
 import { MAX_SOURCE } from '../domain/notes';
+import { LIMITS } from './database';
 import { utf8Bytes } from '../domain/utf8';
 import { canonicalJson } from '../sync/intents';
 import { validateShared, type SharedCatalog } from './cloud-protocol';
-import { check, fields, integer, owner } from './transfer-validation';
+import {
+  check,
+  fields,
+  integer,
+  owner,
+  MAX_METADATA,
+} from './transfer-validation';
 
 // A record describes current state. There is no stream of keystrokes to replay.
 export type RecordRows = Map<string, string>;
@@ -37,13 +44,22 @@ interface Page {
   index: number;
   text: string;
 }
-function pages(rows: RecordRows, key: string, used?: Set<string>): Page[] {
+function pages(
+  rows: RecordRows,
+  key: string,
+  used?: Set<string>,
+  limit = MAX_SOURCE,
+): Page[] {
   const result: Page[] = [];
   const seen = new Set<number>();
   let index: number | null = 0,
     total = 0;
   while (index !== null) {
-    check(integer(index) && !seen.has(index) && seen.size < 2048);
+    check(
+      integer(index) &&
+        !seen.has(index) &&
+        seen.size <= Math.floor(limit / minimum),
+    );
     seen.add(index);
     const id = key + index,
       data = rows.get(id);
@@ -62,7 +78,7 @@ function pages(rows: RecordRows, key: string, used?: Set<string>): Page[] {
     check(
       size <= pageBytes &&
         (next === null || size >= minimum) &&
-        total <= MAX_SOURCE &&
+        total <= limit &&
         (size > 0 || (index === 0 && next === null)),
     );
     result.push({ index, text });
@@ -100,13 +116,14 @@ function pieces(text: string) {
   return result;
 }
 
-function writeSource(
+function writePages(
   rows: RecordRows,
   key: string,
   source: string,
   prior?: RecordRows,
+  limit = MAX_SOURCE,
 ) {
-  const old = prior?.has(key + 0) ? pages(prior, key) : [];
+  const old = prior?.has(key + 0) ? pages(prior, key, undefined, limit) : [];
   let first = 0,
     last = old.length,
     start = 0,
@@ -138,12 +155,52 @@ function writeSource(
     end += old[last++].text.length;
   const next = old.slice(0, first);
   let fresh = old.reduce((max, x) => Math.max(max, x.index + 1), 0);
-  if (start < end || !first) {
-    for (const text of pieces(source.slice(start, end))) {
-      const index = first < last ? old[first++].index : fresh++;
-      next.push({ index, text });
+  function replaceUntil(stop: number, boundary: number) {
+    if (start < stop || !first) {
+      for (const text of pieces(source.slice(start, stop))) {
+        const index = first < boundary ? old[first++].index : fresh++;
+        next.push({ index, text });
+      }
+    }
+    first = boundary;
+    start = stop;
+  }
+  // A membership move changes two separated spans. Find whole unchanged
+  // pages near their previous offsets instead of rewriting everything
+  // between the edits. Bound each search even for unrelated replacements.
+  function undersized(from: number, to: number) {
+    return (
+      to > from &&
+      to - from < minimum &&
+      utf8Bytes(source.slice(from, to)) < minimum
+    );
+  }
+  if (limit === metadataLimit) {
+    let offset = start;
+    for (let i = first; i < last; i++) {
+      const page = old[i];
+      const from = Math.max(start, offset - pageBytes);
+      const to = Math.min(end, offset + pageBytes + page.text.length);
+      const relative = source.slice(from, to).indexOf(page.text);
+      offset += page.text.length;
+      if (relative < 0) continue;
+      const at = from + relative;
+      const stop = at + page.text.length;
+      if (
+        // Keep page zero first and never leave a short interior page.
+        (!first && (!i || at === start)) ||
+        (stop < source.length && utf8Bytes(page.text) < minimum) ||
+        undersized(start, at) ||
+        (last < old.length && undersized(stop, end))
+      )
+        continue;
+      replaceUntil(at, i);
+      next.push(page);
+      first = i + 1;
+      start = offset = stop;
     }
   }
+  replaceUntil(end, last);
   next.push(...old.slice(last));
   for (const [i, page] of next.entries())
     rows.set(
@@ -153,6 +210,33 @@ function writeSource(
 }
 
 export const recordPrefix = (library: string) => 'n2-' + library + '-';
+
+// Allow for the generation UUID on the header. A gap key includes a
+// quoted UUID, colon, safe integer, and delimiter.
+const metadataLimit = Math.max(MAX_METADATA + 128, 2 + 56 * LIMITS.items);
+function writeMetadata(
+  rows: RecordRows,
+  key: string,
+  value: string,
+  prior?: RecordRows,
+) {
+  if (utf8Bytes(value) <= pageBytes) rows.set(key, value);
+  else writePages(rows, key + '-', value, prior, metadataLimit);
+}
+function readMetadata(rows: RecordRows, key: string, used: Set<string>) {
+  const inline = rows.get(key);
+  if (inline !== undefined) {
+    check(utf8Bytes(inline) <= pageBytes);
+    used.add(key);
+    return inline;
+  }
+  if (!rows.has(key + '-0')) return;
+  const value = pages(rows, key + '-', used, metadataLimit)
+    .map((p) => p.text)
+    .join('');
+  check(utf8Bytes(value) > pageBytes);
+  return value;
+}
 
 // A gap from the previous sibling preserves sparse imported ranks. A move
 // only changes the moved root and neighbors at the old and new boundaries.
@@ -169,12 +253,20 @@ function encodeSelection(
   data: SharedCatalog,
   prior?: RecordRows,
   sources?: ReadonlySet<string>,
+  // Delta comparison collects logical metadata first. Only a changed
+  // long value needs the physical page identities from the writer.
+  metadata?: RecordRows,
 ) {
   validateShared(data, library);
   const { items, purges, ...header } = data;
   const rows: RecordRows = new Map();
   const prefix = recordPrefix(library);
-  rows.set(prefix + 'header', canonicalJson(header));
+  function save(key: string, value: unknown) {
+    const text = canonicalJson(value);
+    if (metadata) metadata.set(key, text);
+    else writeMetadata(rows, key, text, prior);
+  }
+  save(prefix + 'header', header);
   const priorSibling = new Map<string, Item>();
   // Normalizing imported positions removes one optional sparse index per
   // owner instead of rewriting every now-adjacent sibling.
@@ -198,10 +290,9 @@ function encodeSelection(
     );
     priorSibling.set(key, item);
     if (!sources || sources.has(id))
-      writeSource(rows, prefix + 'text-' + id + '-', markdown, prior);
+      writePages(rows, prefix + 'text-' + id + '-', markdown, prior);
   }
-  for (const [key, index] of gaps)
-    rows.set(prefix + 'gaps-' + key, canonicalJson(index));
+  for (const [key, index] of gaps) save(prefix + 'gaps-' + key, index);
   for (const row of purges)
     rows.set(prefix + 'purge-' + row.id, String(row.purgedAt));
   return rows;
@@ -209,9 +300,11 @@ function encodeSelection(
 
 export function decodeRows(library: string, rows: RecordRows): SharedCatalog {
   const prefix = recordPrefix(library);
-  const raw = rows.get(prefix + 'header');
+  const used = new Set<string>();
+  const raw = readMetadata(rows, prefix + 'header', used);
   check(raw !== undefined);
   const header = JSON.parse(raw);
+  check(canonicalJson(header) === raw);
   check(
     fields(
       header,
@@ -219,7 +312,6 @@ export function decodeRows(library: string, rows: RecordRows): SharedCatalog {
     ),
   );
   const data: SharedCatalog = { ...header, items: [], purges: [] };
-  const used = new Set([prefix + 'header']);
   const followers = new Map<string, Map<string | null, Item>>();
   for (const [key, value] of rows) {
     check(key.startsWith(prefix));
@@ -253,9 +345,11 @@ export function decodeRows(library: string, rows: RecordRows): SharedCatalog {
   }
   for (const [key, list] of followers) {
     const id = prefix + 'gaps-' + key;
-    const sparse = JSON.parse(rows.get(id) ?? '{}');
+    const rawIndex = readMetadata(rows, id, used);
+    const sparse = JSON.parse(rawIndex ?? '{}');
+    if (rawIndex !== undefined)
+      check(rawIndex !== '{}' && canonicalJson(sparse) === rawIndex);
     check(sparse && typeof sparse === 'object' && !Array.isArray(sparse));
-    if (rows.has(id)) used.add(id);
     let previous: string | null = null,
       position = -1;
     while (list.size) {
@@ -263,7 +357,7 @@ export function decodeRows(library: string, rows: RecordRows): SharedCatalog {
       check(item);
       list.delete(previous);
       const gap = Object.hasOwn(sparse, item.id) ? sparse[item.id] : 0;
-      check(integer(gap));
+      check(integer(gap) && (!Object.hasOwn(sparse, item.id) || gap > 0));
       delete sparse[item.id];
       item.position = position += 1 + gap;
       data.items.push(item);
@@ -298,19 +392,47 @@ export async function recordDelta(
   const next = new Map(after.items.map((x) => [x.id, x.markdown]));
   for (const id of [...prior.keys(), ...next.keys()])
     if (prior.get(id) !== next.get(id)) changed.add(id);
-  const old = encodeSelection(library, before, undefined, new Set());
+  const previousMetadata: RecordRows = new Map(),
+    nextMetadata: RecordRows = new Map();
+  const old = encodeSelection(
+    library,
+    before,
+    undefined,
+    new Set(),
+    previousMetadata,
+  );
+  async function recover(key: string, expected: string, limit: number) {
+    const loaded = await load(key);
+    const used = new Set<string>();
+    const value = pages(loaded, key, used, limit)
+      .map((p) => p.text)
+      .join('');
+    check(value === expected && used.size === loaded.size);
+    for (const [k, v] of loaded) old.set(k, v);
+  }
   for (const id of changed) {
     if (!prior.has(id)) continue;
     const key = recordPrefix(library) + 'text-' + id + '-';
-    const loaded = await load(key);
-    const used = new Set<string>();
-    const source = pages(loaded, key, used)
-      .map((p) => p.text)
-      .join('');
-    check(source === prior.get(id) && used.size === loaded.size);
-    for (const [k, v] of loaded) old.set(k, v);
+    await recover(key, prior.get(id)!, MAX_SOURCE);
   }
-  const result = encodeSelection(library, after, old, changed);
+  const result = encodeSelection(library, after, old, changed, nextMetadata);
+  for (const key of new Set([
+    ...previousMetadata.keys(),
+    ...nextMetadata.keys(),
+  ])) {
+    const from = previousMetadata.get(key),
+      to = nextMetadata.get(key);
+    if (from === to) continue;
+    if (from !== undefined) {
+      if (utf8Bytes(from) > pageBytes)
+        await recover(key + '-', from, metadataLimit);
+      else old.set(key, from);
+    }
+    if (to !== undefined) {
+      writeMetadata(result, key, to, old);
+      check(readMetadata(result, key, new Set()) === to);
+    }
+  }
   for (const id of changed)
     if (next.has(id)) {
       const key = recordPrefix(library) + 'text-' + id + '-';

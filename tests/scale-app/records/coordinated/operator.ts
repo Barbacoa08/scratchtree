@@ -369,3 +369,41 @@ export async function migrateBlockJournal(
   await verifyComplete(after.staged);
   return { status: 'published' as const, head };
 }
+
+// Rehearse the exact archived bytes and reviewed publication ID offline.
+// Only the private copy below is writable. Use a fresh cloud comparison
+// again when the separately authorized transfer starts.
+export async function preflightBlockJournal(
+  archive: BlockArchive,
+  publication: string,
+) {
+  const { libraries, slots, parts } = structuredClone(archive);
+  let batches = 0,
+    largestBatchBytes = 0,
+    stagedRows = 0;
+  const result = await migrateBlockJournal(
+    {
+      issuer: archive.issuer,
+      async read() {
+        return { libraries, slots, parts };
+      },
+      async stage(_account, rows) {
+        batches++;
+        largestBatchBytes = Math.max(
+          largestBatchBytes,
+          utf8.encode(JSON.stringify(rows)).length,
+        );
+        stagedRows += rows.length;
+        parts.push(...rows);
+      },
+      async publish(_account, slot, tip) {
+        slots.push(slot);
+        parts.push(tip);
+      },
+    },
+    archive,
+    publication,
+  );
+  check(result.status === 'published');
+  return { head: result.head, batches, largestBatchBytes, stagedRows };
+}

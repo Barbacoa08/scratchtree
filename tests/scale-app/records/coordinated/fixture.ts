@@ -1,8 +1,13 @@
+import { equal } from '../../../../src/lib/catalog/cloud-journal';
 import {
   preparationId,
   resolutionId,
 } from '../../../../src/lib/catalog/cloud-activation';
-import { archiveBlockJournal, migrateBlockJournal } from './operator';
+import {
+  archiveBlockJournal,
+  migrateBlockJournal,
+  preflightBlockJournal,
+} from './operator';
 import { coordinatedProvider } from './provider';
 import type { Slot } from '../../../../src/lib/catalog/cloud-head';
 import { libraryIdForUser, digest } from '../../../../src/lib/sync/intents';
@@ -56,8 +61,9 @@ export async function run(issuer: string) {
   const archive = await archiveBlockJournal(provider, account);
   const signedOff = JSON.stringify(archive);
   const id = crypto.randomUUID();
+  const plan = await preflightBlockJournal(JSON.parse(signedOff), id);
   const result = await migrateBlockJournal(provider, JSON.parse(signedOff), id);
-  check(result.status === 'published');
+  check(result.status === 'published' && equal(result.head, plan.head));
   const again = await migrateBlockJournal(provider, JSON.parse(signedOff), id);
   check(again.status === 'already-published');
   return result.head.revision;
