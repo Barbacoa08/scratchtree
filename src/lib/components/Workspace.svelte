@@ -2,6 +2,7 @@
   import { SearchPreviews } from '../workspace/search-preview';
   import { siblingOrder, streamSiblings } from '../workspace/window';
   import { observeActivity } from '../diagnostics/workspace-activity';
+  import StorageNotice from './StorageNotice.svelte';
   import StorageView from './StorageView.svelte';
   import { storageDisplay, STORAGE_LIMIT } from '../sync/storage-usage';
   import { readSavedUsage, type SavedUsage } from '../domain/saved-usage';
@@ -1529,20 +1530,6 @@
       syncState.pending,
     ),
   );
-  let dismissal = $state.raw<{
-    stage: typeof storage.stage;
-    scope: object | undefined;
-  }>();
-  $effect(() => {
-    if (
-      !storage.signedIn ||
-      (storage.stage !== 'unknown' &&
-        usage &&
-        dismissal?.stage !== storage.stage)
-    )
-      dismissal = undefined;
-  });
-
   const stagedSetup = $derived(
     (!!billing || catalogBuild) && authState.phase === 'syncing',
   );
@@ -4186,23 +4173,6 @@
             {@render webActions()}
           </div>
         {/if}
-        {#if showStorage}
-          <StorageView
-            bind:this={storageView}
-            focusHelp={() => helpToggle?.focus()}
-            {storage}
-            {localCatalog}
-            {showAllowance}
-            localKnown={!!usage}
-            trashKnown={!!usage && !!measured?.withTrash}
-            blocked={operationBlocked && !storageOpen}
-            dismissed={dismissal?.stage === storage.stage &&
-              dismissal.scope === syncState.scope}
-            ondismiss={() =>
-              (dismissal = { stage: storage.stage, scope: syncState.scope })}
-            onmodalchange={(open) => (storageOpen = open)}
-          />
-        {/if}
         {#if billing && authState.authenticated}
           <StagingAccount
             bind:this={accountView}
@@ -4858,8 +4828,34 @@
         blocked={operationBlocked}
         onactive={(running) => (troubleshooting = running)}
         onopen={(source, target) => diagnosticsPanel?.open(source, target)}
-      />
+      >
+        {#snippet footer()}
+          {#if storageView && showAllowance}
+            <StorageNotice
+              {storage}
+              localKnown={!!usage}
+              scope={syncState.scope}
+              blocked={operationBlocked}
+              focusHelp={() => helpToggle?.focus()}
+              onstorage={(source) => storageView?.show(source)}
+            />
+          {/if}
+        {/snippet}
+      </HelpPanel>
     </div>
+    {#if showStorage}
+      <StorageView
+        bind:this={storageView}
+        focusHelp={() => helpToggle?.focus()}
+        {storage}
+        {localCatalog}
+        {showAllowance}
+        localKnown={!!usage}
+        trashKnown={!!usage && !!measured?.withTrash}
+        blocked={operationBlocked && !storageOpen}
+        onmodalchange={(open) => (storageOpen = open)}
+      />
+    {/if}
     {#if viewState.preview}<section
         class="confirmation"
         aria-label="Replace library?"
