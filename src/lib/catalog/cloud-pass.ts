@@ -1,3 +1,5 @@
+import type { Batch, BatchProof } from './cloud-batch';
+import type { Head } from './cloud-protocol';
 import type { JoinReview, SyncResult } from './cloud-sync';
 import type { Manifest, CatalogDatabase } from './database';
 
@@ -5,6 +7,16 @@ import { dexieCatalog, type Slot } from './cloud-dexie';
 import { catalogStorage, LegacyLibraryPresent } from './cloud-rest';
 import type { CatalogIdentity } from './cloud-identity';
 import { catalogCleanupBudget } from './cloud-abandoned';
+import {
+  CatalogSyncError,
+  catalogFailureCategory,
+} from './cloud-diagnostic-error';
+import type {
+  SyncCheckFailure,
+  SyncCheckProgress,
+  SyncCheckStage,
+} from '../diagnostics/sync-check';
+import { MaintenanceDraftChanged } from './cloud-journal';
 
 function probeStorage(
   station: CatalogDatabase,
@@ -63,14 +75,24 @@ export interface PassRequest {
   url: string;
   consent?: JoinReview;
   sweepAt?: number;
+  trace?: true;
+  checked?: Head;
+  batchBase?: Head;
 }
 export type WorkerRequest =
+  | { kind: 'proof'; proof: BatchProof }
   | { kind: 'start'; request: PassRequest }
   | { kind: 'credential'; token: string }
-  | { kind: 'allow' | 'deny' | 'installed' | 'published' };
+  | {
+      kind:
+        'allow' | 'deny' | 'installed' | 'published' | 'maintenance-refused';
+    };
 export type WorkerReply =
+  | { kind: 'batch'; batch: Batch }
   | { kind: 'token'; force?: boolean }
-  | { kind: 'ready' | 'failed' | 'conflict' | 'legacy' }
+  | { kind: 'ready' | 'conflict' | 'legacy' }
+  | { kind: 'stage'; stage: SyncCheckStage }
+  | { kind: 'failed'; category?: SyncCheckFailure }
   | { kind: 'publish'; slot: Slot }
   | { kind: 'committed'; manifest: Manifest }
   | { kind: 'reconciled' | 'done'; result: SyncResult };
@@ -87,6 +109,8 @@ export function runCatalogPass(
   signal: AbortSignal,
   identity: Pick<CatalogIdentity, 'token' | 'addSlot'>,
   adopt: (activate: () => Promise<Manifest>) => Promise<boolean>,
+  progress?: SyncCheckProgress,
+  submit?: (batch: Batch) => Promise<BatchProof>,
 ) {
   signal.throwIfAborted();
   const worker = new Worker(new URL('./cloud.worker.ts', import.meta.url), {
@@ -109,7 +133,8 @@ export function runCatalogPass(
       // committed. Stop the writer before the foreground reads its outcome.
       // Keep logout waiting until the editor has rebound or retired.
       if (installing) {
-        interrupted ??= Error(
+        interrupted ??= new CatalogSyncError(
+          catalogFailureCategory(error),
           'Interrupted catalog update. Check the saved generation.',
         );
         worker.terminate();
@@ -121,16 +146,20 @@ export function runCatalogPass(
       stopped = true;
       reject(error);
     }
-    const interruption = () =>
-      Error('Catalog sync was interrupted. Retry sync.');
+    const interruption = (category: SyncCheckFailure = 'worker') =>
+      new CatalogSyncError(
+        category,
+        'Catalog sync was interrupted. Retry sync.',
+      );
     const failure = () => fail(interruption());
+    const timeout = () => fail(interruption('timeout'));
     // Once the editor has granted a permit, finish rebinding before letting a
     // sign-out cancel the rest of this pass. No more credentials are granted.
     const abort = () => {
       if (!installing) fail(signal.reason);
     };
     signal.addEventListener('abort', abort, { once: true });
-    let timer = setTimeout(failure, 5 * 60 * 1000);
+    let timer = setTimeout(timeout, 5 * 60 * 1000);
     function dispose() {
       signal.removeEventListener('abort', abort);
       clearTimeout(timer);
@@ -157,7 +186,7 @@ export function runCatalogPass(
         installing = false;
         if (interrupted) throw interrupted;
         if (stopped) return;
-        if (!ok || !permitSent) throw interruption();
+        if (!ok || !permitSent) throw interruption('local-change');
         if (signal.aborted) return abort();
         send({ kind: 'installed' });
       } catch (error) {
@@ -174,6 +203,7 @@ export function runCatalogPass(
     worker.onmessageerror = failure;
     worker.onmessage = ({ data }: MessageEvent<WorkerReply>) => {
       if (stopped || interrupted) return;
+      if (data.kind === 'stage') return progress?.(data.stage);
       if (reconciled && data.kind !== 'done') return failure();
       switch (data.kind) {
         case 'token':
@@ -185,13 +215,26 @@ export function runCatalogPass(
             })
             .catch(fail);
           break;
+        case 'batch':
+          if (!submit || signal.aborted || !request.batchBase) return failure();
+          void submit(data.batch)
+            .then((proof) => {
+              if (!stopped && !signal.aborted) send({ kind: 'proof', proof });
+            })
+            .catch(fail);
+          break;
         case 'publish':
           void identity
             .addSlot(request.account, data.slot, signal)
             .then(() => {
               if (!stopped && !signal.aborted) send({ kind: 'published' });
             })
-            .catch(fail);
+            .catch((error) => {
+              if (error instanceof MaintenanceDraftChanged) {
+                if (!stopped && !signal.aborted)
+                  send({ kind: 'maintenance-refused' });
+              } else fail(error);
+            });
           break;
         case 'ready':
           void install().catch(fail);
@@ -205,7 +248,7 @@ export function runCatalogPass(
           // deadline and preserve the result even if the worker stops.
           reconciled = data.result;
           clearTimeout(timer);
-          timer = setTimeout(failure, catalogCleanupBudget + 500);
+          timer = setTimeout(timeout, catalogCleanupBudget + 500);
           break;
         case 'done':
           complete(reconciled ?? data.result);
@@ -217,13 +260,16 @@ export function runCatalogPass(
           fail(new CatalogConflict());
           break;
         case 'failed':
-          fail(refusal ? refusal.error : interruption());
+          fail(refusal ? refusal.error : interruption(data.category));
           break;
         default:
           failure();
       }
     };
     cleanup = dispose;
-    send({ kind: 'start', request });
+    send({
+      kind: 'start',
+      request: progress ? { ...request, trace: true } : request,
+    });
   }).finally(() => cleanup());
 }

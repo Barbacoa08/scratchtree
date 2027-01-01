@@ -2,6 +2,7 @@ import Dexie from 'dexie';
 import dexieCloud from 'dexie-cloud-addon';
 import type { UpgradeControl } from './cloud-activation';
 import type { Slot } from './cloud-dexie';
+import { CatalogSyncError } from './cloud-diagnostic-error';
 import { awaitCatalogSignal } from './cloud-http';
 import {
   catalogPublicationName,
@@ -12,13 +13,70 @@ import {
 // Only the login cache can renew. Leave enough time for the whole attempt.
 export const sdkRefreshWindow = 5 * 60_000;
 
-interface Publication {
+// Only a snapshot with no local writes is reusable. Its name is held
+// in memory for one login. A restarted editor never opens it.
+export class SnapshotCursor {
+  constructor(private readonly ttl?: number) {}
+  private timer?: ReturnType<typeof setTimeout>;
+  private saved?: {
+    name: string;
+    account: string;
+    token: string;
+    login: number;
+    expires: number;
+  };
+  take(account: string, token: string, login: number) {
+    const saved = this.saved;
+    if (
+      saved &&
+      saved.account === account &&
+      saved.token === token &&
+      saved.login === login &&
+      Date.now() < saved.expires
+    ) {
+      clearTimeout(this.timer);
+      this.saved = undefined;
+      return saved.name;
+    }
+    this.clear();
+  }
+  keep(name: string, account: string, token: string, login: number) {
+    this.clear();
+    const next = {
+      name,
+      account,
+      token,
+      login,
+      expires: Date.now() + (this.ttl ?? Infinity),
+    };
+    this.saved = next;
+    if (this.ttl !== undefined)
+      this.timer = setTimeout(() => {
+        if (this.saved === next) this.clear();
+      }, this.ttl);
+  }
+  clear() {
+    clearTimeout(this.timer);
+    const previous = this.saved;
+    this.saved = undefined;
+    if (previous) void Dexie.delete(previous.name).catch(() => {});
+  }
+}
+
+export interface Attempt {
   issuer: URL;
   account: string;
-  slot: Slot | UpgradeControl;
+  snapshots?: {
+    metadata: SnapshotCursor;
+    proof: SnapshotCursor;
+    login: number;
+  };
   credential: { token: string; expiresAt: number };
   signal: AbortSignal;
   check(): void;
+}
+interface Publication extends Attempt {
+  slot: Slot | UpgradeControl;
   beforeInsert?(signal: AbortSignal): Promise<void>;
 }
 
@@ -42,25 +100,70 @@ export function removePublicationCaches(issuer: URL, signal: AbortSignal) {
 
 /** Give the SDK one disposable insert. The scoped object read verifies it. */
 export function publishCatalogSlot(attempt: Publication) {
+  const { slot, beforeInsert } = attempt;
+  return withCatalogDatabase(attempt, 'slot', async (db, signal, current) => {
+    const cloud = db.cloud;
+    const table = db.table<Slot | UpgradeControl, string>('catalogSlots');
+    // The issuer lock owns this disposable database. Keep the unrelated
+    // editor read outside the SDK transaction, after its initial pull.
+    const prior = await table.get(slot.id);
+    current();
+    if (!prior) {
+      // The guard can record an irreversible local decision after its
+      // final checks. It cannot enqueue remote changes. Cancellation
+      // releases the issuer lock even when a peer cannot respond.
+      await beforeInsert?.(signal);
+      current();
+      await table.add(slot);
+    }
+    current();
+    await cloud.sync({ purpose: 'push', wait: true });
+    current();
+  });
+}
+
+// Every proof starts empty. Only the next writer can consume a previous
+// proof, after an incremental pull. A writer is always discarded.
+type Scope = 'slot' | 'metadata' | 'writer' | 'proof';
+export function withCatalogDatabase<T>(
+  attempt: Attempt,
+  scope: Scope,
+  use: (db: Dexie, signal: AbortSignal, current: () => void) => Promise<T>,
+) {
   return navigator.locks.request(
     lock(attempt.issuer),
     { signal: attempt.signal },
-    () => insertOnce(attempt),
+    () => openOnce(attempt, scope, use),
   );
 }
 
-async function insertOnce({
-  issuer,
-  account,
-  slot,
-  credential,
-  signal: owner,
-  check,
-  beforeInsert,
-}: Publication) {
+async function openOnce<T>(
+  { issuer, account, credential, signal: owner, check, snapshots }: Attempt,
+  scope: Scope,
+  use: (db: Dexie, signal: AbortSignal, current: () => void) => Promise<T>,
+) {
   owner.throwIfAborted();
   check();
-  const db = new Dexie(catalogPublicationName(issuer.hostname), {
+  const source =
+    scope === 'metadata'
+      ? snapshots?.metadata
+      : scope === 'writer'
+        ? snapshots?.proof
+        : undefined;
+  // Another tab can sweep a closed cursor. A cold open already pulls.
+  // Leave the expiry timer in place until the cancellable lookup succeeds.
+  let previous: string | undefined;
+  if (source && snapshots) {
+    const databases = await awaitCatalogSignal(owner, () =>
+      indexedDB.databases(),
+    );
+    owner.throwIfAborted();
+    check();
+    const name = source.take(account, credential.token, snapshots.login);
+    if (name && databases.some((db) => db.name === name)) previous = name;
+  }
+  let retained = false;
+  const db = new Dexie(previous ?? catalogPublicationName(issuer.hostname), {
     addons: [dexieCloud],
     autoOpen: false,
   });
@@ -69,7 +172,8 @@ async function insertOnce({
   const signal = AbortSignal.any([owner, failure.signal]);
   let subscription: { unsubscribe(): void } | undefined;
   let closed = false;
-  const unavailable = () => Error('Catalog publication was interrupted.');
+  const unavailable = () =>
+    new CatalogSyncError('unavailable', 'Catalog publication was interrupted.');
   function close() {
     if (closed) return;
     closed = true;
@@ -81,7 +185,11 @@ async function insertOnce({
   }
   signal.addEventListener('abort', close, { once: true });
   try {
-    db.version(1).stores({ catalogSlots: 'id' });
+    db.version(1).stores({
+      catalogSlots: 'id',
+      ...(scope !== 'slot' && { libraries: 'id' }),
+      ...((scope === 'writer' || scope === 'proof') && { catalogParts: 'id' }),
+    });
     cloud.configure({
       databaseUrl: issuer.origin,
       requireAuth: true,
@@ -93,6 +201,8 @@ async function insertOnce({
       disableEagerSync: true,
       unsyncedTables: ['members', 'roles', 'realms'],
       blobMode: 'lazy',
+      // Keep the existing base64 REST representation interoperable.
+      largeStringThreshold: Infinity,
       async fetchTokens() {
         current();
         if (credential.expiresAt <= Date.now() + sdkRefreshWindow)
@@ -108,12 +218,18 @@ async function insertOnce({
     });
     // The first failed fetch is exposed before the SDK's automatic retry.
     subscription = cloud.syncState.subscribe(({ phase }) => {
-      if (phase === 'error' || phase === 'offline')
-        failure.abort(unavailable());
+      if (phase === 'error') failure.abort(unavailable());
+      if (phase === 'offline') failure.abort(new CatalogSyncError('network'));
     });
-    await awaitCatalogSignal(signal, async () => {
+    return await awaitCatalogSignal(signal, async () => {
       await db.open();
       current();
+      if (previous) {
+        const user = cloud.currentUser.getValue();
+        if (!user.isLoggedIn || user.userId !== account) throw unavailable();
+        await cloud.sync({ purpose: 'pull', wait: true });
+        current();
+      }
       const user = cloud.currentUser.getValue();
       if (
         !user.isLoggedIn ||
@@ -121,22 +237,19 @@ async function insertOnce({
         cloud.syncState.getValue().phase !== 'in-sync'
       )
         throw unavailable();
-      const table = db.table<Slot | UpgradeControl, string>('catalogSlots');
-      // The issuer lock owns this disposable database. Keep the unrelated
-      // editor read outside the SDK transaction, after its initial pull.
-      const prior = await table.get(slot.id);
+      const result = await use(db, signal, current);
       current();
-      if (!prior) {
-        // The guard can record an irreversible local decision after its
-        // final checks. It cannot enqueue remote changes. Cancellation
-        // releases the issuer lock even when a peer cannot respond.
-        await beforeInsert?.(signal);
-        current();
-        await table.add(slot);
+      const keep =
+        scope === 'metadata'
+          ? snapshots?.metadata
+          : scope === 'proof'
+            ? snapshots?.proof
+            : undefined;
+      if (keep && snapshots) {
+        keep.keep(db.name, account, credential.token, snapshots.login);
+        retained = true;
       }
-      current();
-      await cloud.sync({ purpose: 'push', wait: true });
-      current();
+      return result;
     });
   } finally {
     signal.removeEventListener('abort', close);
@@ -144,6 +257,6 @@ async function insertOnce({
     close();
     // A cleanup error must not hide a successful insert from the verifier.
     // Both cold open and logout require a successful sweep before proceeding.
-    void Dexie.delete(db.name).catch(() => {});
+    if (!retained) void Dexie.delete(db.name).catch(() => {});
   }
 }

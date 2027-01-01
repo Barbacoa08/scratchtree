@@ -3,8 +3,8 @@ import { canonicalJson } from '../sync/intents';
 import { validateHead, type Head } from './cloud-protocol';
 import { check, fields } from './transfer-validation';
 
-// Slots are small immutable publication records. The SDK never syncs the
-// separately staged content objects through its publication schema.
+// Slots are small immutable publication records. Staged transfers publish
+// only a slot. Single-block replacements can include parts in the same write.
 export interface Slot {
   id: string;
   head: Head;

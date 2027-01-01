@@ -1,3 +1,4 @@
+import { snapshotReply } from '../fixtures/catalog-snapshot';
 import { randomUUID, verify } from 'node:crypto';
 import { readFile, writeFile, unlink } from 'node:fs/promises';
 import { expect, test, type Page } from '@playwright/test';
@@ -65,6 +66,11 @@ function trial(
     denied: 0,
     grants: 0,
     failNextSlot: false,
+    batchFault: undefined as 'corrupt-proof' | 'lost-reply' | undefined,
+    beforeCommit: undefined as (() => Promise<void>) | undefined,
+    warmChecks: 0,
+    contentPulls: [] as string[],
+
     losePartReply: false,
     beforePublisher: undefined as (() => Promise<void>) | undefined,
     serverOffset: 0,
@@ -288,7 +294,7 @@ function trial(
           }
           if (
             Object.keys(body.schema).some((k) =>
-              /notes|items|drafts|purges|catalogParts/.test(k),
+              /notes|items|drafts|purges/.test(k),
             )
           )
             unexpected.push('App tables in SDK sync');
@@ -302,29 +308,88 @@ function trial(
               return r.fulfill({ status: 503, headers, json: {} });
             }
           }
-          for (const change of body.changes ?? []) {
-            if (change.table !== 'catalogSlots' || !authorized)
-              throw Error('Unexpected SDK write');
-            for (const mut of change.muts) {
-              if (mut.type !== 'insert' || mut.userId !== account)
-                throw Error('Expected a scoped insertion');
-              for (const value of mut.values as Slot[]) {
-                if (frozen && /^[abcr]1-/.test(value.id)) {
-                  if (receipts.has(value.id)) throw Error('Duplicate control');
-                  if (renewed) control.renewedControls++;
-                  receipts.set(value.id, value);
-                } else if (!slots.has(value.id)) slots.set(value.id, value);
-                else if (frozen) unexpected.push('Duplicate upgrade slot');
+          const snapshot = body.schema?.libraries && body.schema?.catalogSlots;
+          if (snapshot && !authorized) throw Error('Unauthorized snapshot');
+          if (snapshot && body.changes?.length) control.uploadedParts++;
+          if (!snapshot)
+            for (const change of body.changes ?? []) {
+              if (change.table !== 'catalogSlots' || !authorized)
+                throw Error('Unexpected SDK write');
+              for (const mut of change.muts) {
+                if (mut.type !== 'insert' || mut.userId !== account)
+                  throw Error('Expected a scoped insertion');
+                for (const value of mut.values as Slot[]) {
+                  if (frozen && /^[abcr]1-/.test(value.id)) {
+                    if (receipts.has(value.id))
+                      throw Error('Duplicate control');
+                    if (renewed) control.renewedControls++;
+                    receipts.set(value.id, value);
+                  } else if (!slots.has(value.id)) slots.set(value.id, value);
+                  else if (frozen) unexpected.push('Duplicate upgrade slot');
+                }
               }
             }
+          const writing = snapshot && body.changes?.length;
+          if (writing && control.beforeCommit) {
+            const hook = control.beforeCommit;
+            control.beforeCommit = undefined;
+            await hook();
+          }
+          const incremental = snapshot && !writing && body.lastPull;
+          if (snapshot && !writing && body.schema.catalogParts)
+            control.contentPulls.push(
+              incremental?.serverRevision === String(slots.size + 1)
+                ? 'incremental'
+                : 'fresh',
+            );
+          if (
+            incremental &&
+            !body.schema.catalogParts &&
+            incremental.serverRevision === String(slots.size + 1)
+          )
+            control.warmChecks++;
+          const changes = snapshot
+            ? snapshotReply(
+                body,
+                account,
+                slots,
+                rows,
+                [...receipts.values()],
+                frozen
+                  ? [frozen.pointer, frozen.favorites]
+                  : control.legacy
+                    ? [{ id: [...slots.keys()][0]?.split('-')[1] }]
+                    : [],
+              )
+            : [];
+          if (writing && control.batchFault === 'lost-reply') {
+            control.batchFault = undefined;
+            return r.abort();
+          }
+          if (
+            snapshot &&
+            body.schema.catalogParts &&
+            !writing &&
+            control.batchFault === 'corrupt-proof' &&
+            slots.size === 2
+          ) {
+            control.batchFault = undefined;
+            const part = changes.find((c) => c.table === 'catalogParts')!
+              .muts[0].values[0];
+            Object.assign(part, { data: 'AAAA' });
           }
           return r.fulfill({
             headers,
             json: {
               dbId: 'fixture-db',
               schema: body.schema,
-              serverRevision: '1',
-              changes: [],
+              serverRevision: String(slots.size + 1),
+              changes:
+                incremental &&
+                incremental.serverRevision === String(slots.size + 1) &&
+                !control.legacy
+                  ? []
+                  : changes,
               realms: req.headers().authorization ? [subject] : [],
               inviteRealms: [],
             },
@@ -2584,6 +2649,319 @@ test('cloud-only migration admits two clean editors without local V8 state @nati
   } finally {
     await operator.close();
     await other.close();
+    cloud.close();
+  }
+});
+
+test('ordinary publication and checks stay bounded during a private checkpoint', async ({
+  page,
+  baseURL,
+}) => {
+  const cloud = trial(baseURL!);
+  const current = page.getByText('Up to date', { exact: true });
+  const composer = page.getByRole('textbox', { name: 'New note Markdown' });
+  const requests: string[] = [];
+  let unblock!: () => void;
+  const barrier = new Promise<void>((r) => (unblock = r));
+  try {
+    await cloud.install(page);
+    await save(page, 'First synthetic note');
+    await login(page);
+    await expect(current).toBeVisible({ timeout: 20000 });
+    await page.context().route('**/*', async (r) => {
+      const req = r.request(),
+        url = new URL(req.url());
+      if (url.origin !== baseURL && req.method() !== 'OPTIONS') {
+        requests.push(url.pathname.split('/')[1]);
+        if (requests.length === 2) await barrier;
+      }
+      await r.fallback();
+    });
+    await save(page, 'Another note');
+    await expect.poll(() => requests.length).toBeGreaterThanOrEqual(2);
+    await composer.fill('Private checkpoint');
+    await expect
+      .poll(() =>
+        page.evaluate(async () => {
+          const name = (await indexedDB.databases()).find((x) =>
+            x.name?.startsWith('scratchtree-synthetic-catalog-editor-'),
+          )?.name;
+          if (!name) return false;
+          return new Promise<boolean>((resolve, reject) => {
+            const open = indexedDB.open(name);
+            open.onerror = () => reject(open.error);
+            open.onsuccess = () => {
+              const db = open.result;
+              const get = db
+                .transaction('drafts')
+                .objectStore('drafts')
+                .getAll();
+              get.onsuccess = () =>
+                resolve(
+                  get.result.some((x) => x.markdown === 'Private checkpoint'),
+                );
+              get.onerror = () => reject(get.error);
+              db.close();
+            };
+          });
+        }),
+      )
+      .toBe(true);
+    unblock();
+    await expect(current).toBeVisible({ timeout: 20000 });
+    expect(cloud.history()).toHaveLength(2);
+    expect(requests).toHaveLength(4);
+    expect(cloud.partKeys()).toHaveLength(1);
+    for (let i = 0; i < 3; i++) {
+      if (i === 2) {
+        // Another tab's startup can sweep this closed metadata store.
+        await page.evaluate(async () => {
+          const cursors = (await indexedDB.databases()).filter(({ name }) =>
+            name?.startsWith('scratchtree-catalog-publication-'),
+          );
+          if (!cursors.length) throw Error('Expected a closed cursor');
+          for (const cursor of cursors) {
+            const deletion = indexedDB.deleteDatabase(cursor.name!);
+            await new Promise<void>((resolve, reject) => {
+              deletion.onsuccess = () => resolve();
+              deletion.onerror = () => reject(deletion.error);
+              deletion.onblocked = () => reject(Error('Cursor still open'));
+            });
+          }
+        });
+      }
+      const last = page.locator('.sync-confirmation time').first();
+      const before = await last.getAttribute('datetime');
+      expect(before).toBeTruthy();
+      requests.length = 0;
+      await page.evaluate(() => window.dispatchEvent(new Event('focus')));
+      await expect(last).not.toHaveAttribute('datetime', before!, {
+        timeout: 15000,
+      });
+      await expect(current).toBeVisible({ timeout: 15000 });
+      expect(requests).toHaveLength(2);
+    }
+    expect(cloud.control.warmChecks).toBe(1);
+    await expect(composer).toHaveText('Private checkpoint');
+    const shared = JSON.stringify(await cloud.readShared());
+    expect(shared).toContain('Another note');
+    expect(shared).not.toContain('Private checkpoint');
+    // The first save after eviction starts empty. The following save
+    // can use its proof for discovery, but still verifies in a fresh store.
+    for (const [index, text] of ['After sweep', 'Another save'].entries()) {
+      requests.length = 0;
+      await save(page, text);
+      await expect
+        .poll(() => cloud.history().length, { timeout: 15000 })
+        .toBe(3 + index);
+      await expect(current).toBeVisible({ timeout: 20000 });
+      expect(requests).toHaveLength(4);
+    }
+    expect(cloud.control.contentPulls).toEqual([
+      'fresh',
+      'fresh',
+      'fresh',
+      'fresh',
+      'incremental',
+      'fresh',
+    ]);
+    expect(JSON.stringify(await cloud.readShared())).not.toContain(
+      'Private checkpoint',
+    );
+    expect(cloud.unexpected).toEqual([]);
+    await button(page, 'Sign out').click();
+    await expect(button(page, 'Sign in')).toBeVisible({ timeout: 15000 });
+    expect(
+      await page.evaluate(async () =>
+        (await indexedDB.databases()).some((db) =>
+          db.name?.startsWith('scratchtree-catalog-publication-'),
+        ),
+      ),
+    ).toBe(false);
+  } finally {
+    unblock();
+    cloud.close();
+  }
+});
+
+for (const fault of ['lost-reply', 'corrupt-proof'] as const) {
+  test(
+    'an ordinary batch requires independent proof after ' + fault,
+    async ({ page, baseURL }) => {
+      const cloud = trial(baseURL!);
+      const current = page.getByText('Up to date', { exact: true });
+      try {
+        await cloud.install(page);
+        await save(page, 'Before batch');
+        await login(page);
+        await expect(current).toBeVisible({ timeout: 20000 });
+        cloud.control.batchFault = fault;
+        await save(page, 'After batch');
+        await expect(button(page, 'Retry sync')).toBeVisible({
+          timeout: 15000,
+        });
+        expect(cloud.control.batchFault).toBeUndefined();
+        expect(cloud.history()).toHaveLength(2);
+        await expect(saved(page, 'After batch')).toBeVisible();
+        await button(page, 'Retry sync').click();
+        await expect(current).toBeVisible({ timeout: 15000 });
+        expect(cloud.history()).toHaveLength(2);
+        expect(cloud.control.slotAttempts).toBe(2);
+        expect(JSON.stringify(await cloud.readShared())).toContain(
+          'After batch',
+        );
+        expect(cloud.unexpected).toEqual([]);
+      } finally {
+        cloud.close();
+      }
+    },
+  );
+}
+
+for (const conflicting of [true, false])
+  test(
+    'a losing ordinary batch protects the winner during ' +
+      (conflicting ? 'competing additions' : 'a separate edit'),
+    async ({ page, browser, baseURL }) => {
+      test.setTimeout(90000);
+      const cloud = trial(baseURL!);
+      const peer = await browser.newPage({ baseURL });
+      const confirmed = (p: Page) =>
+        expect(p.getByText('Up to date', { exact: true })).toBeVisible({
+          timeout: 20000,
+        });
+      try {
+        await cloud.install(page);
+        await cloud.install(peer);
+        await save(page, 'Common base');
+        await login(page);
+        await confirmed(page);
+        await login(peer);
+        await confirmed(peer);
+        cloud.control.beforeCommit = async () => {
+          if (conflicting) await save(peer, 'From peer');
+          else {
+            await saved(peer, 'Common base').dblclick();
+            const editor = peer.getByRole('textbox', { name: 'Edit Markdown' });
+            await editor.fill('From peer');
+            await editor.press('Enter');
+            await expect(saved(peer, 'From peer')).toBeVisible();
+          }
+          await expect
+            .poll(() => cloud.history().length, { timeout: 20000 })
+            .toBe(2);
+          await confirmed(peer);
+        };
+        await save(page, 'Local addition');
+        if (conflicting) {
+          await expect(
+            page.getByText(/Notes changed on both devices/),
+          ).toBeVisible({ timeout: 20000 });
+          await expect(saved(page, 'Local addition')).toBeVisible();
+          expect(cloud.history()).toHaveLength(2);
+          expect(cloud.partKeys()).toHaveLength(1);
+          expect(
+            (await cloud.readShared()).items.map((i) => i.markdown).sort(),
+          ).toEqual(['Common base', 'From peer']);
+          expect(cloud.unexpected).toEqual([]);
+          return;
+        }
+        await expect(saved(page, 'From peer')).toBeVisible({ timeout: 25000 });
+        await confirmed(page);
+        expect(cloud.control.beforeCommit).toBeUndefined();
+        expect(cloud.history()).toHaveLength(3);
+        expect(cloud.partKeys()).toHaveLength(1);
+        const shared = await cloud.readShared();
+        expect(shared.items.map((i) => i.markdown).sort()).toEqual([
+          'From peer',
+          'Local addition',
+        ]);
+        expect(cloud.unexpected).toEqual([]);
+      } finally {
+        await peer.close();
+        cloud.close();
+      }
+    },
+  );
+
+test('incoming work waits for live composer input at the adoption permit', async ({
+  page,
+  browser,
+  baseURL,
+}) => {
+  test.setTimeout(70000);
+  const cloud = trial(baseURL!);
+  const peer = await browser.newPage({ baseURL });
+  try {
+    await page.addInitScript(() => {
+      window.Worker = class extends Worker {
+        constructor(url: URL | string, options?: WorkerOptions) {
+          super(url, options);
+          this.addEventListener('message', (event) => {
+            if (
+              event.data?.kind !== 'ready' ||
+              sessionStorage.getItem('permit') !== 'armed'
+            )
+              return;
+            event.stopImmediatePropagation();
+            sessionStorage.setItem('permit', 'waiting');
+            window.addEventListener(
+              'input',
+              () => {
+                sessionStorage.setItem('permit', 'released');
+                queueMicrotask(() =>
+                  this.dispatchEvent(
+                    new MessageEvent('message', { data: event.data }),
+                  ),
+                );
+              },
+              { once: true },
+            );
+          });
+        }
+      };
+    });
+    await cloud.install(page);
+    await cloud.install(peer);
+    await save(page, 'Base note');
+    await login(page);
+    const confirmed = (p: Page) =>
+      expect(p.getByText('Up to date', { exact: true })).toBeVisible({
+        timeout: 18000,
+      });
+    await confirmed(page);
+    await login(peer);
+    await confirmed(peer);
+    await save(peer, 'Incoming note');
+    await confirmed(peer);
+    await page.evaluate(() => {
+      sessionStorage.setItem('permit', 'armed');
+      window.dispatchEvent(new Event('focus'));
+    });
+    await expect
+      .poll(() => page.evaluate(() => sessionStorage.getItem('permit')), {
+        timeout: 12000,
+      })
+      .toBe('waiting');
+    const composer = page.getByRole('textbox', { name: 'New note Markdown' });
+    await composer.fill('Still editing');
+    await expect
+      .poll(() => page.evaluate(() => sessionStorage.getItem('permit')))
+      .toBe('released');
+    const incoming = saved(page, 'Incoming note');
+    const retry = button(page, 'Retry sync');
+    await expect(incoming.or(retry)).toBeVisible({ timeout: 15000 });
+    await expect(retry).toHaveCount(0);
+    await confirmed(page);
+    await expect(incoming).toBeVisible();
+    await expect(composer).toHaveText('Still editing');
+    expect(JSON.stringify(await cloud.readShared())).not.toContain(
+      'Still editing',
+    );
+    expect(cloud.history()).toHaveLength(2);
+    expect(cloud.unexpected).toEqual([]);
+  } finally {
+    await peer.close();
     cloud.close();
   }
 });

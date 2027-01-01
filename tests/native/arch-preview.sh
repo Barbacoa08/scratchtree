@@ -46,10 +46,10 @@ copy_matches() {
 }
 
 expect_note() {
-  local expected=$1
+  local expected=$1 copy_key=${2:-c}
   xdotool key Escape
   for ((attempt = 0; attempt < 40; attempt++)); do
-    if copy_matches "$expected" Down c; then return 0; fi
+    if copy_matches "$expected" Down "$copy_key"; then return 0; fi
     sleep 0.25
   done
   echo 'Could not copy the expected saved Markdown.'
@@ -151,7 +151,8 @@ xdotool key ctrl+End
 xdotool type --clearmodifiers ' reopened'
 if [[ $phase == before-upgrade ]]; then
   xdotool key Return
-  expect_note "$note reopened"
+  # Enter can still be flushing the inline edit. A bare c would type into it.
+  expect_note "$note reopened" ctrl+c
   echo 'Leaving separate unfinished Markdown in the composer before closing.'
   xdotool key --delay 150 space
   xdotool type --clearmodifiers "$draft_heading"

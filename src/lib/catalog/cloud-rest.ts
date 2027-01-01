@@ -26,6 +26,7 @@ import {
   CATALOG_HTTP_TIMEOUT,
 } from './cloud-http';
 import { check } from './transfer-validation';
+import { CatalogSyncError } from './cloud-diagnostic-error';
 
 export class LegacyLibraryPresent extends Error {
   constructor() {
@@ -43,12 +44,16 @@ interface Access {
   signal: AbortSignal;
   add: (slot: Slot) => Promise<void>;
   request?: typeof fetch;
+  snapshot?: (
+    table: 'catalogSlots' | 'catalogParts' | 'libraries',
+    id: string,
+  ) => Promise<unknown>;
   station?: CatalogDatabase;
   // Operator-only readback under both leases, before deciding whether to
   // release the staged profiles. Never used by the editor or its worker.
   allowPendingActivation?: true;
 }
-function base64(bytes: Uint8Array) {
+export function base64(bytes: Uint8Array) {
   check(bytes.length > 0 && bytes.length <= CHUNK_BYTES);
   let text = '';
   for (let i = 0; i < bytes.length; i += 16384)
@@ -99,13 +104,34 @@ export function catalogStorage(access: Access): CatalogStorage & {
       ...(cleanup ? [cleanup] : []),
       AbortSignal.timeout(CATALOG_HTTP_TIMEOUT),
     ]);
+    if (access.snapshot) {
+      check(method === 'GET' && !cleanup);
+      const row = await awaitCatalogSignal(signal, () =>
+        access.snapshot!(table, key),
+      );
+      if (row === undefined) return null;
+      if (table !== 'catalogParts')
+        check(
+          new TextEncoder().encode(JSON.stringify(row)).length <=
+            CATALOG_SLOT_BYTES,
+        );
+      return privateCatalogRow(row, key, account);
+    }
     const endpoint =
       url + '/my/' + table + (method === 'POST' ? '' : '/' + key);
+    function assertOk(status: number) {
+      if (status === 200) return;
+      if (status === 401) throw new CatalogSyncError('sign-in');
+      if (status === 403) throw new CatalogSyncError('denied');
+      if (status === 429 || status >= 500)
+        throw new CatalogSyncError('unavailable');
+      throw new CatalogSyncError('invalid-response');
+    }
     async function send(force: boolean) {
       const credential = await awaitCatalogSignal(signal, () =>
         cleanup ? access.cleanupToken?.() : token(force),
       );
-      check(catalogToken(credential));
+      if (!catalogToken(credential)) throw new CatalogSyncError('sign-in');
       return awaitCatalogSignal(signal, () =>
         request(endpoint, {
           method,
@@ -122,7 +148,10 @@ export function catalogStorage(access: Access): CatalogStorage & {
             ? JSON.stringify([{ id: key, data: base64(bytes) }])
             : undefined,
         }),
-      );
+      ).catch(() => {
+        signal.throwIfAborted();
+        throw new CatalogSyncError('network');
+      });
     }
     let res = await send(false);
     // One explicit authentication rejection can be retried within the
@@ -147,10 +176,10 @@ export function catalogStorage(access: Access): CatalogStorage & {
       if (res.status === 404 && method !== 'POST') return null;
       if (method === 'HEAD') {
         if ([405, 501].includes(res.status)) return null;
-        check(res.status === 200);
+        assertOk(res.status);
         return Number(res.headers.get('content-length'));
       }
-      check(res.status === 200);
+      assertOk(res.status);
       if (method !== 'GET') return null;
       const raw = await readCatalogBody(
         res,
@@ -169,6 +198,14 @@ export function catalogStorage(access: Access): CatalogStorage & {
           throw new LegacyLibraryPresent();
         throw failure;
       }
+    } catch (error) {
+      signal.throwIfAborted();
+      if (
+        error instanceof CatalogSyncError ||
+        error instanceof LegacyLibraryPresent
+      )
+        throw error;
+      throw new CatalogSyncError('invalid-response');
     } finally {
       if (res.body && !res.bodyUsed) void res.body.cancel().catch(() => {});
     }
@@ -270,17 +307,22 @@ export function catalogStorage(access: Access): CatalogStorage & {
     async read(key) {
       const result = await call('catalogParts', key, 'GET');
       if (result === null) return null;
-      check(typeof result === 'object');
-      check(
-        typeof result.data === 'string' &&
-          result.data.length <= 4 * Math.ceil(CHUNK_BYTES / 3),
-      );
-      const value = atob(result.data);
-      check(
-        value.length > 0 &&
-          value.length <= CHUNK_BYTES &&
-          btoa(value) === result.data,
-      );
+      let value: string;
+      try {
+        check(typeof result === 'object');
+        check(
+          typeof result.data === 'string' &&
+            result.data.length <= 4 * Math.ceil(CHUNK_BYTES / 3),
+        );
+        value = atob(result.data);
+        check(
+          value.length > 0 &&
+            value.length <= CHUNK_BYTES &&
+            btoa(value) === result.data,
+        );
+      } catch {
+        throw new CatalogSyncError('invalid-response');
+      }
       const bytes = new Uint8Array(value.length);
       for (let i = 0; i < bytes.length; i++) bytes[i] = value.charCodeAt(i);
       return bytes;

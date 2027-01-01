@@ -153,7 +153,7 @@ describe('incoming Catalog Trash purge', () => {
         {
           shared: purged,
           items: empty(),
-          drafts: empty(),
+          drafts: empty,
           recovery,
           undoDeleteIds: [],
         },

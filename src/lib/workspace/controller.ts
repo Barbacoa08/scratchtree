@@ -3463,6 +3463,7 @@ export class WorkspaceController {
     activate: () => Promise<WorkspaceSnapshot | null>,
     options?: {
       removed?: () => string[];
+      pendingComposer?: () => void;
       // A retention receipt changes no surviving source or draft.
       preserveSurvivors?: boolean;
       pendingBinding?: () =>
@@ -3480,7 +3481,6 @@ export class WorkspaceController {
         !this.state.loaded ||
         this.state.operation ||
         this.state.pendingCaptures.length ||
-        this.dirty.size ||
         this.keyboardReorder ||
         this.state.preview ||
         this.pendingRemoteOrigin ||
@@ -3500,6 +3500,18 @@ export class WorkspaceController {
           this.pendingMoveReads)
       )
         return false;
+      // Only an uncheckpointed composer can request a later admission.
+      // Save failures and dirty edits to existing notes stay actionable.
+      const editing = () => {
+        if (!this.dirty.size) return false;
+        if (
+          !this.state.error &&
+          [...this.dirty].every((key) => composeOwner(key))
+        )
+          options?.pendingComposer?.();
+        return true;
+      };
+      if (editing()) return false;
       const live = !!options?.preserveSurvivors;
       this.liveCleanup = live;
       this.patch({ operation: live ? 'save' : 'restore' });
@@ -3509,8 +3521,8 @@ export class WorkspaceController {
         if (
           this.disposed ||
           this.composing ||
-          this.dirty.size ||
-          this.state.pendingCaptures.length
+          this.state.pendingCaptures.length ||
+          editing()
         )
           return false;
         // Once a generation has committed, a retry can only finish that

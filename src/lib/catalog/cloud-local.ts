@@ -7,11 +7,15 @@ import { draftStillApplies, mergeInitialLibraries } from '../sync/rejoin';
 import { LIMITS, type CatalogDatabase, type Manifest } from './database';
 import { reclaimInterruptedTransfers, stageLibrary } from './transfer';
 import { validatedRecords } from './transfer-stream';
-import { check, MAX_METADATA } from './transfer-validation';
+import {
+  check,
+  MAX_METADATA,
+  validateCatalogDraft,
+} from './transfer-validation';
 import {
   activeCatalog,
-  equal,
   replaceLedger,
+  sameSavedCatalog,
   updateLedger,
   type Ledger,
 } from './cloud-journal';
@@ -23,7 +27,6 @@ import {
 
 interface LocalView {
   shared: SharedCatalog;
-  draftKeys: string[];
   recovery: RecoveryRecord[];
   held: Set<string>;
 }
@@ -53,11 +56,10 @@ export async function readLocal(
   const currentPurges = new Set(reductions?.current.purges.map((p) => p.id));
   const local: LocalView = {
     shared: { items: [], purges: [], ...(m.groups && { groups: m.groups }) },
-    draftKeys: [],
     recovery: [],
     held: new Set(),
   };
-  for await (const row of validatedRecords(db, m).rows) {
+  for await (const row of validatedRecords(db, m, 'saved').rows) {
     switch (row[0]) {
       case 'item': {
         const item = row[1];
@@ -85,16 +87,25 @@ export async function readLocal(
       case 'purge':
         local.shared.purges.push({ id: row[1], purgedAt: row[2] });
         break;
-      case 'draft':
-        local.draftKeys.push(row[1].key);
-        break;
       case 'recovery':
         local.recovery.push(row[1]);
         break;
     }
   }
-  check(equal(await activeCatalog(db), m), 'Notes changed during sync.');
+  check(
+    sameSavedCatalog(m, await activeCatalog(db)),
+    'Notes changed during sync.',
+  );
   return local;
+}
+
+export async function readDraftKeys(db: CatalogDatabase, m: Manifest) {
+  const keys = await db.drafts.where('epoch').equals(m.epoch).primaryKeys();
+  check(keys.length === m.drafts, 'Incomplete catalog drafts.');
+  return keys.map(([epoch, key]) => {
+    check(epoch === m.epoch && typeof key === 'string');
+    return key;
+  });
 }
 
 async function* withHeldSources(
@@ -207,15 +218,23 @@ export async function adoptRemote(
       });
     }
   }
-  async function* drafts(): AsyncGenerator<Draft> {
-    for (let start = 0; start < local.draftKeys.length; start += 16) {
-      const keys = local.draftKeys.slice(start, start + 16);
+  const sourceRecovery = recovery.length;
+  const sourceBytes = retainedBytes;
+  async function* drafts(current: Manifest): AsyncGenerator<Draft> {
+    // A newer checkpoint invalidates only the draft partition.
+    recovery.length = sourceRecovery;
+    retainedBytes = sourceBytes;
+    const keys = await readDraftKeys(db, current);
+    let size = 0;
+    for (let start = 0; start < keys.length; start += 16) {
+      const page = keys.slice(start, start + 16);
       const checkpoints = await db.drafts.bulkGet(
-        keys.map((key) => [m.epoch, key]),
+        page.map((key) => [m.epoch, key]),
       );
       for (const [i, row] of checkpoints.entries()) {
-        check(row && row.epoch === m.epoch && row.key === keys[i]);
+        check(row && row.epoch === m.epoch && row.key === page[i]);
         const { epoch, ...draft } = row;
+        size += validateCatalogDraft(draft, (id) => before.has(id));
         if (draftStillApplies(draft.key, before, after)) yield draft;
         else {
           retain({
@@ -230,6 +249,7 @@ export async function adoptRemote(
         }
       }
     }
+    check(size === current.draftBytes, 'Incomplete catalog drafts.');
   }
   const undoDeleteIds = m.undoDeleteIds.filter((id) => {
     const previous = before.get(id),
@@ -244,6 +264,7 @@ export async function adoptRemote(
     );
   });
   let accepted: Ledger | undefined;
+  let installed: Manifest | undefined;
   const activate = async (next: Manifest) => {
     signal.throwIfAborted();
     check(!accepted);
@@ -252,6 +273,7 @@ export async function adoptRemote(
       proposal: head,
       bytes,
     });
+    installed = next;
   };
   if (link?.baseline) {
     await adopt(
@@ -262,7 +284,7 @@ export async function adoptRemote(
         {
           shared: merged,
           items: withHeldSources(db, m, merged, held),
-          drafts: drafts(),
+          drafts,
           recovery,
           undoDeleteIds,
         },
@@ -274,7 +296,7 @@ export async function adoptRemote(
     // StageLibrary captures recovery before it begins reading. Finish the
     // draft partition first, without retaining every private draft body.
     const keep: string[] = [];
-    for await (const d of drafts()) keep.push(d.key);
+    for await (const d of drafts(m)) keep.push(d.key);
     async function* retained() {
       for (let start = 0; start < keep.length; start += 16) {
         const rows = await db.drafts.bulkGet(
@@ -302,6 +324,6 @@ export async function adoptRemote(
       adopt,
     );
   }
-  check(accepted, 'Remote activation did not finish.');
-  return accepted;
+  check(accepted && installed, 'Remote activation did not finish.');
+  return { link: accepted, installed };
 }

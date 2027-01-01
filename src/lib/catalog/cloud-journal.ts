@@ -47,6 +47,22 @@ const part = (p: Proposal, i: number) => key + ':' + p.id + ':' + i;
 export const equal = (a: unknown, b: unknown) =>
   canonicalJson(a) === canonicalJson(b);
 
+// Local commands advance sequence. Incoming writes advance incomingRevision.
+// Check the other manifest fields as well, allowing only draft accounting
+// to move without either saved-content marker.
+export function sameSavedCatalog(expected: Manifest, active: Manifest) {
+  return active.revision > expected.revision
+    ? equal(active, {
+        ...expected,
+        revision: active.revision,
+        drafts: active.drafts,
+        draftBytes: active.draftBytes,
+      })
+    : equal(active, expected);
+}
+
+export class MaintenanceDraftChanged extends Error {}
+
 export function segment(bytes: Uint8Array, index: number, p?: Proposal) {
   return p
     ? bytes.subarray(partStart(p, index), partEnd(p, index))
@@ -291,9 +307,17 @@ export function saveLedger(
   return db.transaction('rw', [db.manifest, db.holds], async () => {
     const active = await activeCatalog(db);
     check(
-      equal(active, expected) && after.epoch === active.epoch,
+      sameSavedCatalog(expected, active) && after.epoch === active.epoch,
       'Local notes changed.',
     );
+    if (after.maintenanceRevision !== undefined && !equal(active, expected)) {
+      check(
+        equal(before, await readLedger(db, after.account, active)),
+        'The sync session changed.',
+      );
+      signal.throwIfAborted();
+      throw new MaintenanceDraftChanged();
+    }
     await replaceLedger(db, before, after, signal, write, cancellation);
   });
 }

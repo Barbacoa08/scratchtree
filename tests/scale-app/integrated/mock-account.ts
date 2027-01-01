@@ -1,3 +1,4 @@
+import { snapshotReply } from '../../fixtures/catalog-snapshot.ts';
 import type { Page, Route } from '@playwright/test';
 import type { Slot } from '../../../src/lib/catalog/cloud-dexie';
 import { accountOrigin, issuer } from './build.ts';
@@ -104,25 +105,32 @@ export function mockAccount(origin: string, enabled: boolean) {
         }
         if (url.pathname === '/sync') {
           counts.sync++;
-          for (const change of body.changes ?? []) {
-            if (change.table !== 'catalogSlots' || !authorized)
-              throw Error('Unexpected mock sync write.');
-            for (const mut of change.muts) {
-              if (mut.type !== 'insert' || mut.userId !== user)
-                throw Error('Expected a scoped slot insertion.');
-              for (const slot of mut.values as Slot[]) {
-                if (!slots.has(slot.id)) {
-                  slots.set(slot.id, slot);
-                  counts.slotWrites++;
+          const snapshot = body.schema?.libraries && body.schema?.catalogSlots;
+          if (snapshot && !authorized) throw Error('Unauthorized snapshot');
+          if (snapshot && body.changes?.length) {
+            counts.slotWrites++;
+            counts.partWrites++;
+          }
+          if (!snapshot)
+            for (const change of body.changes ?? []) {
+              if (change.table !== 'catalogSlots' || !authorized)
+                throw Error('Unexpected mock sync write.');
+              for (const mut of change.muts) {
+                if (mut.type !== 'insert' || mut.userId !== user)
+                  throw Error('Expected a scoped slot insertion.');
+                for (const slot of mut.values as Slot[]) {
+                  if (!slots.has(slot.id)) {
+                    slots.set(slot.id, slot);
+                    counts.slotWrites++;
+                  }
                 }
               }
             }
-          }
           return reply({
             dbId: 'fixture-db',
             schema: body.schema,
             serverRevision: '1',
-            changes: [],
+            changes: snapshot ? snapshotReply(body, user, slots, rows) : [],
             realms: authorized ? [user] : [],
             inviteRealms: [],
           });

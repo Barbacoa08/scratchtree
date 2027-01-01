@@ -1,6 +1,13 @@
 import { observeMacAutomaticUpdates } from '../../src/lib/platform/desktop-update-policy';
 import { afterEach, beforeEach, expect, test, vi } from 'vitest';
 import { attachCatalogAccount } from '../../src/lib/catalog/cloud-account';
+import { CatalogSyncError } from '../../src/lib/catalog/cloud-diagnostic-error';
+import { attachment } from '../../src/lib/diagnostics/model';
+import {
+  detachDiagnostics,
+  diagnostics,
+} from '../../src/lib/diagnostics/runtime';
+import type { SyncCheckProgress } from '../../src/lib/diagnostics/sync-check';
 import type { CatalogIdentity } from '../../src/lib/catalog/cloud-identity';
 import type { CatalogDatabase, Manifest } from '../../src/lib/catalog/database';
 import type { Head } from '../../src/lib/catalog/cloud-protocol';
@@ -18,6 +25,7 @@ const mocks = vi.hoisted(() => ({
       signal: AbortSignal,
       identity: CatalogIdentity,
       adopt: (activate: () => Promise<Manifest>) => Promise<boolean>,
+      progress?: SyncCheckProgress,
     ) => Promise<SyncResult>
   >(),
   head: vi.fn<() => Promise<Head | null>>(),
@@ -840,6 +848,56 @@ test('a renewal outage keeps local saves and suppresses cloud traffic until a la
   expect(mocks.pass).toHaveBeenCalledTimes(2);
   expect(editor.state.state).toBe('up-to-date');
   editor.close();
+});
+
+test('Catalog attempts annotate only the selected troubleshooting timeline with a safe phase and cause', async () => {
+  const values = new Map<string, string>();
+  vi.stubGlobal('localStorage', {
+    getItem: (key: string) => values.get(key) ?? null,
+    setItem: (key: string, value: string) => values.set(key, value),
+    removeItem: (key: string) => values.delete(key),
+  });
+  const f = fixture();
+  const editor = await f.open();
+  const d = diagnostics();
+  try {
+    await editor.signIn();
+    expect(mocks.pass.mock.calls[0][4]).toBeUndefined();
+    expect(d.sessions).toEqual([]);
+
+    d.start();
+    const privateValue = 'raw upstream message with account and note data';
+    mocks.pass.mockImplementationOnce(
+      async (_request, _signal, _identity, _adopt, progress) => {
+        progress?.('publication');
+        throw new CatalogSyncError('network', privateValue);
+      },
+    );
+    f.save();
+    await advance(350);
+    expect(editor.state.issue).toBe('syncFailed');
+    await advance(30_000);
+    expect(editor.state.state).toBe('up-to-date');
+    d.stop();
+
+    const report = attachment('troubleshooting.json', d.sessions[0].events);
+    expect(JSON.parse(report.text)).toMatchObject([
+      {
+        result: 'Sync check failed · Publishing changes · Connection failed',
+        sync: {
+          outcome: 'failed',
+          failure: { stage: 'publication', category: 'network' },
+        },
+      },
+      { result: 'Sync check confirmed', sync: { outcome: 'confirmed' } },
+    ]);
+    expect(report.text).not.toContain(privateValue);
+    expect(report.text).not.toContain(account);
+    expect(report.text).not.toContain(f.info.epoch);
+  } finally {
+    detachDiagnostics();
+    editor.close();
+  }
 });
 
 test('an expiring grant cuts off credentials and prevents a late pass from confirming', async () => {
