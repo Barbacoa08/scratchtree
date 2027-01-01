@@ -88,6 +88,17 @@
     if (dismissal && !dismissed) dismissal = undefined;
   });
 
+  const tone = $derived(
+    stage === 'near'
+      ? 'warning'
+      : stage === 'full' || stage === 'paused' || stage === 'waiting'
+        ? 'urgent'
+        : 'info',
+  );
+  export function indicator() {
+    if (message && !dismissed) return { tone, title: message[0] };
+  }
+
   let card = $state<HTMLElement>();
   // A confirmation can remove the focused action while Help stays open.
   $effect.pre(() => {
@@ -103,8 +114,8 @@
   <section
     aria-label="Sync storage"
     bind:this={card}
-    class:near={stage === 'near'}
-    class:urgent={stage === 'full' || stage === 'paused' || stage === 'waiting'}
+    class:near={tone === 'warning'}
+    class:urgent={tone === 'urgent'}
   >
     <div role="status">
       <strong>{message[0]}</strong>

@@ -363,3 +363,125 @@ test('Help groups library actions, tracks sign-in and returns focus if the panel
   await page.keyboard.press('Escape');
   await expect(b('Show Help & support')).toBeFocused();
 });
+
+test('Help shows one severity dot for the current notice, including while closed', async ({
+  page,
+}) => {
+  await page.goto('/?fixture&authFixture');
+  const toggle = page.getByRole('button', {
+    name: /^(Show|Hide) Help & support$/,
+  });
+  await toggle.waitFor();
+  const box = await toggle.boundingBox();
+  const dot = () =>
+    toggle.evaluate((button) => {
+      const style = getComputedStyle(button, '::after');
+      return style.content === 'none' ? null : style.backgroundColor;
+    });
+  const darkColors = {
+    info: 'rgb(146, 202, 255)',
+    warning: 'rgb(255, 196, 97)',
+    urgent: 'rgb(255, 137, 130)',
+  };
+  await measure(page, 27_999_999, 27_999_999);
+  await expect.poll(dot).toBeNull();
+  for (const [amount, label, tone] of [
+    [28_000_000, 'Approaching 32 MB', 'info'],
+    [32_000_000, 'Using extra storage', 'info'],
+    [35_000_000, 'Almost full', 'warning'],
+    [36_000_000, 'Storage full', 'urgent'],
+    [36_000_001, 'Sync paused', 'urgent'],
+    [34_000_000, 'Waiting for sync', 'urgent'],
+  ] as const) {
+    await measure(
+      page,
+      amount,
+      amount === 34_000_000 ? 36_000_000 : Math.min(amount, 36_000_000),
+    );
+    await expect(toggle).toHaveAccessibleDescription(new RegExp(label));
+    await expect(toggle).toHaveAttribute(
+      'title',
+      'Show Help & support · Sync storage — ' + label,
+    );
+    await expect(toggle).toHaveAttribute('data-indicator', tone);
+    await expect.poll(dot).toBe(darkColors[tone]);
+    expect(await toggle.boundingBox()).toEqual(box);
+    await toggle.click();
+    await expect(notice(page)).toContainText(label);
+    await expect(toggle).toHaveAttribute(
+      'title',
+      'Hide Help & support · Sync storage — ' + label,
+    );
+    await expect(toggle).toHaveAttribute('data-indicator', tone);
+    await page.getByRole('button', { name: 'Dismiss storage message' }).click();
+    await expect(toggle).toBeFocused();
+    await expect.poll(dot).toBeNull();
+    await expect(toggle).toHaveAttribute('title', 'Hide Help & support');
+    await expect(toggle).not.toHaveAttribute('aria-describedby');
+    await toggle.click();
+    await expect.poll(dot).toBeNull();
+  }
+  await measure(page, 35_000_000, 35_000_000);
+  await expect(toggle).toHaveAccessibleDescription(/Almost full/);
+  await page.evaluate(() =>
+    (window as any).authUiFixture.setAuth({
+      phase: 'signed-out',
+      authenticated: false,
+    }),
+  );
+  await expect.poll(dot).toBeNull();
+});
+
+test('a storage warning takes priority over the running troubleshooting dot', async ({
+  page,
+}) => {
+  await page.goto('/?fixture&authFixture');
+  const toggle = page.getByRole('button', {
+    name: /^(Show|Hide) Help & support$/,
+  });
+  await toggle.click();
+  await page.getByRole('button', { name: 'Start troubleshooting' }).click();
+  await toggle.click();
+  await measure(page, 36_000_000, 36_000_000);
+  await expect(toggle).toHaveAttribute('data-indicator', 'urgent');
+  await expect(toggle).toHaveAccessibleDescription(/Storage full/);
+  await expect(toggle).toHaveAccessibleDescription(
+    /Troubleshooting in progress/,
+  );
+  await toggle.click();
+  await page.getByRole('button', { name: 'Dismiss storage message' }).click();
+  await expect(toggle).toHaveAttribute('data-indicator', 'info');
+  await expect(toggle).toHaveAccessibleDescription(
+    'Troubleshooting in progress',
+  );
+  await page.getByRole('button', { name: 'Stop', exact: true }).click();
+  await expect(toggle).not.toHaveAttribute('data-indicator', /.+/);
+});
+
+test('the Help dot prioritizes a diagnostic save alert, alone or with a warning', async ({
+  page,
+}) => {
+  await page.addInitScript(() => {
+    const remove = Storage.prototype.removeItem;
+    Storage.prototype.removeItem = function (key) {
+      if (key === 'scratchtree.preview.client-errors.v1')
+        throw new Error('Synthetic storage failure');
+      remove.call(this, key);
+    };
+  });
+  await page.goto('/?fixture&authFixture');
+  const toggle = page.getByRole('button', { name: 'Show Help & support' });
+  await expect(toggle).toHaveAccessibleDescription(
+    /couldn’t save diagnostic history/,
+  );
+  await expect(toggle).toHaveAttribute('data-indicator', 'urgent');
+  await measure(page, 35_000_000, 35_000_000);
+  await expect(toggle).toHaveAccessibleDescription(
+    /couldn’t save diagnostic history.*Almost full/,
+  );
+  await expect(toggle).toHaveAttribute('data-indicator', 'urgent');
+  await toggle.click();
+  await expect(
+    page.locator('#workspace-help').getByRole('alert'),
+  ).toContainText('couldn’t save diagnostic history');
+});
