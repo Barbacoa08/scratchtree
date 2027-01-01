@@ -1,0 +1,185 @@
+import assert from 'node:assert/strict';
+import type { Route } from '@playwright/test';
+import { issuer } from '../integrated/build.ts';
+import { mockAccount } from '../integrated/mock-account.ts';
+
+interface Row {
+  id: string;
+  owner?: string;
+  realmId: string;
+  publication?: string;
+  data?: string;
+  head?: { revision: number };
+}
+interface Mutation {
+  txid: string;
+  userId: string;
+  type: 'insert' | 'upsert' | 'delete';
+  keys: string[];
+  values?: Row[];
+}
+interface Change {
+  table: string;
+  muts: Mutation[];
+}
+interface Request {
+  schema?: Record<string, unknown>;
+  lastPull?: { serverRevision: string };
+  changes?: Change[];
+}
+
+// The loopback fixture models only the SDK calls exercised here. It keeps
+// submitted mutations for fault injection, never as application history.
+export function provider(origin: string) {
+  let offset = 0;
+  const account = mockAccount(origin, true, () => Date.now() + offset);
+  const commits: Change[][] = [];
+  const refused: number[] = [];
+  const requests: string[] = [];
+  const user = 'fixture-user';
+  let drop = false;
+  let corrupt = false;
+  let damagedCache = false;
+  async function route(r: Route) {
+    const req = r.request();
+    const url = new URL(req.url());
+    if (req.method() !== 'OPTIONS' && url.origin !== origin)
+      requests.push(url.pathname.split('/').slice(0, 3).join('/'));
+    if (
+      req.method() === 'GET' &&
+      url.origin === issuer &&
+      url.pathname.startsWith('/my/')
+    ) {
+      assert.equal(req.headers().authorization, 'Bearer fixture-bearer');
+      const [, , table, key] = url.pathname.split('/');
+      const current = new Map<string, Row>();
+      for (const entry of commits.flat()) {
+        if (entry.table !== table) continue;
+        for (const op of entry.muts) {
+          for (const row of op.values ?? []) current.set(row.id, row);
+          if (op.type === 'delete')
+            for (const id of op.keys) current.delete(id);
+        }
+      }
+      const headers = {
+        'Access-Control-Allow-Origin': origin,
+        'Access-Control-Allow-Credentials': 'true',
+      };
+      if (
+        (table === 'catalogSlots' ||
+          (table === 'catalogParts' && key?.endsWith('-tip'))) &&
+        key
+      )
+        return r.fulfill({
+          headers,
+          json: current.get(key) ?? {},
+          status: current.has(key) ? 200 : 404,
+        });
+      assert(
+        table === 'catalogParts' && !key && url.searchParams.has('publication'),
+      );
+      const result = structuredClone(
+        [...current.values()].filter(
+          (row) => row.publication === url.searchParams.get('publication'),
+        ),
+      );
+      if (corrupt && result.length) {
+        result[0].data = 'null';
+        corrupt = false;
+      }
+      return r.fulfill({ headers, json: result });
+    }
+    if (
+      url.origin !== issuer ||
+      url.pathname !== '/sync' ||
+      req.method() !== 'POST'
+    )
+      return account.route(r);
+    const body: Request = req.postDataJSON();
+    if (!body.schema?.catalogParts) return account.route(r);
+    assert.equal(req.headers().authorization, 'Bearer fixture-bearer');
+    const since = Number(body.lastPull?.serverRevision ?? 0);
+    assert(
+      Number.isSafeInteger(since) && since >= 0 && since <= commits.length,
+    );
+    const changes = commits.slice(since).flat();
+    const writes = body.changes ?? [];
+    if (writes.length) {
+      const ops = writes.flatMap(({ table, muts }) =>
+        muts.map((op) => ({ ...op, table })),
+      );
+      const guards = ops.filter((op) => op.table === 'catalogSlots');
+      assert.equal(guards.length, 1);
+      const guard = guards[0];
+      assert(
+        guard.txid && guard.type === 'insert' && guard.values?.length === 1,
+      );
+      const revision = guard.values[0].head?.revision;
+      assert(revision && revision <= commits.length + 1);
+      assert(guard.values[0].id.endsWith('-' + revision));
+      for (const op of ops) {
+        assert(op.txid === guard.txid && op.userId === user);
+        assert(
+          op === guard ||
+            (op.table === 'catalogParts' &&
+              ['upsert', 'delete'].includes(op.type)),
+        );
+        for (const row of op.values ?? [])
+          assert(row.realmId === user && (!row.owner || row.owner === user));
+      }
+      if (revision === commits.length + 1)
+        commits.push(structuredClone(writes));
+      else refused.push(revision);
+      if (drop) {
+        drop = false;
+        return r.abort();
+      }
+    }
+    const result = structuredClone(changes);
+    for (const { muts, table } of result)
+      for (const mut of muts) {
+        if (mut.values) {
+          mut.keys = mut.values.map((row) => row.id);
+          mut.type = 'upsert';
+          if (damagedCache && table === 'catalogParts' && mut.values.length) {
+            mut.values[0].data = 'null';
+            damagedCache = false;
+          }
+        }
+      }
+    return r.fulfill({
+      headers: {
+        'Access-Control-Allow-Origin': origin,
+        'Access-Control-Allow-Credentials': 'true',
+      },
+      json: {
+        dbId: 'fixture-db',
+        schema: body.schema,
+        serverRevision: String(commits.length),
+        changes: result,
+        realms: [user],
+        inviteRealms: [],
+      },
+    });
+  }
+  return {
+    route,
+    commits,
+    refused,
+    requests,
+    blocked: account.blocked,
+    advanceDays: (days: number) => {
+      offset += days * 86400000;
+    },
+    counts: account.counts,
+    dropReply: () => {
+      drop = true;
+    },
+    damageColdCache: () => {
+      damagedCache = true;
+    },
+    corruptRead: () => {
+      corrupt = true;
+    },
+  };
+}

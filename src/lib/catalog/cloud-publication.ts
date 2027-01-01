@@ -122,13 +122,27 @@ export function publishCatalogSlot(attempt: Publication) {
   });
 }
 
-// Every proof starts empty. Only the next writer can consume a previous
-// proof, after an incremental pull. A writer is always discarded.
-type Scope = 'slot' | 'metadata' | 'writer' | 'proof';
+// In the block protocol each proof starts empty. The next writer can take
+// that replica after a pull, and its writes are always discarded.
+// Record readers keep an independent read-only cursor. Only a record
+// commit can defer its pull, and failures discard its local queue.
+type Scope =
+  | 'slot'
+  | 'metadata'
+  | 'writer'
+  | 'proof'
+  | 'records-reader'
+  | 'records-writer'
+  | 'records-commit';
 export function withCatalogDatabase<T>(
   attempt: Attempt,
   scope: Scope,
-  use: (db: Dexie, signal: AbortSignal, current: () => void) => Promise<T>,
+  use: (
+    db: Dexie,
+    signal: AbortSignal,
+    current: () => void,
+    warm: boolean,
+  ) => Promise<T>,
 ) {
   return navigator.locks.request(
     lock(attempt.issuer),
@@ -140,16 +154,28 @@ export function withCatalogDatabase<T>(
 async function openOnce<T>(
   { issuer, account, credential, signal: owner, check, snapshots }: Attempt,
   scope: Scope,
-  use: (db: Dexie, signal: AbortSignal, current: () => void) => Promise<T>,
+  use: (
+    db: Dexie,
+    signal: AbortSignal,
+    current: () => void,
+    warm: boolean,
+  ) => Promise<T>,
 ) {
   owner.throwIfAborted();
   check();
+  const replica =
+    scope === 'records-reader'
+      ? snapshots?.proof
+      : scope === 'records-writer' || scope === 'records-commit'
+        ? snapshots?.metadata
+        : undefined;
   const source =
-    scope === 'metadata'
+    replica ??
+    (scope === 'metadata'
       ? snapshots?.metadata
       : scope === 'writer'
         ? snapshots?.proof
-        : undefined;
+        : undefined);
   // Another tab can sweep a closed cursor. A cold open already pulls.
   // Leave the expiry timer in place until the cancellable lookup succeeds.
   let previous: string | undefined;
@@ -188,7 +214,9 @@ async function openOnce<T>(
     db.version(1).stores({
       catalogSlots: 'id',
       ...(scope !== 'slot' && { libraries: 'id' }),
-      ...((scope === 'writer' || scope === 'proof') && { catalogParts: 'id' }),
+      ...((replica || scope === 'writer' || scope === 'proof') && {
+        catalogParts: 'id',
+      }),
     });
     cloud.configure({
       databaseUrl: issuer.origin,
@@ -224,27 +252,30 @@ async function openOnce<T>(
     return await awaitCatalogSignal(signal, async () => {
       await db.open();
       current();
+      const warmWriter = previous && scope === 'records-commit';
       if (previous) {
         const user = cloud.currentUser.getValue();
         if (!user.isLoggedIn || user.userId !== account) throw unavailable();
-        await cloud.sync({ purpose: 'pull', wait: true });
+        if (!warmWriter) await cloud.sync({ purpose: 'pull', wait: true });
         current();
       }
       const user = cloud.currentUser.getValue();
       if (
         !user.isLoggedIn ||
         user.userId !== account ||
-        cloud.syncState.getValue().phase !== 'in-sync'
+        (cloud.syncState.getValue().phase !== 'in-sync' &&
+          !(warmWriter && cloud.syncState.getValue().phase === 'initial'))
       )
         throw unavailable();
-      const result = await use(db, signal, current);
+      const result = await use(db, signal, current, !!warmWriter);
       current();
       const keep =
-        scope === 'metadata'
+        replica ??
+        (scope === 'metadata'
           ? snapshots?.metadata
           : scope === 'proof'
             ? snapshots?.proof
-            : undefined;
+            : undefined);
       if (keep && snapshots) {
         keep.keep(db.name, account, credential.token, snapshots.login);
         retained = true;

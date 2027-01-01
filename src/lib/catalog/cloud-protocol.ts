@@ -42,6 +42,9 @@ export interface CatalogPort {
     proposal: Proposal,
     sourceBytes?: number,
     beforeInsert?: () => Promise<void>,
+    // A record transport can compare the two verified journal views. A
+    // resumed proposal may have no prior view and must use full discovery.
+    frozen?: { data: SharedCatalog; bytes: Uint8Array; prior?: SharedCatalog },
   ): Promise<PublishResult>;
   // Resolve an exact cancelled upload without inserting a slot. Return the
   // next part to retry, or null when the publication outcome settles the record.

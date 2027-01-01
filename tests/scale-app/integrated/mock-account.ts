@@ -7,7 +7,7 @@ const user = 'fixture-user';
 const email = 'fixture@example.test';
 const token = 'fixture-bearer';
 
-export function mockAccount(origin: string, enabled: boolean) {
+export function mockAccount(origin: string, enabled: boolean, now = Date.now) {
   const rows = new Map<string, Record<string, unknown>>();
   const slots = new Map<string, Slot>();
   const blocked: string[] = [];
@@ -46,7 +46,7 @@ export function mockAccount(origin: string, enabled: boolean) {
         retainUntil: null,
         automaticUpdates: true,
         version: 1,
-        serverTime: new Date().toISOString(),
+        serverTime: new Date(now()).toISOString(),
       });
     }
     if (url.origin === issuer) {

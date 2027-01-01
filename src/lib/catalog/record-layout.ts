@@ -161,6 +161,15 @@ export function encodeRows(
   data: SharedCatalog,
   prior?: RecordRows,
 ) {
+  return encodeSelection(library, data, prior);
+}
+
+function encodeSelection(
+  library: string,
+  data: SharedCatalog,
+  prior?: RecordRows,
+  sources?: ReadonlySet<string>,
+) {
   validateShared(data, library);
   const { items, purges, ...header } = data;
   const rows: RecordRows = new Map();
@@ -188,7 +197,8 @@ export function encodeRows(
       }),
     );
     priorSibling.set(key, item);
-    writeSource(rows, prefix + 'text-' + id + '-', markdown, prior);
+    if (!sources || sources.has(id))
+      writeSource(rows, prefix + 'text-' + id + '-', markdown, prior);
   }
   for (const [key, index] of gaps)
     rows.set(prefix + 'gaps-' + key, canonicalJson(index));
@@ -272,4 +282,43 @@ export function decodeRows(library: string, rows: RecordRows): SharedCatalog {
   data.purges.sort(byId);
   validateShared(data, library);
   return data;
+}
+
+// Only the exact confirmed baseline can supply the unchanged sources.
+// For each changed or deleted note, verify its physical page chain against
+// that baseline before reusing page numbers or computing any removals.
+export async function recordDelta(
+  library: string,
+  before: SharedCatalog,
+  after: SharedCatalog,
+  load: (prefix: string) => Promise<RecordRows>,
+): Promise<RecordChanges> {
+  const changed = new Set<string>();
+  const prior = new Map(before.items.map((x) => [x.id, x.markdown]));
+  const next = new Map(after.items.map((x) => [x.id, x.markdown]));
+  for (const id of [...prior.keys(), ...next.keys()])
+    if (prior.get(id) !== next.get(id)) changed.add(id);
+  const old = encodeSelection(library, before, undefined, new Set());
+  for (const id of changed) {
+    if (!prior.has(id)) continue;
+    const key = recordPrefix(library) + 'text-' + id + '-';
+    const loaded = await load(key);
+    const used = new Set<string>();
+    const source = pages(loaded, key, used)
+      .map((p) => p.text)
+      .join('');
+    check(source === prior.get(id) && used.size === loaded.size);
+    for (const [k, v] of loaded) old.set(k, v);
+  }
+  const result = encodeSelection(library, after, old, changed);
+  for (const id of changed)
+    if (next.has(id)) {
+      const key = recordPrefix(library) + 'text-' + id + '-';
+      check(
+        pages(result, key)
+          .map((p) => p.text)
+          .join('') === next.get(id),
+      );
+    }
+  return changedRows(old, result);
 }

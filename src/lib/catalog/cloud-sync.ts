@@ -39,6 +39,7 @@ import { retireAbandonedUploads } from './cloud-abandoned';
 import { mergeIncomingShared, safeReductions } from './cloud-merge';
 
 interface Options {
+  mergeIncoming?: typeof mergeIncomingShared;
   checked?: Head;
   batch?: { base: Head; submit: (batch: Batch) => Promise<BatchProof> };
   expectedEpoch?: string;
@@ -85,6 +86,7 @@ async function send(
   signal: AbortSignal,
   confirmedBaseline = false,
   batch?: Options['batch'],
+  prior?: SharedCatalog,
 ): Promise<SyncResult> {
   const p = link.pending!;
   const { data, bytes } = await stored(db, p);
@@ -124,7 +126,12 @@ async function send(
         bytes,
       });
       result = proof;
-    } else result = await port.publish(p, sourceBytes, beforeInsert);
+    } else
+      result = await port.publish(p, sourceBytes, beforeInsert, {
+        data,
+        bytes,
+        prior,
+      });
   } catch (error) {
     if (!(error instanceof MaintenanceDraftChanged) || !beforeInsert)
       throw error;
@@ -403,7 +410,7 @@ async function reconcile(
       if (!equal(options.consent, review)) return { status: 'merge', review };
       candidate = firstJoin(local.shared, shared, library);
     } else if (base) {
-      const incoming = mergeIncomingShared(
+      const incoming = (options.mergeIncoming ?? mergeIncomingShared)(
         base,
         local.shared,
         shared,
@@ -537,7 +544,7 @@ async function reconcile(
   check(validateShared(candidate, library) <= ALLOWANCE);
   const next = updateLedger(account, m, head, frozen.proposal, replacing);
   await saveLedger(db, m, link, next, signal, frozen);
-  return send(db, m, next, port, head, signal, false, batch);
+  return send(db, m, next, port, head, signal, false, batch, wire?.data);
 }
 
 // Each pass publishes at most one immutable revision. A retry can advance a
