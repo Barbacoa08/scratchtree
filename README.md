@@ -33,7 +33,9 @@ The [web editor](https://app.scratchtree.barbajoe.tech/) runs in a regular Chrom
 
 Use **Export backup**, then **Download backup**, to save a separate JSON Lines file. **Restore backup** previews the file before replacing your notes. While signed in, restoring a backup can replace the shared library across all synced devices, including the web editor. Clearing site data can remove notes and cached app files.
 
-**Returning from an older web editor?** Keep the original browser profile intact. Close all old tabs and installed copies. An older offline app can reopen before the new files arrive. Repairing app files does not transfer notes. Follow the [upgrade guidance](#upgrading-to-080) before using a fresh profile.
+**Updating from 0.8.0?** Finish saving, export a backup, and choose **Check for updates**, then **Apply update**. Keep using the same browser profile.
+
+**Returning from 0.7.1 or earlier?** Keep the original browser profile intact. Close all old tabs and installed copies. An older offline app can reopen before the new files arrive. Repairing app files does not transfer notes. Follow the [upgrade guidance](#upgrading-to-080) before using a fresh profile.
 
 ## Download and install
 
@@ -41,7 +43,11 @@ Use **Export backup**, then **Download backup**, to save a separate JSON Lines f
 
 **Scratchtree alpha:** the application has its own name, native identity, note-tree terminology, and backup format. The Mac app keeps running when its window closes and returns through Command+Tab or the Dock.
 
+**Updating from 0.8.0 to 0.8.1?** Finish saving, export a backup, and update normally. Keep your current profile and sign-in. No transfer is needed.
+
 #### Upgrading to 0.8.0
+
+These transfer instructions apply when moving from 0.7.1 or earlier to 0.8.0 or later.
 
 The direct-download Mac app and web editor use a new storage format called Catalog. Installing the app or updating its files does not convert an earlier library. Before upgrading, finish saving on every device, export a complete backup from the older version, and preserve any drafts and recovery copies on each device. Keep your previous installer, original profiles, and original backups until you have verified the new copy. For the local-only alpha.5, follow the [separate transfer procedure](#transfer-from-alpha5).
 
@@ -53,9 +59,9 @@ A clean profile means a fresh browser profile on the web or a separate macOS use
 
 #### Install on Apple Silicon
 
-[Download Scratchtree v0.8.0 for Apple Silicon](https://github.com/Barbacoa08/scratchtree/releases/download/v0.8.0/Scratchtree_0.8.0_aarch64.dmg) · [SHA-256 checksum](https://github.com/Barbacoa08/scratchtree/releases/download/v0.8.0/SHA256SUMS.txt) · [Release notes](https://github.com/Barbacoa08/scratchtree/releases/tag/v0.8.0)
+[Download Scratchtree v0.8.1 for Apple Silicon](https://github.com/Barbacoa08/scratchtree/releases/download/v0.8.1/Scratchtree_0.8.1_aarch64.dmg) · [SHA-256 checksum](https://github.com/Barbacoa08/scratchtree/releases/download/v0.8.1/SHA256SUMS.txt) · [Release notes](https://github.com/Barbacoa08/scratchtree/releases/tag/v0.8.1)
 
-1. If you have an existing library, complete the [upgrade preparations](#upgrading-to-080) before replacing the app. Quit all older copies.
+1. If you use 0.8.0, finish saving and export a backup. Keep your current profile. If you have notes in 0.7.1 or earlier, complete the [transfer preparations](#upgrading-to-080) before replacing the app. Quit Scratchtree before installing.
 2. Open the downloaded DMG. If Finder does not open the mounted Scratchtree volume, select it under **Locations**. Drag Scratchtree to Applications, or use Command+C to copy Scratchtree from the mounted volume, open Applications with Shift+Command+A, and paste with Command+V. Replace the existing app if prompted. Your app data is stored separately from the app.
 3. Open Scratchtree from Applications. The linked DMG is Developer ID-signed and notarized. If macOS asks you to confirm that you want to open an app downloaded from the internet, click **Open**.
 
@@ -66,7 +72,7 @@ _Scratchtree 0.3.4 installer in Finder._
 Save the checksum file beside the DMG and verify the Mac entry in that folder.
 
 ```sh
-dmg='Scratchtree_0.8.0_aarch64.dmg'
+dmg='Scratchtree_0.8.1_aarch64.dmg'
 checksum=$(awk -v dmg="$dmg" '$2 == dmg { print }' SHA256SUMS.txt) &&
   test -n "$checksum" &&
   printf '%s\n' "$checksum" | shasum -a 256 -c -
@@ -74,11 +80,11 @@ checksum=$(awk -v dmg="$dmg" '$2 == dmg { print }' SHA256SUMS.txt) &&
 
 Scratchtree 0.3.2 introduced in-app updates for Mac. For 0.3.1 or earlier, follow the same upgrade preparations before using the DMG. In builds with **Scratchtree → Check for Updates…**, anyone can check manually. In local-only mode, Scratchtree contacts the update server only when you request a check. A newer release appears as **Update available** in the sidebar. The update check sends no notes or account data, and you choose when to install.
 
-In 0.8.0, automatic checks require sync to be on and paid or lifetime access to be verified. During a trial, use **Check for Updates…** to check manually. Signing out stops automatic checks. Closing and reopening the window keeps the same workspace running.
+In 0.8.1, automatic checks require sync to be on and paid or lifetime access to be verified. During a trial, use **Check for Updates…** to check manually. Signing out stops automatic checks. Closing and reopening the window keeps the same workspace running.
 
 ### Arch Linux x86_64 Preview
 
-[Download Scratchtree v0.8.0 for Arch Linux x86_64](https://github.com/Barbacoa08/scratchtree/releases/download/v0.8.0/scratchtree-preview-0.8.0-1-x86_64.pkg.tar.zst) · [Installation and checksum verification](docs/ARCH-PREVIEW.md) · [Set up updates through pacman](docs/ARCH-PREVIEW.md#signed-repository-setup). The app uses Ctrl for the Command shortcuts described below. Closing the Linux window saves pending work and exits when the save succeeds.
+[Download Scratchtree v0.8.1 for Arch Linux x86_64](https://github.com/Barbacoa08/scratchtree/releases/download/v0.8.1/scratchtree-preview-0.8.1-1-x86_64.pkg.tar.zst) · [Installation and checksum verification](docs/ARCH-PREVIEW.md) · [Set up updates through pacman](docs/ARCH-PREVIEW.md#signed-repository-setup). The app uses Ctrl for the Command shortcuts described below. Closing the Linux window saves pending work and exits when the save succeeds.
 
 The native smoke test covers local editing and persistence under virtual X11 with Arch WebKitGTK. Separate CI runs use disposable signing keys to verify released-package upgrades and confirm that local notes and drafts survive. Linux Wayland, native backup dialogs, and account synchronization remain outside the current test coverage. [Arch CI coverage](docs/ARCH-PREVIEW.md#what-ci-verifies)
 
@@ -87,7 +93,7 @@ The native smoke test covers local editing and persistence under virtual X11 wit
 The BackupV7 converter is a separate maintainer-assisted tool, not part of the app or a public download. Arrange a private conversion with the maintainer before importing an alpha.5 backup. Do not attach notes or backups to public GitHub issues. Keep using the previous installer until the transfer is arranged.
 
 1. Export a BackupV7 from the old app. Keep each Mac’s export unchanged and retain the [alpha.5 recovery installer](https://github.com/Barbacoa08/scratchtree/releases/tag/v0.1.0-alpha.5). Convert a copy through the private transfer process and validate the resulting BackupV8 before importing it.
-2. Open 0.8.0 in a clean profile after arranging the transfer. Stay signed out while restoring the converted backup.
+2. Open 0.8.1 in a clean profile after arranging the transfer. Stay signed out while restoring the converted backup.
 3. Choose **Restore backup**, select the converted BackupV8, review the counts, and confirm only if the local destination can be replaced.
 4. Check the notes and export a fresh backup before signing in. Keep the original export and recovery installer until both the transfer and the second-Mac copy are verified. Drafts, ordered deletion IDs, and recovery import only on this Mac. Workspace Undo and Redo start empty.
 
