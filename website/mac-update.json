@@ -1,10 +1,10 @@
 {
-  "version": "0.8.0",
-  "notes": "Choose Later until you have a backup and a clean profile ready. Scratchtree 0.8.0 uses a new storage format. Installing the update does not transfer your notes. If you have ever synced, wait until the maintainer has verified your transfer before installing. Keep your old profile intact.",
+  "version": "0.8.1",
+  "notes": "Using 0.7.1 or earlier? Choose Later and arrange a backup and transfer before installing. From 0.8.0, update normally. This patch simplifies backup controls, moves storage and account settings into Help & support, and improves the Mac installer.",
   "platforms": {
     "darwin-aarch64": {
-      "url": "https://github.com/Barbacoa08/scratchtree/releases/download/v0.8.0/Scratchtree-0.8.0-aarch64.app.tar.gz",
-      "signature": "dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIHRhdXJpIHNlY3JldCBrZXkKUlVUaW83ZFZDaDRveExPK1M0WUsxQ294ZWV2QlVLandNWWxyMHBwMW51YUFZekFkVkgxSmk1OXpWemVrenFVYk05M0J2a2VUV1ZqeGdBcjRaUkYvOFlsNGRxU3Y1TTBOT3drPQp0cnVzdGVkIGNvbW1lbnQ6IHRpbWVzdGFtcDoxNzk4NzQyNTA3CWZpbGU6U2NyYXRjaHRyZWUtMC44LjAtYWFyY2g2NC5hcHAudGFyLmd6CXZlcnNpb246MC44LjAKYmZhdlBZUWdTeWFHMnFScDVvVlZqZ2UwMHA3N1VYaFU2L2JpbmFINlZybXpuSTMyWHZ0Vmtqb0xJZURLVlNNeDAya2VTMW9MRmxXUVh2UDJoMVFTQlE9PQo="
+      "url": "https://github.com/Barbacoa08/scratchtree/releases/download/v0.8.1/Scratchtree-0.8.1-aarch64.app.tar.gz",
+      "signature": "dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIHRhdXJpIHNlY3JldCBrZXkKUlVUaW83ZFZDaDRveE5lVVdqTEg5VGJEdDFhYStGbjZvcU01L0VwZ2Z6ZUpoc2FJTVBEdDlNZkplNzNaREZmaUhFaDQzNjlyQ2h3RHVLUEYxL05HWnF5cVlJcW1QeFFGSndZPQp0cnVzdGVkIGNvbW1lbnQ6IHRpbWVzdGFtcDoxNzk4NzY5MDk4CWZpbGU6U2NyYXRjaHRyZWUtMC44LjEtYWFyY2g2NC5hcHAudGFyLmd6CXZlcnNpb246MC44LjEKZGhZdDRQZmpBRUJJNkxMSGM4b1lMS2VSUDlPTkY5S0ZPWnMzTHRhVEZEVEF5Y2VwZ1pXa2E0dWJqK1pUc3hxYlYwa0hKVENpUlk3S1U1UEdSYVdtQ1E9PQo="
     }
   }
 }
