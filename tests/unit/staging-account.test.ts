@@ -311,3 +311,49 @@ it('requires positive writer agreement before production catalog access', async 
   ).resolves.toMatchObject(grant);
   expect(request.mock.calls.at(-1)?.[1]?.body).toBe('{}');
 });
+
+it('stops record sync when the account service has not switched writers', async () => {
+  for (const endpoint of [
+    'https://scratchtree-sync-account.netlify.app',
+    'https://catalog.invalid',
+  ]) {
+    const request = vi.fn<typeof fetch>(async () =>
+      Response.json({ ...grant, syncFormat: 'catalog-v1' }),
+    );
+    const client = createStagingAccount(endpoint, request, 'catalog-v2');
+    await expect(client.status(identity)).rejects.toThrow(/verified/);
+    await expect(client.resumeSetup(identity)).rejects.toThrow(/verified/);
+    request.mockImplementation(async () =>
+      Response.json({ ...grant, syncFormat: 'catalog-v2' }),
+    );
+    await expect(client.status(identity, true)).resolves.toMatchObject(grant);
+    expect(
+      request.mock.calls.map(([, init]) => JSON.parse(String(init?.body))),
+    ).toEqual([
+      { syncFormat: 'catalog-v2' },
+      { syncFormat: 'catalog-v2' },
+      { syncFormat: 'catalog-v2', refreshSubscription: true },
+    ]);
+  }
+});
+
+it('requires a record grant on readiness without changing the proof body', async () => {
+  const proof = {
+    libraryId: 'library',
+    epoch: 'epoch',
+    catalog: { version: 2, library: 'shared', revision: 1 },
+  };
+  const request = vi.fn<typeof fetch>(async () => Response.json(grant));
+  const client = createStagingAccount(endpoint, request, 'catalog-v2');
+  await expect(client.ready(identity, proof)).rejects.toThrow(/verified/);
+  request.mockImplementation(async () =>
+    Response.json({ ...grant, syncFormat: 'catalog-v1' }),
+  );
+  await expect(client.ready(identity, proof)).rejects.toThrow(/verified/);
+  request.mockImplementation(async () =>
+    Response.json({ ...grant, syncFormat: 'catalog-v2' }),
+  );
+  await expect(client.ready(identity, proof)).resolves.toMatchObject(grant);
+  for (const [, init] of request.mock.calls)
+    expect(JSON.parse(String(init?.body))).toEqual(proof);
+});
