@@ -37,6 +37,7 @@ test('local writes pass the sync allowance, survive reopening, and remain export
   const button = (name: string) =>
     page.getByRole('button', { name, exact: true });
   const dialog = page.getByRole('dialog', { name: 'View Storage' });
+  await button('Show Help & support').click();
   await button('View Storage').click();
   await expect(dialog).toContainText('36 MB including 1 MB in Trash');
   await expect(dialog).not.toContainText('Free up');
@@ -126,6 +127,7 @@ test('reloading after durable input protection and before local commit retains t
       .getByRole('region', { name: 'Note stream' })
       .locator('[data-entry-id]'),
   ).toHaveCount(0);
+  await button('Show Help & support').click();
   await button('View Storage').click();
   await expect(
     page.getByRole('dialog', { name: 'View Storage' }),
@@ -177,6 +179,7 @@ for (const mib of [100, 1024]) {
       await expect(
         page.getByRole('region', { name: 'Note stream' }),
       ).toContainText('Notebook 00', { timeout: 90000 });
+      await page.getByRole('button', { name: 'Show Help & support' }).click();
       const trigger = page.getByRole('button', { name: 'View Storage' });
       await trigger.click();
       const dialog = page.getByRole('dialog', { name: 'View Storage' });
@@ -212,6 +215,11 @@ test('separate interrupted work remains downloadable after opening and reloading
   const exportWork = page.getByRole('button', {
     name: 'Export interrupted work',
   });
+  const restore = page.getByRole('button', {
+    name: 'Restore backup',
+    exact: true,
+  });
+  await restore.click();
   await expect(exportWork).toHaveAccessibleDescription(
     /stored separately on this device/,
   );
@@ -225,6 +233,7 @@ test('separate interrupted work remains downloadable after opening and reloading
   });
   await expect(backup).toBeVisible({ timeout: 20000 });
   const url = await backup.getAttribute('href');
+  await restore.click();
   await exportWork.press('Enter');
   await expect(
     page
@@ -236,6 +245,7 @@ test('separate interrupted work remains downloadable after opening and reloading
     page.waitForEvent('download'),
     link.click(),
   ]);
+  await page.keyboard.press('Escape');
   await expect(backup).toHaveAttribute('href', url!);
   const [ordinary] = await Promise.all([
     page.waitForEvent('download'),

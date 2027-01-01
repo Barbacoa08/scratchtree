@@ -215,6 +215,16 @@ export function catalogFiles(
     active();
     const owner = generation;
     const request = ++discovery;
+    try {
+      await readCopies(owner, request);
+    } catch (error) {
+      if (disposed || owner !== generation || request !== discovery) return;
+      publish({ ...current, previousCheck: 'failed' });
+      throw error;
+    }
+  }
+
+  async function readCopies(owner: number, request: number) {
     await discoverInterrupted();
     if (disposed || owner !== generation || request !== discovery) return;
     const { copies, cleanupPending } = await retirementStatus(db, profile);
@@ -228,6 +238,7 @@ export function catalogFiles(
       !cleanupPending && copies.length > 1 ? copies.at(-1) : undefined;
     publish({
       ...current,
+      previousCheck: undefined,
       hasPreviousNotes: !!copies.length,
       replacement: notice && {
         conflict: notice.conflict,
@@ -377,7 +388,11 @@ export function catalogFiles(
         // from the old generation before exposing any replacement controls.
         generation++;
         staged = preview = undefined;
-        publish({ download: null, hasPreviousNotes: false });
+        publish({
+          download: null,
+          hasPreviousNotes: false,
+          previousCheck: 'pending',
+        });
       }
       bound = session;
       return {

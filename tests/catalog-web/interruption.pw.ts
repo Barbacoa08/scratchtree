@@ -12,6 +12,11 @@ import { join } from 'node:path';
 const button = (p: Page, name: string) =>
   p.getByRole('button', { name, exact: true });
 async function download(p: Page, previous = false) {
+  if (previous) {
+    const restore = button(p, 'Restore backup');
+    await expect(restore).toHaveAttribute('aria-haspopup', 'dialog');
+    await restore.click();
+  }
   await button(
     p,
     previous ? 'Prepare previous notes' : 'Export backup',

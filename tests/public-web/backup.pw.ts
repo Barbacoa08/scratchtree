@@ -36,9 +36,19 @@ test('restore and offline backup preserve the exact portable library', async ({
   ).toBeAttached();
 
   await page.reload();
-  await expect(
-    page.getByRole('link', { name: 'Download previous notes' }),
-  ).toBeVisible();
+  const restore = page.getByRole('button', {
+    name: 'Restore backup',
+    exact: true,
+  });
+  await expect(restore).toHaveAttribute('aria-haspopup', 'dialog');
+  const previous = page.getByRole('link', { name: 'Download previous notes' });
+  await expect(previous).toHaveCount(0);
+  await restore.press('Enter');
+  const dialog = page.getByRole('dialog', { name: 'Restore backup' });
+  await expect(previous).toBeVisible();
+  await page.keyboard.press('Escape');
+  await expect(dialog).toHaveCount(0);
+  await expect(restore).toBeFocused();
   await page.getByRole('button', { name: 'Export backup' }).click();
   const pending = page.waitForEvent('download');
   await page.getByRole('link', { name: 'Download backup' }).click();
@@ -51,6 +61,9 @@ test('restore and offline backup preserve the exact portable library', async ({
     expect.arrayContaining(original.device.drafts),
   );
   expect(restored.device.undoDeleteIds).toEqual(original.device.undoDeleteIds);
+  await restore.click();
+  await dialog.getByRole('button', { name: 'Prepare previous notes' }).click();
+  await expect(previous).toBeVisible();
 });
 
 test('restore preview shows the retention policy before replacing old Trash', async ({

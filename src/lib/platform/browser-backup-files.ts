@@ -17,6 +17,8 @@ export interface BrowserBackupState {
   retryInterruptedCheck?: () => Promise<void>;
   exportInterrupted?: () => Promise<string | null>;
   hasPreviousNotes: boolean;
+  /** Replacement discovery must distinguish unverified copies from an empty list. */
+  previousCheck?: 'pending' | 'failed';
   cleanupPending?: boolean;
   replacement?: { conflict: boolean; dismiss(): Promise<void> };
   oldest?: {

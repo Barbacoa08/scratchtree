@@ -443,10 +443,12 @@ async function quotaTrial(
     .then((r) => r.json());
   await openEditor(page, origin, release.release);
   const dialog = page.getByRole('dialog', { name: 'View Storage' });
+  if (!synced) await button(page, 'Show Help & support').click();
   await button(page, 'View Storage').click();
   await expect(dialog).toContainText('36 MB including 1 MB in Trash');
   await expect(dialog).not.toContainText('Free up');
   await button(page, 'Close').click();
+  if (!synced) await button(page, 'Hide Help & support').click();
   if (synced) {
     await signIn(page);
     await expect
@@ -469,9 +471,11 @@ async function quotaTrial(
   await card.waitFor();
   const id = await card.getAttribute('data-entry-id');
   if (!id) throw Error('No acknowledged overage capture.');
+  if (!synced) await button(page, 'Show Help & support').click();
   await button(page, 'View Storage').click();
   await expect(dialog).toContainText('Free up at least 7 bytes');
   await button(page, 'Close').click();
+  if (!synced) await button(page, 'Hide Help & support').click();
   if (synced) {
     await pauseVisible(page);
     if (mock.head()?.bytes !== 36_000_000)

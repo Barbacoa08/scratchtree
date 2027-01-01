@@ -393,6 +393,8 @@
   let helpOpen = $state(false);
   let troubleshooting = $state(false);
   let helpToggle = $state<HTMLButtonElement>();
+  let storageView = $state<StorageView>();
+  let accountView = $state<StagingAccount>();
   let diagnosticsPanel = $state<DiagnosticsPanel>();
   let panelMedia: MediaQueryList;
   function savePanels() {
@@ -1545,7 +1547,8 @@
     (!!billing || catalogBuild) && authState.phase === 'syncing',
   );
   let diagnosticsOpen = $state(false);
-  let workspaceModal = $derived(
+  let backupRestoreOpen = $state(false);
+  let otherWorkspaceModal = $derived(
     diagnosticsOpen ||
       storageOpen ||
       !!overflow ||
@@ -1558,12 +1561,15 @@
       authState.phase === 'signing-out' ||
       recoveryModal,
   );
+  let workspaceModal = $derived(otherWorkspaceModal || backupRestoreOpen);
   let modal = $derived(desktopUpdateOpen || workspaceModal);
-  let operationBlocked = $derived(
+  let backupActionsBlocked = $derived(
     webSuspended ||
       (viewState.operation !== null && viewState.operation !== 'save') ||
-      modal,
+      desktopUpdateOpen ||
+      otherWorkspaceModal,
   );
+  let operationBlocked = $derived(backupActionsBlocked || backupRestoreOpen);
   $effect(() => {
     onDesktopUpdateWorkspace?.({
       ready: viewState.loaded,
@@ -4123,7 +4129,8 @@
           >
           {#if browserBackup || desktopCatalogFiles}<BrowserBackupActions
               backup={(browserBackup ?? desktopCatalogFiles)!}
-              blocked={operationBlocked}
+              blocked={backupActionsBlocked}
+              onmodalchange={(open) => (backupRestoreOpen = open)}
               {controller}
             />{:else}<button
               onclick={() => controller.export()}
@@ -4181,6 +4188,8 @@
         {/if}
         {#if showStorage}
           <StorageView
+            bind:this={storageView}
+            focusHelp={() => helpToggle?.focus()}
             {storage}
             {localCatalog}
             {showAllowance}
@@ -4196,6 +4205,8 @@
         {/if}
         {#if billing && authState.authenticated}
           <StagingAccount
+            bind:this={accountView}
+            focusHelp={() => helpToggle?.focus()}
             {billing}
             {showAllowance}
             savedMarkdownBytes={usage?.localBytes}
@@ -4838,6 +4849,12 @@
       </div>
       <HelpPanel
         visible={helpOpen}
+        onstorage={storageView
+          ? (source) => storageView?.show(source)
+          : undefined}
+        onaccount={accountView
+          ? (source) => accountView?.show(source)
+          : undefined}
         blocked={operationBlocked}
         onactive={(running) => (troubleshooting = running)}
         onopen={(source, target) => diagnosticsPanel?.open(source, target)}

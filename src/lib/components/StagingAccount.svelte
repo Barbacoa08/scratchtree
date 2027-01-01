@@ -27,12 +27,14 @@
     blocked,
     savedMarkdownBytes,
     showAllowance,
+    focusHelp,
     onmodalchange,
   }: {
     billing: StagingBillingPort;
     blocked: boolean;
     savedMarkdownBytes: number | undefined;
     showAllowance: boolean;
+    focusHelp: () => void;
     onmodalchange: (open: boolean) => void;
   } = $props();
 
@@ -80,7 +82,7 @@
     usage?: typeof checkoutUsage;
   }>();
   let body = $state<HTMLDivElement>();
-  let trigger: HTMLButtonElement;
+  let trigger: HTMLButtonElement | undefined;
   let openPaymentButton = $state<HTMLButtonElement>();
   let heading = $state<HTMLHeadingElement>();
   let generation = 0;
@@ -228,7 +230,9 @@
     return { destroy: () => node.close() };
   }
 
-  function show() {
+  export function show(source: HTMLButtonElement) {
+    if (blocked || open) return;
+    trigger = source;
     generation++;
     updateClock();
     resetOffer(grant);
@@ -246,8 +250,10 @@
     handoff = undefined;
     onmodalchange(false);
     void tick().then(() => {
-      if (!open && document.activeElement === document.body)
+      if (!open && document.activeElement === document.body) {
         trigger?.focus({ preventScroll: true });
+        if (document.activeElement === document.body) focusHelp();
+      }
     });
   }
 
@@ -421,12 +427,6 @@
 />
 <svelte:document onvisibilitychange={resume} />
 
-<div class="auth-footer">
-  <button bind:this={trigger} type="button" disabled={blocked} onclick={show}>
-    <Icon name="account" /> Sync account
-  </button>
-</div>
-
 {#snippet dated(iso: string)}
   <time datetime={iso}>{localTime(iso)}</time>
 {/snippet}
@@ -443,7 +443,9 @@
   >
     <header>
       <div class="heading">
-        <h2 id={headingId} tabindex="-1" bind:this={heading}>Sync account</h2>
+        <h2 id={headingId} tabindex="-1" bind:this={heading}>
+          Account &amp; plan
+        </h2>
         {#if view}
           <span
             class="badge"

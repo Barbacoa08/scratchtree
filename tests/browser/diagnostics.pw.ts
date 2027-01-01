@@ -298,10 +298,12 @@ test('Help is independent and remembers visibility alongside Details and groups'
   await expect(b('Hide open tabs')).toBeVisible();
   await b('Show Help & support').click();
   await expect(b('Show open tabs')).toBeVisible();
-  await b('Storage').click();
-  await expect(page.getByRole('heading', { name: 'Storage' })).toBeVisible();
+  await b('Storage history').click();
+  await expect(
+    page.getByRole('heading', { name: 'Storage history' }),
+  ).toBeVisible();
   await page.keyboard.press('Escape');
-  await expect(b('Storage')).toBeFocused();
+  await expect(b('Storage history')).toBeFocused();
   await b('Hide Help & support').click();
   await expect(help).toBeHidden();
   await expect(b('Show open tabs')).toBeVisible();
@@ -467,7 +469,7 @@ test('Help stays still and records actual workspace changes without private text
   expect((await dlg.boundingBox())!.height).toBeLessThanOrEqual(576);
   await b('Done').click();
   expect(await layout()).toEqual(initial);
-  await b('Storage').click();
+  await b('Storage history').click();
   await expect(dlg).toContainText('Total notes');
   await expect(dlg).not.toContainText('Characters');
   await b('7 days ago').click();
@@ -833,7 +835,7 @@ test('Help opens four full-width destinations directly and restores each trigger
   const names = [
     'Sharing preferences',
     'History',
-    'Storage',
+    'Storage history',
     'Contact support',
   ];
   await expect(

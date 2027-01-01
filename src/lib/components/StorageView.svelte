@@ -15,6 +15,7 @@
     localKnown,
     trashKnown,
     blocked,
+    focusHelp,
     onmodalchange,
     dismissed,
     ondismiss,
@@ -25,13 +26,15 @@
     localKnown: boolean;
     trashKnown: boolean;
     blocked: boolean;
+    focusHelp: () => void;
     onmodalchange: (open: boolean) => void;
     dismissed: boolean;
     ondismiss: () => void;
   } = $props();
 
   let open = $state(false);
-  let trigger: HTMLButtonElement;
+  let trigger: HTMLButtonElement | undefined;
+  let shortcut = $state<HTMLButtonElement>();
   let dismissButton = $state<HTMLButtonElement>();
   let heading = $state<HTMLHeadingElement>();
   const headingId = $props.id();
@@ -60,14 +63,22 @@
     }
   });
 
-  // A background refresh can make the focused dismiss action disappear.
+  const notice = $derived(
+    storage.signedIn && !!message && (!dismissed || permanent),
+  );
+  // A confirmation can remove a focused notice or replace its action.
   $effect.pre(() => {
+    const active = document.activeElement;
     if (
-      (permanent || !message || !storage.signedIn || dismissed) &&
-      dismissButton &&
-      document.activeElement === dismissButton
-    )
-      trigger?.focus({ preventScroll: true });
+      ((!notice || permanent) && active === dismissButton) ||
+      ((!notice || !permanent) && active === shortcut)
+    ) {
+      void tick().then(() => {
+        if (document.activeElement !== document.body) return;
+        if (shortcut) shortcut.focus();
+        else focusHelp();
+      });
+    }
   });
   onMount(() => () => onmodalchange(false));
 
@@ -78,7 +89,9 @@
     });
     return { destroy: () => node.close() };
   }
-  function show() {
+  export function show(source: HTMLButtonElement) {
+    if (blocked || open) return;
+    trigger = source;
     open = true;
     onmodalchange(true);
   }
@@ -86,14 +99,16 @@
     open = false;
     onmodalchange(false);
     void tick().then(() => {
-      if (!open && document.activeElement === document.body)
+      if (!open && document.activeElement === document.body) {
         trigger?.focus({ preventScroll: true });
+        if (document.activeElement === document.body) focusHelp();
+      }
     });
   }
 </script>
 
-<div class="storage-footer">
-  {#if storage.signedIn && message && (!dismissed || permanent)}
+{#if notice}
+  <div class="storage-footer">
     <div class="summary" class:urgent={permanent}>
       <div>
         <p role="status">{message}</p>
@@ -116,18 +131,26 @@
           aria-label="Dismiss storage message"
           onclick={() => {
             ondismiss();
-            trigger.focus();
+            focusHelp();
           }}>×</button
         >
       {/if}
     </div>
-  {/if}
-  <div class="auth-footer storage-trigger">
-    <button bind:this={trigger} type="button" disabled={blocked} onclick={show}>
-      <Icon name="storage" /> View Storage
-    </button>
+    {#if permanent}
+      <div class="auth-footer storage-trigger">
+        <button
+          bind:this={shortcut}
+          type="button"
+          aria-haspopup="dialog"
+          disabled={blocked}
+          onclick={(e) => show(e.currentTarget)}
+        >
+          <Icon name="storage" /> View Storage
+        </button>
+      </div>
+    {/if}
   </div>
-</div>
+{/if}
 
 {#if open}
   <dialog

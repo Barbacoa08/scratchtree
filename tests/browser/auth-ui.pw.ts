@@ -207,7 +207,6 @@ test('footer order, themes, focus trap, and screenshots', async ({ page }) => {
     'Restore backup',
     'Undo',
     'Redo',
-    'View Storage',
     'Sign in / sign up',
   ];
   await expect(footerButtons).toHaveCount(names.length);
@@ -951,6 +950,15 @@ test('a refused staging upload announces the error and offers retry or cancellat
   );
 });
 
+async function openPlan(page: import('@playwright/test').Page) {
+  const help = page.getByRole('button', { name: 'Show Help & support' });
+  if (await help.isVisible()) await help.click();
+  await page
+    .locator('#workspace-help')
+    .getByRole('button', { name: 'Account & plan' })
+    .click();
+}
+
 test('a paused staged account keeps billing reachable', async ({ page }) => {
   await page.goto('/?fixture&authFixture=staging');
   await page.getByRole('button', { name: 'Sign in', exact: true }).waitFor();
@@ -960,8 +968,8 @@ test('a paused staged account keeps billing reachable', async ({ page }) => {
       authenticated: true,
     });
   });
-  await page.getByRole('button', { name: 'Sync account' }).click();
-  const dialog = page.getByRole('dialog', { name: 'Sync account' });
+  await openPlan(page);
+  const dialog = page.getByRole('dialog', { name: 'Account & plan' });
   await expect(dialog.getByText('staging@example.invalid')).toBeVisible();
   await expect(dialog.getByText('Sync paused')).toBeVisible();
   await expect(dialog.getByText(/Renew before/)).toBeVisible();
@@ -979,7 +987,7 @@ test('a paused staged account keeps billing reachable', async ({ page }) => {
   ).toBeVisible();
   await page.keyboard.press('Escape');
   await expect(
-    page.getByRole('button', { name: 'Sync account' }),
+    page.getByRole('button', { name: 'Account & plan' }),
   ).toBeFocused();
 });
 
@@ -994,8 +1002,8 @@ test('prepared checkout announces readiness and focuses its Open action', async 
       authenticated: true,
     }),
   );
-  await page.getByRole('button', { name: 'Sync account' }).click();
-  const dialog = page.getByRole('dialog', { name: 'Sync account' });
+  await openPlan(page);
+  const dialog = page.getByRole('dialog', { name: 'Account & plan' });
   await dialog.getByRole('radio', { name: 'Generous, US$20 annually' }).check();
   await page.evaluate(() => (window as any).authUiFixture.delayBilling());
   await dialog.getByRole('button', { name: 'Checkout · US$20/year' }).click();
@@ -1018,8 +1026,8 @@ test('prepared portal announces readiness without stealing newer focus', async (
       authenticated: true,
     }),
   );
-  await page.getByRole('button', { name: 'Sync account' }).click();
-  const dialog = page.getByRole('dialog', { name: 'Sync account' });
+  await openPlan(page);
+  const dialog = page.getByRole('dialog', { name: 'Account & plan' });
   await page.evaluate(() => (window as any).authUiFixture.delayBilling());
   await dialog.getByRole('button', { name: 'Manage billing' }).click();
   await dialog.getByRole('button', { name: 'Close', exact: true }).focus();
@@ -1046,9 +1054,10 @@ test('closing and reopening ignores a late prepared payment link', async ({
       authenticated: true,
     }),
   );
-  const trigger = page.getByRole('button', { name: 'Sync account' });
+  await page.getByRole('button', { name: 'Show Help & support' }).click();
+  const trigger = page.getByRole('button', { name: 'Account & plan' });
   await trigger.click();
-  const dialog = page.getByRole('dialog', { name: 'Sync account' });
+  const dialog = page.getByRole('dialog', { name: 'Account & plan' });
   await page.evaluate(() => (window as any).authUiFixture.delayBilling());
   await dialog.getByRole('button', { name: 'Manage billing' }).click();
   await dialog.getByRole('button', { name: 'Close', exact: true }).click();
@@ -1058,7 +1067,7 @@ test('closing and reopening ignores a late prepared payment link', async ({
     dialog.getByRole('button', { name: 'Open subscription portal' }),
   ).toHaveCount(0);
   await expect(
-    dialog.getByRole('heading', { name: 'Sync account' }),
+    dialog.getByRole('heading', { name: 'Account & plan' }),
   ).toBeFocused();
 });
 
@@ -1074,8 +1083,8 @@ for (const environment of ['live', 'sandbox'] as const) {
         authenticated: true,
       });
     });
-    await page.getByRole('button', { name: 'Sync account' }).click();
-    const dialog = page.getByRole('dialog', { name: 'Sync account' });
+    await openPlan(page);
+    const dialog = page.getByRole('dialog', { name: 'Account & plan' });
     await expect(
       dialog.getByRole('button', { name: 'Manage billing' }),
     ).toBeVisible();
@@ -1096,8 +1105,8 @@ async function accountDialog(
     ui.setGrant(patch);
     ui.setAuth({ phase: 'signed-in', authenticated: true });
   }, grant);
-  await page.getByRole('button', { name: 'Sync account' }).click();
-  return page.getByRole('dialog', { name: 'Sync account' });
+  await openPlan(page);
+  return page.getByRole('dialog', { name: 'Account & plan' });
 }
 
 test('purchase preflight explains the shared storage allowance', async ({
@@ -1137,7 +1146,7 @@ test('purchase preflight blocks excess saved Markdown in Trash and allows the ex
   await page.evaluate(() =>
     (window as any).authUiFixture.setStorageUsage(36_000_000),
   );
-  await page.getByRole('button', { name: 'Sync account' }).click();
+  await openPlan(page);
   await expect(dialog.getByText(/Free at least/)).toHaveCount(0);
   await expect(checkout).toBeEnabled();
   await checkout.click();
@@ -1220,7 +1229,7 @@ test('purchase preflight discards delayed and prepared checkout links when stora
   await expect(open).toHaveCount(0);
   await expect(checkout).toBeDisabled();
   await expect(
-    dialog.getByRole('heading', { name: 'Sync account' }),
+    dialog.getByRole('heading', { name: 'Account & plan' }),
   ).toBeFocused();
   await expect(
     dialog.getByRole('button', { name: 'Manage billing' }),

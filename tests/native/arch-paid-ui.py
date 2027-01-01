@@ -229,7 +229,9 @@ class Desktop:
         )
 
     def paid(self, account):
-        trigger = wait_for(lambda: self.control("Sync account", button=True))
+        if self.control("Show Help & support", button=True):
+            self.press("Show Help & support")
+        trigger = wait_for(lambda: self.control("Account & plan", button=True))
         if not trigger.get_component_iface().grab_focus():
             raise RuntimeError
         wait_for(lambda: self.states(trigger, "FOCUSED"))

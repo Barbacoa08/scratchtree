@@ -68,7 +68,7 @@ export function renderStagingReminder({
     ? iso.slice(11, 16)
     : iso.slice(11, iso.endsWith('.000Z') ? 19 : 23);
   const cutoff = `${date.format(deadline)}, at ${time} UTC`;
-  const manage = `Open Scratchtree, sign in with ${email}, and choose Sync account → Manage subscription. Update your payment method in Paddle.`;
+  const manage = `Open Scratchtree, sign in with ${email}, and open Help & support → Account & plan. In older versions, choose Sync account in the sidebar. Choose Manage subscription or Manage billing to update your payment method in Paddle.`;
   const help = `Need help? Email ${inbox}.`;
   if (kind === 'renewal-failed')
     return {
@@ -84,7 +84,7 @@ export function renderStagingReminder({
     subject: 'Final reminder to update your Scratchtree payment',
     text: [
       `Your Scratchtree Sync renewal is still unpaid. Sync will pause on ${cutoff} unless your renewal goes through by then.`,
-      `${manage} If Sync account already shows an active subscription, you’re all set.`,
+      `${manage} If Scratchtree already shows an active subscription, you’re all set.`,
       'While sync is still active, let your devices finish syncing. Choose Export backup to keep a separate copy. If sync pauses, you can keep editing and exporting the notes on each device. You’ll have 180 days after your sync access ends to reconnect to your cloud copy by resuming your subscription.',
       help,
     ].join('\n\n'),

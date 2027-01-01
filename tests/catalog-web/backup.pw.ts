@@ -6,6 +6,8 @@ const button = (p: Page, name: string) =>
 const editor = (p: Page) =>
   p.getByRole('textbox', { name: 'New note Markdown' });
 const cards = (p: Page) => p.getByRole('region', { name: 'Note stream' });
+const restoreDialog = (p: Page) =>
+  p.getByRole('dialog', { name: 'Restore backup', exact: true });
 async function save(p: Page, text: string) {
   await editor(p).fill(text);
   await button(p, 'Save note').click();
@@ -25,11 +27,15 @@ async function backup(p: Page) {
   return download(p, 'Download backup');
 }
 async function load(p: Page, buffer: Buffer, name = 'fixture.jsonl') {
-  const [chooser] = await Promise.all([
-    p.waitForEvent('filechooser'),
-    button(p, 'Restore backup').click(),
-  ]);
-  await chooser.setFiles({
+  const pending = p.waitForEvent('filechooser');
+  await button(p, 'Restore backup').click();
+  const choose = restoreDialog(p).getByRole('button', {
+    name: 'Choose backup file',
+  });
+  if (await choose.isVisible()) await choose.click();
+  await (
+    await pending
+  ).setFiles({
     name,
     mimeType: 'application/x-ndjson',
     buffer,
@@ -51,6 +57,7 @@ test('a standalone catalog reopens only the disposable local database', async ({
 });
 test('restore preview, cancellation, replacement, and export of previous notes survive reopening', async ({
   page,
+  browserName,
 }) => {
   await page.goto('/');
   await save(page, 'One 雪');
@@ -67,22 +74,44 @@ test('restore preview, cancellation, replacement, and export of previous notes s
   await page.reload();
   await expect(editor(page)).toBeVisible();
   await expect(cards(page)).not.toContainText('Two 🌳');
+  const restore = button(page, 'Restore backup');
+  await expect(restore).toHaveAttribute('aria-haspopup', 'dialog');
   const previous = button(page, 'Prepare previous notes');
+  await expect(previous).toHaveCount(0);
+  await expect(button(page, 'Export V8 backup')).toHaveCount(0);
+  await restore.press('Enter');
+  const dialog = restoreDialog(page);
+  await expect(
+    dialog.getByRole('heading', { name: 'Restore backup' }),
+  ).toBeFocused();
+  await page.keyboard.press(browserName === 'webkit' ? 'Alt+Tab' : 'Tab');
+  await expect(
+    dialog.getByRole('button', { name: 'Choose backup file' }),
+  ).toBeFocused();
+  await page.keyboard.press('Escape');
+  await expect(dialog).toHaveCount(0);
+  await expect(restore).toBeFocused();
+  await restore.press('Enter');
   await expect(previous).toBeEnabled();
   const busy = await previous.evaluate(async (trigger) => {
-    const controls = trigger.closest('.backup-actions')!;
+    const controls = trigger.closest('dialog')!;
+    (trigger as HTMLButtonElement).focus();
     (trigger as HTMLButtonElement).click();
     await Promise.resolve();
     return Array.from(controls.querySelectorAll('button'))
       .filter((button) =>
-        /Export backup|Restore backup|Prepare previous notes/.test(
+        /Choose backup file|Close|Prepare previous notes/.test(
           button.innerText,
         ),
       )
       .map((button) => button.disabled || button.ariaDisabled === 'true');
   });
   expect(busy).toEqual([true, true, true]);
+  await expect(
+    page.getByRole('link', { name: 'Download previous notes' }),
+  ).toBeFocused();
   expect(await download(page, 'Download previous notes')).toEqual(prior);
+  await dialog.getByRole('button', { name: 'Close', exact: true }).click();
   expect(await backup(page)).toEqual(first);
   await save(page, 'Three 🍃');
   await page.reload();
@@ -151,8 +180,16 @@ test('a failed first read after publication retires the old editor and offers sa
   await button(page, 'Try again').click();
   await expect(cards(page)).toContainText('Restored source');
   await expect(cards(page)).not.toContainText('Prior source');
+  await expect(button(page, 'Restore backup')).toHaveAttribute(
+    'aria-haspopup',
+    'dialog',
+  );
+  await button(page, 'Restore backup').click();
   await button(page, 'Prepare previous notes').click();
   expect(await download(page, 'Download previous notes')).toEqual(prior);
+  await restoreDialog(page)
+    .getByRole('button', { name: 'Close', exact: true })
+    .click();
   expect(await backup(page)).toEqual(original);
 });
 
@@ -271,6 +308,11 @@ test('file-only V8 import preserves device drafts, explicit Trash, groups, purge
   expect(rows).toContainEqual(['purge', id(3), 0]);
   expect(rows).toContainEqual(['draft', backupV8.device.drafts[0]]);
   expect(rows).toContainEqual(['recovery', backupV8.device.recovery[0]]);
+  await expect(button(page, 'Restore backup')).toHaveAttribute(
+    'aria-haspopup',
+    'dialog',
+  );
+  await button(page, 'Restore backup').click();
   await button(page, 'Prepare previous notes').click();
   expect(await download(page, 'Download previous notes')).toEqual(prior);
 });
@@ -342,15 +384,22 @@ test('only the independently saved oldest copy can be removed, with the latest r
   const old = await backup(page);
   await load(page, first);
   await button(page, 'Replace library').click();
+  const restore = button(page, 'Restore backup');
+  const dialog = restoreDialog(page);
+  await expect(restore).toHaveAttribute('aria-haspopup', 'dialog');
+  await restore.click();
   await expect(button(page, 'Prepare previous notes')).toBeEnabled();
   await expect(button(page, 'Prepare oldest copy')).toHaveCount(0);
+  await dialog.getByRole('button', { name: 'Close', exact: true }).click();
   await save(page, 'Newest copy');
   const latest = await backup(page);
   await load(page, first);
   await button(page, 'Replace library').click();
   const prepare = button(page, 'Prepare oldest copy');
-  await expect(prepare).toBeEnabled();
+  await expect(cards(page)).not.toContainText('Newest copy');
   await page.reload();
+  await expect(restore).toHaveAttribute('aria-haspopup', 'dialog');
+  await restore.click();
   await prepare.click();
   const retrieved = await download(page, 'Download oldest copy');
   expect(retrieved).toEqual(old);
@@ -369,13 +418,9 @@ test('only the independently saved oldest copy can be removed, with the latest r
   await select(latest);
   const remove = button(page, 'Verify and remove oldest copy');
   await remove.click();
-  await expect(
-    page
-      .getByText('The saved backup does not match the oldest copy.', {
-        exact: true,
-      })
-      .first(),
-  ).toBeVisible();
+  await expect(dialog.getByRole('alert')).toHaveText(
+    'The saved backup does not match the oldest copy.',
+  );
   await select(retrieved);
   await button(page, 'Keep oldest copy').click();
   await expect(remove).toHaveCount(0);
@@ -385,9 +430,12 @@ test('only the independently saved oldest copy can be removed, with the latest r
   await expect(pick).toHaveCount(0);
   await expect(button(page, 'Prepare previous notes')).toBeFocused();
   await page.reload();
+  await expect(restore).toHaveAttribute('aria-haspopup', 'dialog');
+  await restore.click();
   await expect(button(page, 'Prepare previous notes')).toBeEnabled();
   await expect(prepare).toHaveCount(0);
   await button(page, 'Prepare previous notes').click();
   expect(await download(page, 'Download previous notes')).toEqual(latest);
+  await dialog.getByRole('button', { name: 'Close', exact: true }).click();
   expect(await backup(page)).toEqual(first);
 });

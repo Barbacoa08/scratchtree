@@ -56,6 +56,7 @@ function fullBackup() {
   return { backup, bytes };
 }
 async function download(p: Page, previous = false) {
+  if (previous) await button(p, 'Restore backup').click();
   await button(
     p,
     previous ? 'Prepare previous notes' : 'Export backup',

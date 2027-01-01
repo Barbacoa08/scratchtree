@@ -107,7 +107,7 @@ async function begin() {
     throw Error();
   if (paddleLink) {
     status.textContent =
-      'This payment link cannot open here. Return to Sync account in Scratchtree to review your subscription.';
+      'This payment link cannot open here. Open Help & support → Account & plan in Scratchtree to review your subscription. In older versions, choose Sync account in the sidebar.';
     return;
   }
   const response = await request(
