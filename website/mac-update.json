@@ -1,10 +1,10 @@
 {
-  "version": "0.8.1",
-  "notes": "Using 0.7.1 or earlier? Choose Later and arrange a backup and transfer before installing. From 0.8.0, update normally. This patch simplifies backup controls, moves storage and account settings into Help & support, and improves the Mac installer.",
+  "version": "0.8.2",
+  "notes": "Using 0.7.1 or earlier? Choose Later and arrange a backup and transfer before installing. From 0.8.0 or 0.8.1, update normally. This patch fixes draft-related sync warnings, reduces routine requests, and improves troubleshooting reports.",
   "platforms": {
     "darwin-aarch64": {
-      "url": "https://github.com/Barbacoa08/scratchtree/releases/download/v0.8.1/Scratchtree-0.8.1-aarch64.app.tar.gz",
-      "signature": "dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIHRhdXJpIHNlY3JldCBrZXkKUlVUaW83ZFZDaDRveE5lVVdqTEg5VGJEdDFhYStGbjZvcU01L0VwZ2Z6ZUpoc2FJTVBEdDlNZkplNzNaREZmaUhFaDQzNjlyQ2h3RHVLUEYxL05HWnF5cVlJcW1QeFFGSndZPQp0cnVzdGVkIGNvbW1lbnQ6IHRpbWVzdGFtcDoxNzk4NzY5MDk4CWZpbGU6U2NyYXRjaHRyZWUtMC44LjEtYWFyY2g2NC5hcHAudGFyLmd6CXZlcnNpb246MC44LjEKZGhZdDRQZmpBRUJJNkxMSGM4b1lMS2VSUDlPTkY5S0ZPWnMzTHRhVEZEVEF5Y2VwZ1pXa2E0dWJqK1pUc3hxYlYwa0hKVENpUlk3S1U1UEdSYVdtQ1E9PQo="
+      "url": "https://github.com/Barbacoa08/scratchtree/releases/download/v0.8.2/Scratchtree-0.8.2-aarch64.app.tar.gz",
+      "signature": "dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIHRhdXJpIHNlY3JldCBrZXkKUlVUaW83ZFZDaDRveEoxUHFxUmRtbXRsNkIvdUJja1lKb08yeE8yem0vU2UweHRsZEh2Nk5aaEpzODlKaGc4TW1ja1JDOXk2dXBJNlR0WmF3dDNSM1k4b3A5aE9FM21kakFFPQp0cnVzdGVkIGNvbW1lbnQ6IHRpbWVzdGFtcDoxNzk4ODE3NjIwCWZpbGU6U2NyYXRjaHRyZWUtMC44LjItYWFyY2g2NC5hcHAudGFyLmd6CXZlcnNpb246MC44LjIKaDNiK3dwcml3bk9PaXBKZmVlSnZVaGIwL2R4alNwb3k1WEhEa1Q1MGFHejVxTmxtcy84YlF5ZzFzZWYraEw0RnZOMTVYQm13VzVMM3FDK2c5V3UwRGc9PQo="
     }
   }
 }
