@@ -656,16 +656,27 @@ for (const interruption of ['retry', 'upload'] as const) {
           await expect(sweep(page)).rejects.toThrow();
           await trial.load();
           await page.evaluate((id) => probe.checkpoint('a', id), id);
+          expect((await sweep(page)).status).toBe('pending');
         } else {
+          const original = await trial.port.head();
+          // The pre-insert guard cancels the sweep and verifies the original
+          // head. The new private draft needs no manual sync retry.
           await expect(
             page.evaluate(
               ({ id, at }) =>
                 probe.run('a', 'synthetic', undefined, undefined, at, id),
               { id, at: expiredAt },
             ),
-          ).rejects.toThrow(/Local notes changed/);
+          ).resolves.toEqual({ status: 'confirmed', head: original });
+          expect(await trial.port.head()).toEqual(original);
+          expect(
+            await page.evaluate(() => probe.trashState('a')),
+          ).toMatchObject({
+            baseline: 1,
+            pending: false,
+            shared: { items: [{ id }], purges: [] },
+          });
         }
-        expect((await sweep(page)).status).toBe('pending');
         expect((await sweep(page)).status).toBe('confirmed');
         expect((await trial.port.head())?.revision).toBe(1);
         expect(await page.evaluate(() => probe.trashState('a'))).toMatchObject({
