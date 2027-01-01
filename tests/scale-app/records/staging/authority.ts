@@ -65,6 +65,8 @@ export class StagingAuthority {
   #fence?: Fence;
   #proof?: { fence: Fence; head: Head; records: RecordRows };
   #activation?: Route;
+  #transition?: { from: Head; to: Head };
+  #rollbackSource?: BlockJournal;
   #records?: RecordRows;
 
   private constructor(
@@ -88,8 +90,25 @@ export class StagingAuthority {
     return structuredClone(this.#route);
   }
 
+  // Only a verified cutover or its guarded rollback can issue this pair.
+  // It remains the common ancestor even after a newer record publication.
+  transition() {
+    check(this.#transition && !this.#fence, 'No verified device transition.');
+    return structuredClone(this.#transition);
+  }
+
   retainedBlocks(): BlockJournal {
-    const source = this.#old;
+    return this.#reader(this.#old);
+  }
+
+  // A late device must restore the exact common baseline even after a
+  // legacy peer resumes writing. Keep it until the next verified cutover.
+  rollbackSource(): BlockJournal {
+    check(this.#rollbackSource && this.#route.layout === 'blocks');
+    return this.#reader(this.#rollbackSource);
+  }
+
+  #reader(source: BlockJournal): BlockJournal {
     return {
       head: structuredClone(source.head),
       get: (index) => source.get(index),
@@ -233,6 +252,8 @@ export class StagingAuthority {
     this.#proof = undefined;
     this.#records = proof.records;
     this.#stage = undefined;
+    this.#rollbackSource = undefined;
+    this.#transition = { from: this.#old.head, to: proof.head };
     this.#activation = this.#publish('records', fence.target, proof.head);
     return this.active();
   }
@@ -243,6 +264,8 @@ export class StagingAuthority {
       equal(this.#route, this.#activation),
       'Rollback would discard newer work.',
     );
+    this.#rollbackSource = this.#old;
+    this.#transition = { from: this.#route.head, to: this.#old.head };
     this.#activation = undefined;
     this.#records = undefined;
     return this.#publish('blocks', this.#old.head.library, this.#old.head);
