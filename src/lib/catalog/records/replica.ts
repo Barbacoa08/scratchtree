@@ -19,7 +19,7 @@ import {
   type RecordRows,
 } from '../record-layout';
 
-import { recordHistory } from './history';
+import { recordHistory, retainedRelease } from './history';
 
 export async function records(db: Dexie, account: string, issuer: string) {
   const slots = db.table('catalogSlots');
@@ -134,10 +134,16 @@ export async function records(db: Dexie, account: string, issuer: string) {
     await db.transaction('r', slots, parts, libraries, async () => {
       // This writer is reused only after a full validated read. A released
       // legacy pointer has two extra control rows outside the sequence.
-      const pointers = await libraries.count();
-      check(
-        pointers <= 1 && (await slots.count()) === base.revision + 2 * pointers,
+      // A prior push can also receive changes. Recheck both retained rows
+      // locally and stop if even one additional row appears.
+      const prep = await retainedRelease(
+        issuer,
+        namespace,
+        account,
+        await libraries.limit(3).toArray(),
+        async (id) => privateCatalogRow(await slots.get(id), id, account),
       );
+      check((await slots.count()) === base.revision + (prep ? 2 : 0));
       check(equal(await receipt(base.revision), expected));
       const tip = recordTipId(base.library);
       check(

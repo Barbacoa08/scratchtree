@@ -13,6 +13,8 @@ node tests/scale-app/records/coordinated/run.ts native chromium rival
 
 Use the defaults and run sequentially. The web fixture uses port 4688 and the desktop fixture uses 4689. The synthetic operator is a separate loopback bundle. Never supply credentials or a real account. Keep these files out of the shipped editor.
 
+The fixture includes one frozen V8 library pointer and its optional Favorites and groups row. The transfer preserves both rows exactly. Current memberships come from the Catalog. Additional V8 epochs, unknown rows, or mismatched metadata require separate review before transfer. A consecutive save on the first profile must use the same four requests as a regular warm save.
+
 Both profiles must retain their own draft and session, recover the original note, and publish changes in both directions. The lost-response case commits a block revision without letting its writer see the reply. In the rival case another editor wins that revision. Check that each save appears once, both devices retain their exact draft after reopening, and the synthetic draft label is absent from accepted record data. This assertion does not inspect every attempted request.
 
 ## Transfer contract

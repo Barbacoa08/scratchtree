@@ -248,13 +248,22 @@ try {
       await checkPending(a);
       await save(a, 'First new publication', () => next.commits.length);
       await expect.poll(() => next.commits.length).toBe(count + 1);
+      const start = next.requests.length;
+      await save(a, 'Next save from first profile', () => next.commits.length);
+      assert.deepEqual(
+        next.requests.slice(start).map((request) => request.path),
+        ['/api/account', '/sync', '/my/catalogSlots', '/my/catalogParts'],
+      );
       const b = await reopen(1);
+      await expect(
+        b.getByText('Next save from first profile', { exact: true }).first(),
+      ).toBeVisible();
       await expect(
         b.getByText('First new publication', { exact: true }).first(),
       ).toBeVisible();
       await checkPending(b);
       await save(b, 'From second profile', () => next.commits.length);
-      await expect.poll(() => next.commits.length).toBe(count + 2);
+      await expect.poll(() => next.commits.length).toBe(count + 3);
       await a.evaluate(() => window.dispatchEvent(new Event('focus')));
       await expect(
         a.getByText('From second profile', { exact: true }).first(),

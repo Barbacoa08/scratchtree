@@ -40,7 +40,14 @@ export async function retained(
       { ...prepared, id: resolutionId(ns) },
     ].map(owned),
     parts: source.parts.map(owned),
-    libraries: [owned({ id: ns, epoch })],
+    libraries: [
+      owned({ id: ns, epoch }),
+      owned({
+        id: 'note-groups:' + epoch,
+        epoch: epoch,
+        'm_favorites_aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa': 1,
+      }),
+    ],
   };
 }
 export async function run(issuer: string) {

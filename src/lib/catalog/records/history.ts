@@ -1,3 +1,4 @@
+import { groupRowId, projectGroups } from '../../sync/group-metadata';
 import { digest, libraryIdForUser } from '../../sync/intents';
 import {
   catalogSlotId,
@@ -25,6 +26,41 @@ function privateRows(input: unknown[], account: string) {
   return rows;
 }
 
+// V8 stored its pointer and optional group metadata in the same table.
+// Only the pointer has preparation and release controls. Never replay frozen
+// memberships into the current Catalog.
+export async function retainedRelease(
+  issuer: string,
+  namespace: string,
+  account: string,
+  libraries: unknown[],
+  payload: (id: string) => Promise<unknown>,
+) {
+  if (!libraries.length) return undefined;
+  check(libraries.length <= 2);
+  const frozen = privateRows(libraries, account);
+  const pointer = frozen.get(namespace);
+  check(
+    pointer && typeof pointer.epoch === 'string' && pointer.epoch.length > 0,
+  );
+  const epoch = pointer.epoch;
+  check(equal(pointer, { id: namespace, epoch }));
+  if (frozen.size === 2) {
+    const metadata = frozen.get(groupRowId(epoch));
+    check(metadata);
+    projectGroups(metadata, epoch, []);
+  }
+  const prepId = 'b1-' + namespace,
+    releaseId = 'r1-' + namespace;
+  const [prep, release] = await Promise.all([
+    payload(prepId),
+    payload(releaseId),
+  ]);
+  validateCloudReceipt(prep, issuer, prepId);
+  check(epoch === prep.epoch && equal(release, { ...prep, id: releaseId }));
+  return prep;
+}
+
 // Keep the original contiguous sequence. The old cloud-only transfer left
 // a frozen library pointer and two signed-off release rows outside the slots.
 export async function recordHistory(
@@ -35,13 +71,17 @@ export async function recordHistory(
 ) {
   const ns = await libraryIdForUser(account);
   const rows = privateRows(slots, account);
-  const pointers = privateRows(libraries, account);
+  const prep = await retainedRelease(
+    issuer,
+    ns,
+    account,
+    libraries,
+    async (id) => rows.get(id),
+  );
   const publications = new Set<string>();
   const blocks: Slot[] = [];
   const records = [];
-  const prepId = 'b1-' + ns,
-    releaseId = 'r1-' + ns;
-  const count = rows.size - (pointers.size ? 2 : 0);
+  const count = rows.size - (prep ? 2 : 0);
   let library: string | undefined;
   for (let revision = 1; revision <= count; revision++) {
     const id = catalogSlotId(ns, revision);
@@ -59,15 +99,10 @@ export async function recordHistory(
     check(library === head.library && !publications.has(head.id));
     publications.add(head.id);
   }
-  if (pointers.size) {
-    const prep = rows.get(prepId);
-    validateCloudReceipt(prep, issuer, prepId);
+  if (prep) {
     const seed = blocks[0];
     check(
-      pointers.size === 1 &&
-        equal(pointers.get(ns), { id: ns, epoch: prep.epoch }) &&
-        equal(rows.get(releaseId), { ...prep, id: releaseId }) &&
-        seed &&
+      seed &&
         seed.sources.every((source) => source === seed.head.id) &&
         (await digest(seed)) === prep.seed,
     );

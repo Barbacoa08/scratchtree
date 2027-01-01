@@ -53,6 +53,41 @@ it('recognizes a released cloud-only block prefix and a contiguous record suffix
   }
   expect(await read([], [])).toEqual({ blocks: [], records: [] });
 });
+it('keeps frozen groups separate from the released pointer and record history', async () => {
+  const { prep, release, pointer, record, block, read } = await fixture();
+  const controls = [release, prep, block];
+  const group = {
+    id: 'note-groups:' + pointer.epoch,
+    epoch: pointer.epoch,
+    ['m_favorites_' + uuid(9)]: 0,
+  };
+  expect(await read([group, pointer], controls)).toEqual({
+    blocks: [block],
+    records: [],
+  });
+  expect(await read([pointer, group], [...controls, record])).toEqual({
+    blocks: [block],
+    records: [record],
+  });
+  for (const rows of [
+    [group],
+    [
+      { ...pointer, epoch: 'other' },
+      { ...group, id: 'note-groups:other', epoch: 'other' },
+    ],
+    [pointer, group, group],
+    [pointer, { ...group, id: 'note-groups:other', epoch: 'other' }],
+    [pointer, { ...group, epoch: 'other' }],
+    [pointer, { ...group, owner: 'other' }],
+    [pointer, { ...group, extra: 1 }],
+    [pointer, { ...group, ['m_favorites_' + uuid(9)]: -1 }],
+    [pointer, { id: uuid(7), epoch: pointer.epoch }],
+    [pointer, group, { id: uuid(7), epoch: pointer.epoch }],
+  ])
+    await expect(read(rows, controls)).rejects.toThrow();
+  await expect(read([group], [])).rejects.toThrow();
+});
+
 it('refuses ambiguous histories, foreign rows, and unreleased pointers', async () => {
   const { prep, release, pointer, record, block, read, ns } = await fixture();
   for (const rows of [
