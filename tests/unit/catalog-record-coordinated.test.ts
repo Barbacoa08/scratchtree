@@ -101,7 +101,14 @@ async function fixture(shared = data, variable = false) {
     seed: await digest(blocks[0].slot),
   };
   const original: JournalView = {
-    libraries: [owned({ id: namespace, epoch: preparation.epoch })],
+    libraries: [
+      owned({ id: namespace, epoch: preparation.epoch }),
+      owned({
+        id: 'note-groups:' + preparation.epoch,
+        epoch: preparation.epoch,
+        'm_favorites_aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa': 1,
+      }),
+    ],
     slots: [
       owned(preparation),
       owned({ ...preparation, id: resolutionId(namespace) }),
