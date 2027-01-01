@@ -32,12 +32,42 @@ interface Request {
 // submitted mutations for fault injection, never as application history.
 export function provider(origin: string) {
   let offset = 0;
-  const account = mockAccount(origin, true, () => Date.now() + offset);
+  const account = mockAccount(origin, true, () => Date.now() + offset, true);
   const commits: Change[][] = [];
   const refused: number[] = [];
   const requests: { path: string; sent: number; received?: number }[] = [];
   const user = 'fixture-user';
+  let upgrading = false;
+  let revisionCount = 0;
+  function beginUpgrade(
+    snapshot: { slots: unknown[]; parts: unknown[]; libraries: unknown[] },
+    revision: number,
+  ) {
+    assert(!commits.length && revision > 0);
+    revisionCount = revision;
+    upgrading = true;
+    commits.push(
+      Object.entries(snapshot).map(([key, rows]) => ({
+        table:
+          key === 'libraries'
+            ? key
+            : key === 'slots'
+              ? 'catalogSlots'
+              : 'catalogParts',
+        muts: [
+          {
+            txid: 'initial',
+            userId: user,
+            type: 'upsert',
+            keys: [],
+            values: rows as Row[],
+          },
+        ],
+      })),
+    );
+  }
   let drop = false;
+  let afterReceipt: (() => Promise<void>) | undefined;
   let afterMarker: (() => Promise<void>) | undefined;
   let corrupt = false;
   let damagedCache = false;
@@ -79,6 +109,11 @@ export function provider(origin: string) {
           if (op.type === 'delete')
             for (const id of op.keys) current.delete(id);
         }
+      }
+      if (afterReceipt && table === 'catalogSlots' && key && current.has(key)) {
+        const run = afterReceipt;
+        afterReceipt = undefined;
+        await run();
       }
       if (damagedReceipt && table === 'catalogSlots' && key) {
         damagedReceipt = false;
@@ -137,27 +172,67 @@ export function provider(origin: string) {
         muts.map((op) => ({ ...op, table })),
       );
       const guards = ops.filter((op) => op.table === 'catalogSlots');
-      assert.equal(guards.length, 1);
-      const guard = guards[0];
-      assert(
-        guard.txid && guard.type === 'insert' && guard.values?.length === 1,
-      );
-      const revision = guard.values[0].head?.revision;
-      assert(revision && revision <= commits.length + 1);
-      assert(guard.values[0].id.endsWith('-' + revision));
-      for (const op of ops) {
-        assert(op.txid === guard.txid && op.userId === user);
-        assert(
-          op === guard ||
-            (op.table === 'catalogParts' &&
-              ['upsert', 'delete'].includes(op.type)),
-        );
-        for (const row of op.values ?? [])
-          assert(row.realmId === user && (!row.owner || row.owner === user));
-      }
-      if (revision === commits.length + 1)
+      if (upgrading) {
+        assert(ops.length === 1 || ops.length === 2);
+        for (const op of ops) {
+          assert(
+            op.type === 'insert' &&
+              op.txid &&
+              op.txid === ops[0].txid &&
+              op.userId === user,
+          );
+          assert(['catalogParts', 'catalogSlots'].includes(op.table));
+          for (const row of op.values ?? []) {
+            assert(row.realmId === user && (!row.owner || row.owner === user));
+            assert(
+              !commits
+                .flat()
+                .some(
+                  (change) =>
+                    change.table === op.table &&
+                    change.muts.some((m) =>
+                      m.values?.some((r) => r.id === row.id),
+                    ),
+                ),
+            );
+          }
+        }
+        if (guards.length) {
+          assert.equal(guards.length, 1);
+          assert.equal(guards[0].values?.[0].head?.revision, revisionCount + 1);
+          assert(
+            ops
+              .find((o) => o.table === 'catalogParts')
+              ?.values?.[0].id.endsWith('-tip'),
+          );
+          revisionCount++;
+          upgrading = false;
+        }
         commits.push(structuredClone(writes));
-      else refused.push(revision);
+      } else {
+        assert.equal(guards.length, 1);
+        const guard = guards[0];
+        assert(
+          guard.txid && guard.type === 'insert' && guard.values?.length === 1,
+        );
+        const revision = guard.values[0].head?.revision;
+        assert(revision && revision <= revisionCount + 1);
+        assert(guard.values[0].id.endsWith('-' + revision));
+        for (const op of ops) {
+          assert(op.txid === guard.txid && op.userId === user);
+          assert(
+            op === guard ||
+              (op.table === 'catalogParts' &&
+                ['upsert', 'delete'].includes(op.type)),
+          );
+          for (const row of op.values ?? [])
+            assert(row.realmId === user && (!row.owner || row.owner === user));
+        }
+        if (revision === revisionCount + 1) {
+          revisionCount++;
+          commits.push(structuredClone(writes));
+        } else refused.push(revision);
+      }
       if (drop) {
         drop = false;
         return r.abort();
@@ -192,6 +267,7 @@ export function provider(origin: string) {
   }
   return {
     route,
+    beginUpgrade,
     commits,
     refused,
     requests,
@@ -200,6 +276,9 @@ export function provider(origin: string) {
       offset += days * 86400000;
     },
     counts: account.counts,
+    afterNextReceipt: (run: () => Promise<void>) => {
+      afterReceipt = run;
+    },
     afterNextMarker: (run: () => Promise<void>) => {
       afterMarker = run;
     },

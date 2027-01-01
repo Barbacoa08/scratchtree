@@ -1,5 +1,5 @@
 import { expect, it } from 'vitest';
-import { mergeRecords } from '../scale-app/records/appends';
+import { mergeRecords } from '../../src/lib/catalog/records/appends';
 import { item } from '../fixtures/items';
 import { uuid } from '../performance/catalog/workload';
 import type { Item } from '../../src/lib/domain/notes';

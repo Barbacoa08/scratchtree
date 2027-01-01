@@ -15,8 +15,8 @@ import {
   compact,
   validateReceipt,
   reconstruct,
-} from '../scale-app/records/receipt';
-import { exactRows } from '../scale-app/records/proof';
+} from '../../src/lib/catalog/records/receipt';
+import { exactRows } from '../../src/lib/catalog/records/proof';
 
 const library = uuid(992000);
 it('rebuilds a fixed journal from a compact receipt and rejects changes to either chunk', async () => {

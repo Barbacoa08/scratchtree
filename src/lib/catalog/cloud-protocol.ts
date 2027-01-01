@@ -34,6 +34,9 @@ export type PublishResult =
   | { status: 'stale' | 'full'; head: Head | null };
 export interface CatalogPort {
   readonly reuseParts?: boolean;
+  // The publication result includes the current provider tip. Compare the
+  // frozen local snapshot before publishing, then fence it by manifest.
+  readonly provesTipOnPublish?: boolean;
   head(): Promise<Head | null>;
   prepare(proposal: Proposal): Promise<number[]>;
   put(proposal: Proposal, index: number, bytes: Uint8Array): Promise<void>;

@@ -24,7 +24,11 @@ import {
   fields,
   integer,
 } from '../../../../src/lib/catalog/transfer-validation';
-import { compact, reconstruct, validateReceipt } from '../receipt';
+import {
+  compact,
+  reconstruct,
+  validateReceipt,
+} from '../../../../src/lib/catalog/records/receipt';
 
 export interface BlockJournal {
   readonly head: Head;

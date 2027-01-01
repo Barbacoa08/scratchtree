@@ -12,7 +12,7 @@ import {
 } from '../../src/lib/catalog/cloud-journal';
 import { ordered, readLocal } from '../../src/lib/catalog/cloud-local';
 import { syncCatalog } from '../../src/lib/catalog/cloud-sync';
-import { mergeRecords } from '../scale-app/records/appends';
+import { mergeRecords } from '../../src/lib/catalog/records/appends';
 import {
   CHUNK_BYTES,
   chunkDigest,

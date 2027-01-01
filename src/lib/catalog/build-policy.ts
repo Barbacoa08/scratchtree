@@ -3,6 +3,7 @@ import {
   liveAccount,
   liveEditor,
   liveCatalogProtocol,
+  recordProtocol,
 } from '../sync/production';
 import type { syncProfile } from '../sync/sync-profile';
 
@@ -35,7 +36,8 @@ export function verifyReleaseProfile(
     profile?.databaseUrl !== cloudConfiguration.databaseUrl ||
     profile.accountUrl !== liveAccount ||
     profile.register !== true ||
-    profile.policy.protocol !== liveCatalogProtocol ||
+    (profile.policy.protocol !== liveCatalogProtocol &&
+      profile.policy.protocol !== recordProtocol) ||
     profile.policy.catalog !== true ||
     profile.policy.setup !== true ||
     profile.policy.billing !== true ||

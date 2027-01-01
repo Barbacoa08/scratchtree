@@ -214,7 +214,9 @@ async function openOnce<T>(
     db.version(1).stores({
       catalogSlots: 'id',
       ...(scope !== 'slot' && { libraries: 'id' }),
-      ...((replica || scope === 'writer' || scope === 'proof') && {
+      ...((scope.startsWith('records-') ||
+        scope === 'writer' ||
+        scope === 'proof') && {
         catalogParts: 'id',
       }),
     });

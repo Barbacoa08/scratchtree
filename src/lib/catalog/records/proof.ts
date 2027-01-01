@@ -1,18 +1,19 @@
-import { equal } from '../../../src/lib/catalog/cloud-journal';
-import { privateCatalogRow } from '../../../src/lib/catalog/cloud-head';
-import type { Attempt } from '../../../src/lib/catalog/cloud-publication';
+import { equal } from '../cloud-journal';
+import { privateCatalogRow } from '../cloud-head';
+import type { Attempt } from '../cloud-publication';
 import {
   readCatalogBody,
   mediaType,
   JSON_TYPE,
   parseCatalogJson,
-} from '../../../src/lib/catalog/cloud-http';
-import { check } from '../../../src/lib/catalog/transfer-validation';
+} from '../cloud-http';
+import { check } from '../transfer-validation';
 
 export async function readProof(
   scope: Attempt,
   path: string,
   signal: AbortSignal,
+  allowMissing = false,
 ) {
   scope.check();
   const url = scope.issuer.origin + '/my/' + path;
@@ -28,11 +29,14 @@ export async function readProof(
     check(
       response.url === url &&
         !response.redirected &&
-        response.status === 200 &&
-        mediaType(response.headers) === JSON_TYPE &&
         !response.headers.has('link') &&
         !response.headers.has('content-range'),
     );
+    if (allowMissing && response.status === 404) {
+      scope.check();
+      return undefined;
+    }
+    check(response.status === 200 && mediaType(response.headers) === JSON_TYPE);
     const data = parseCatalogJson(
       await readCatalogBody(response, 128 * 1024, signal),
     );

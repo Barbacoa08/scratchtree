@@ -1,19 +1,13 @@
-import { CatalogDatabase } from '../../../src/lib/catalog/database';
-import { catalogFailureCategory } from '../../../src/lib/catalog/cloud-diagnostic-error';
-import { check } from '../../../src/lib/catalog/transfer-validation';
-import { syncCatalog } from '../../../src/lib/catalog/cloud-sync';
-import type {
-  WorkerReply,
-  WorkerRequest,
-  PassRequest,
-} from '../../../src/lib/catalog/cloud-pass';
+import { nativeCatalog, webCatalog, permittedIssuer } from '../build-policy';
+import { CatalogDatabase } from '../database';
+import { catalogFailureCategory } from '../cloud-diagnostic-error';
+import { check } from '../transfer-validation';
+import { syncCatalog } from '../cloud-sync';
+import type { WorkerReply, WorkerRequest, PassRequest } from '../cloud-pass';
 import { mergeRecords } from './appends';
-import { recordDelta } from '../../../src/lib/catalog/record-layout';
-import { segment, equal } from '../../../src/lib/catalog/cloud-journal';
-import type {
-  CatalogPort,
-  Head,
-} from '../../../src/lib/catalog/cloud-protocol';
+import { recordDelta } from '../record-layout';
+import { segment, equal } from '../cloud-journal';
+import type { CatalogPort, Head } from '../cloud-protocol';
 import {
   channel,
   serve,
@@ -57,6 +51,7 @@ function transport(port: MessagePort, signal: AbortSignal): CatalogPort {
   );
   let proposal: Parameters<CatalogPort['publish']>[0] | undefined;
   return {
+    provesTipOnPublish: true,
     head: () => editor('head'),
     async prepare() {
       return [];
@@ -143,7 +138,7 @@ async function run(request: PassRequest, session: { port: MessagePort }) {
   const station = new CatalogDatabase(request.name);
   const owner = new AbortController();
   try {
-    check(location.hostname === '127.0.0.1');
+    check((nativeCatalog || webCatalog) && permittedIssuer(request.url));
     send({ kind: 'stage', stage: 'discovery' });
     await station.open();
     const result = await syncCatalog(

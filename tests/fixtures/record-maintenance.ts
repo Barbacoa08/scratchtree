@@ -14,7 +14,7 @@ import {
   updateLedger,
 } from '../../src/lib/catalog/cloud-journal';
 import { readLocal } from '../../src/lib/catalog/cloud-local';
-import { guardMaintenance } from '../scale-app/records/maintenance';
+import { guardMaintenance } from '../../src/lib/catalog/records/maintenance';
 
 export async function draftDuringPermission() {
   const name = crypto.randomUUID();

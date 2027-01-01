@@ -1,32 +1,27 @@
-import { compact, validateReceipt, reconstruct } from './receipt';
+import { compact, recordSlot, recordTipId, reconstruct } from './receipt';
 import type Dexie from 'dexie';
-import { libraryIdForUser } from '../../../src/lib/sync/intents';
-import {
-  catalogSlotId,
-  privateCatalogRow,
-} from '../../../src/lib/catalog/cloud-head';
-import {
-  assemble,
-  segment,
-  equal,
-} from '../../../src/lib/catalog/cloud-journal';
+import { libraryIdForUser } from '../../sync/intents';
+import { catalogSlotId, privateCatalogRow } from '../cloud-head';
+import { assemble, segment, equal } from '../cloud-journal';
 import {
   encodeShared,
   validateHead,
   validateShared,
   type Head,
   type SharedCatalog,
-} from '../../../src/lib/catalog/cloud-protocol';
-import { check, fields } from '../../../src/lib/catalog/transfer-validation';
+} from '../cloud-protocol';
+import { check, fields } from '../transfer-validation';
 import {
   encodeRows,
   decodeRows,
   changedRows,
   type RecordChanges,
   type RecordRows,
-} from '../../../src/lib/catalog/record-layout';
+} from '../record-layout';
 
-export async function records(db: Dexie, account: string) {
+import { recordHistory } from './history';
+
+export async function records(db: Dexie, account: string, issuer: string) {
   const slots = db.table('catalogSlots');
   const parts = db.table('catalogParts');
   const libraries = db.table('libraries');
@@ -34,52 +29,75 @@ export async function records(db: Dexie, account: string) {
   async function receipt(revision: number) {
     const id = catalogSlotId(namespace, revision);
     const slot = privateCatalogRow(await slots.get(id), id, account);
-    check(fields(slot, ['id', 'format', 'head']) && slot.format === 4);
-    validateReceipt(slot.head, account, revision);
-    return slot.head;
+    return recordSlot(slot, account, revision).head;
   }
-  async function read() {
-    const { head: stamp, rows } = await db.transaction(
+  async function read(resolveRevision?: number) {
+    const { pointers, history, rows, marker, hasBlocks } = await db.transaction(
       'r',
       slots,
       parts,
       libraries,
       async () => {
-        check((await libraries.count()) === 0);
-        const count = await slots.count();
-        const head = count ? await receipt(count) : null;
+        const pointers = await libraries.toArray();
+        const history = await slots.toArray();
         const rows: RecordRows = new Map();
-        let latest = false;
+        let marker: Record<string, unknown> | undefined;
+        let hasBlocks = false;
         await parts.each((row) => {
           const payload = privateCatalogRow(row, row.id, account);
-          if (head && payload.id === 'n2-' + head.library + '-tip') {
+          if (/^p1-[a-f0-9-]{36}-[a-f0-9]{64}$/.test(row.id)) {
             check(
-              fields(payload, ['id', 'publication']) &&
-                payload.publication === head.id,
+              fields(payload, ['id', 'data']) &&
+                typeof payload.data === 'string',
             );
-            latest = true;
-            return;
+            hasBlocks = true;
+          } else if (row.id.endsWith('-tip')) {
+            check(!marker);
+            marker = payload;
+          } else {
+            check(
+              fields(payload, ['id', 'data', 'publication']) &&
+                typeof payload.publication === 'string' &&
+                typeof payload.data === 'string',
+            );
+            rows.set(row.id, payload.data);
           }
-          check(
-            fields(payload, ['id', 'data', 'publication']) &&
-              typeof payload.publication === 'string' &&
-              typeof payload.data === 'string',
-          );
-          rows.set(row.id, payload.data);
         });
-        check(!!head === latest);
-        return { head, rows };
+        return { pointers, history, rows, marker, hasBlocks };
       },
     );
+    const trace = await recordHistory(issuer, account, pointers, history);
+    const stamp = trace.records.at(-1)?.head;
     if (!stamp) {
-      check(!rows.size);
+      check(
+        !history.length &&
+          !pointers.length &&
+          !rows.size &&
+          !marker &&
+          !hasBlocks,
+      );
       return { head: null, rows };
     }
+    check(
+      (!hasBlocks || trace.blocks.length) &&
+        marker &&
+        equal(marker, {
+          id: recordTipId(stamp.library),
+          publication: stamp.id,
+        }),
+    );
     const data = decodeRows(stamp.library, rows);
     check(validateShared(data, stamp.library) === stamp.bytes);
     const bytes = encodeShared(data);
     const head = await reconstruct(stamp, bytes);
-    return { head, rows, data, bytes };
+    // Interrupted work may predate the format transition. Resolve the exact
+    // occupied slot from the same fully validated snapshot as the latest tip.
+    const winner =
+      resolveRevision && resolveRevision <= head.revision
+        ? (trace.blocks[resolveRevision - 1]?.head ??
+          trace.records[resolveRevision - trace.blocks.length - 1].head)
+        : undefined;
+    return { head, rows, data, bytes, winner };
   }
   async function write(
     before: Awaited<ReturnType<typeof read>>,
@@ -114,12 +132,14 @@ export async function records(db: Dexie, account: string) {
     check(base.library === head.library && base.revision === head.base);
     const expected = await compact(base);
     await db.transaction('r', slots, parts, libraries, async () => {
+      // This writer is reused only after a full validated read. A released
+      // legacy pointer has two extra control rows outside the sequence.
+      const pointers = await libraries.count();
       check(
-        (await libraries.count()) === 0 &&
-          (await slots.count()) === base.revision,
+        pointers <= 1 && (await slots.count()) === base.revision + 2 * pointers,
       );
       check(equal(await receipt(base.revision), expected));
-      const tip = 'n2-' + base.library + '-tip';
+      const tip = recordTipId(base.library);
       check(
         equal(privateCatalogRow(await parts.get(tip), tip, account), {
           id: tip,
@@ -157,7 +177,7 @@ export async function records(db: Dexie, account: string) {
   ) {
     const id = catalogSlotId(namespace, head.revision);
     const receipt = { id, format: 4, head: await compact(head) };
-    const tip = { id: 'n2-' + head.library + '-tip', publication: head.id };
+    const tip = { id: recordTipId(head.library), publication: head.id };
     const changes = [
       ...delta.put.map((row) => ({ ...row, publication: head.id })),
       tip,
@@ -176,5 +196,5 @@ export async function records(db: Dexie, account: string) {
     current();
     return { receipt, changes, remove: delta.remove };
   }
-  return { read, write, receipt, update };
+  return { read, write, update };
 }

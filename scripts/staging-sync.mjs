@@ -6,6 +6,7 @@ import {
   liveCheckout,
   liveCatalogProtocol,
   liveEditor,
+  recordProtocol,
 } from '../src/lib/sync/production.ts';
 
 const privateDatabase = cloudConfiguration.databaseUrl;
@@ -72,7 +73,7 @@ export function liveSyncConfig(env) {
   const policy = {
     databaseOrigin: privateDatabase,
     accountOrigin: liveAccount,
-    protocol: liveCatalogProtocol,
+    protocol: selectedCatalogProtocol(env, liveCatalogProtocol),
     catalog: true,
     setup: true,
     billing: true,
@@ -88,14 +89,19 @@ export function liveSyncConfig(env) {
   };
 }
 
-/** @param {string} databaseOrigin @param {string} accountOrigin @param {boolean} register */
-function syncConfig(databaseOrigin, accountOrigin, register, catalog = false) {
+/** @param {NodeJS.ProcessEnv} env @param {number} blockProtocol */
+function selectedCatalogProtocol(env, blockProtocol) {
+  return env.SCRATCHTREE_RECORD_SYNC === '1' ? recordProtocol : blockProtocol;
+}
+
+/** @param {string} databaseOrigin @param {string} accountOrigin @param {boolean} register @param {number} [catalogProtocol] */
+function syncConfig(databaseOrigin, accountOrigin, register, catalogProtocol) {
   const policy = {
     databaseOrigin,
     accountOrigin,
     // Increment when the app requires a new route or a changed request contract.
-    protocol: catalog ? 6 : 2,
-    ...(catalog && { catalog: true }),
+    protocol: catalogProtocol ?? 2,
+    ...(catalogProtocol !== undefined && { catalog: true }),
   };
   return {
     databaseUrl: databaseOrigin,
@@ -119,7 +125,7 @@ export function catalogSyncConfig(env) {
     staging.databaseUrl,
     staging.accountUrl,
     false,
-    true,
+    selectedCatalogProtocol(env, 6),
   );
   // A changed network allowlist requires a new worker, but it must still
   // open the same local notes for this exact pair of origins.

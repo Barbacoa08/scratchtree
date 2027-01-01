@@ -1,12 +1,12 @@
-import type { CatalogDatabase } from '../../../src/lib/catalog/database';
-import type { Proposal } from '../../../src/lib/catalog/cloud-protocol';
+import type { CatalogDatabase } from '../database';
+import type { Proposal } from '../cloud-protocol';
 import {
   activeCatalog,
   equal,
   MaintenanceDraftChanged,
   readLedger,
-} from '../../../src/lib/catalog/cloud-journal';
-import { check } from '../../../src/lib/catalog/transfer-validation';
+} from '../cloud-journal';
+import { check } from '../transfer-validation';
 
 // A draft can commit while the worker's permission message is in flight.
 // Recheck both the exact proposal and the generation on the editor side.

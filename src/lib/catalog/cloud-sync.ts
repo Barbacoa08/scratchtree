@@ -111,6 +111,17 @@ async function send(
           signal.throwIfAborted();
           if (!equal(m, latest)) throw new MaintenanceDraftChanged();
         };
+  // A record publication reads its moving tip together with the changed
+  // rows. Finish the local comparison first so that read is authoritative.
+  // A later local save invalidates the comparison, even across suspension.
+  const matchesLocal = async (manifest: Manifest) =>
+    manifest.bytes === sourceBytes &&
+    equal((await readLocal(db, manifest)).shared, ordered(noteContents(data)));
+  const compared =
+    port.provesTipOnPublish && !beforeInsert
+      ? await matchesLocal(m)
+      : undefined;
+  signal.throwIfAborted();
   let proof: BatchProof | undefined;
   let result: PublishResult;
   try {
@@ -218,11 +229,11 @@ async function send(
   }
   // The original generation remains editable throughout the upload. Only
   // confirm after reading the actual current outcome on both sides.
-  const published = noteContents(data);
   const matches =
     latest &&
-    local.bytes === accepted.bytes &&
-    equal((await readLocal(db, local)).shared, ordered(published));
+    (compared === undefined
+      ? await matchesLocal(local)
+      : compared && sameSavedCatalog(m, local));
   // If the user restored while this upload was unresolved, its receipt
   // belongs to the retired copy. Only a new publication can confirm the restore.
   const next = updateLedger(

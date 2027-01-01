@@ -1,3 +1,4 @@
+import { recordSync } from './records/profile';
 import { checkSnapshot, publishBatch } from './cloud-batch';
 import type { WorkspaceController } from '../workspace/controller';
 import type { SyncCheckProgress } from '../diagnostics/sync-check';
@@ -127,6 +128,8 @@ export async function confirmCatalogAccount({
 
   async function confirm(): Promise<Outcome> {
     const signal = grant.signal;
+    const records = recordSync ? await import('./records/pass') : undefined;
+    grant.current();
     const guardedIdentity = {
       ...identity,
       async token(...args: Parameters<typeof identity.token>) {
@@ -180,7 +183,18 @@ export async function confirmCatalogAccount({
       !ledger.pending &&
       equal(verified.head, ledger.baseline);
     const attempt = identity.withAttempt;
+    // For the daily record pass defer the moving-tip read until the worker
+    // has checked the local journal and considered any maintenance. Writes
+    // still require an atomic slot insert and their own independent proof.
     if (
+      records &&
+      ordinary &&
+      verified &&
+      verified.checkedDay !== day &&
+      sameContent(verified.saved, expected)
+    ) {
+      checked = verified.head;
+    } else if (
       ordinary &&
       verified &&
       sameContent(verified.saved, expected) &&
@@ -189,7 +203,18 @@ export async function confirmCatalogAccount({
       progress?.('discovery');
       const head = attempt
         ? await attempt(account, signal, (scope) =>
-            checkSnapshot(scope, db, verified.head),
+            records
+              ? records.checkRecordSnapshot(
+                  {
+                    ...scope,
+                    check() {
+                      scope.check();
+                      grant.current();
+                    },
+                  },
+                  verified.head,
+                )
+              : checkSnapshot(scope, db, verified.head),
           )
         : await readCatalogHead(
             guardedIdentity,
@@ -216,7 +241,7 @@ export async function confirmCatalogAccount({
       verified &&
       attempt &&
       !sameContent(verified.saved, expected) &&
-      verified.head.chunks.length === 1
+      (records || verified.head.chunks.length === 1)
     )
       batchBase = verified.head;
 
@@ -224,89 +249,101 @@ export async function confirmCatalogAccount({
     grant.current();
     progress?.('reconciliation');
     const deferred = Error('Waiting for a private draft checkpoint.');
-    const result = await runCatalogPass(
-      {
-        name: db.name,
-        url,
-        account,
-        expectedEpoch: expected.epoch,
-        ...(batchBase && { batchBase }),
-        ...(checked && { checked }),
-        ...(consent && { consent }),
-        ...(!grant.setup &&
-          !consent &&
-          ledger?.baseline && { sweepAt: grant.serverTime }),
-      },
-      signal,
-      guardedIdentity,
-      async (activate) => {
-        grant.current();
-        const handoff = binding.adoptionOptions();
-        let pendingComposer = false;
-        const adopted = await controller.adoptCatalog(
-          async () => {
-            grant.current();
-            // Once committed, finish rebinding even if logout was requested.
-            let next: Manifest;
-            try {
-              next = await activate();
-            } catch {
-              return handoff.interrupted(async () => {
-                const current = await db.manifest.get('active');
-                if (current && equal(current, selected.info)) return null;
-                if (!current || !(await readLedger(db, account, current)))
-                  mismatch();
-                return current;
-              });
-            }
-            return handoff.incoming(next);
-          },
-          {
-            ...handoff,
-            pendingComposer: () => {
-              pendingComposer = true;
-            },
-          },
-        );
-        if (
-          !adopted &&
-          pendingComposer &&
-          ledger?.baseline &&
-          !grant.setup &&
-          !consent &&
-          !ledger.replacing
-        )
-          throw deferred;
-        if (adopted) {
-          selected = binding.session;
-          expected = selected.info;
-        }
-        return adopted;
-      },
-      progress,
-      batchBase && attempt
-        ? async (batch) => {
-            grant.current();
-            if (!equal(batch.base, batchBase)) mismatch();
-            const proof = await attempt(account, signal, (scope) =>
-              publishBatch(
-                {
-                  ...scope,
-                  check: () => {
-                    scope.check();
-                    grant.current();
-                  },
-                },
-                db,
-                batch,
-                progress,
-              ),
-            );
-            grant.current();
-            return proof;
+    const request = {
+      name: db.name,
+      url,
+      account,
+      expectedEpoch: expected.epoch,
+      ...(batchBase && { batchBase }),
+      ...(checked && { checked }),
+      ...(consent && { consent }),
+      ...(!grant.setup &&
+        !consent &&
+        ledger?.baseline && { sweepAt: grant.serverTime }),
+    };
+    const adopt: Parameters<typeof runCatalogPass>[3] = async (activate) => {
+      grant.current();
+      const handoff = binding.adoptionOptions();
+      let pendingComposer = false;
+      const adopted = await controller.adoptCatalog(
+        async () => {
+          grant.current();
+          // Once committed, finish rebinding even if logout was requested.
+          let next: Manifest;
+          try {
+            next = await activate();
+          } catch {
+            return handoff.interrupted(async () => {
+              const current = await db.manifest.get('active');
+              if (current && equal(current, selected.info)) return null;
+              if (!current || !(await readLedger(db, account, current)))
+                mismatch();
+              return current;
+            });
           }
-        : undefined,
-    ).catch((error): SyncResult => {
+          return handoff.incoming(next);
+        },
+        {
+          ...handoff,
+          pendingComposer: () => {
+            pendingComposer = true;
+          },
+        },
+      );
+      if (
+        !adopted &&
+        pendingComposer &&
+        ledger?.baseline &&
+        !grant.setup &&
+        !consent &&
+        !ledger.replacing
+      )
+        throw deferred;
+      if (adopted) {
+        selected = binding.session;
+        expected = selected.info;
+      }
+      return adopted;
+    };
+    const pass = records
+      ? records.runRecords(
+          () => grant.current(),
+          request,
+          signal,
+          guardedIdentity,
+          adopt,
+          progress,
+        )
+      : runCatalogPass(
+          request,
+          signal,
+          guardedIdentity,
+          adopt,
+          progress,
+          batchBase && attempt
+            ? async (batch) => {
+                grant.current();
+                if (!equal(batch.base, batchBase)) mismatch();
+                const proof = await attempt(account, signal, (scope) =>
+                  publishBatch(
+                    {
+                      ...scope,
+                      check: () => {
+                        scope.check();
+                        grant.current();
+                      },
+                    },
+                    db,
+                    batch,
+                    progress,
+                  ),
+                );
+                grant.current();
+                return proof;
+              }
+            : undefined,
+        );
+    const result = await pass.catch((error): SyncResult => {
       if (error !== deferred) throw error;
       return { status: 'pending', head: null };
     });

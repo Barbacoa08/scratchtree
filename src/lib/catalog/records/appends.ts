@@ -1,11 +1,8 @@
-import { scopeIndex } from '../../../src/lib/domain/hierarchy';
-import type { Item } from '../../../src/lib/domain/notes';
-import { equal } from '../../../src/lib/catalog/cloud-journal';
-import { mergeIncomingShared } from '../../../src/lib/catalog/cloud-merge';
-import {
-  type SharedCatalog,
-  validateShared,
-} from '../../../src/lib/catalog/cloud-protocol';
+import { scopeIndex } from '../../domain/hierarchy';
+import type { Item } from '../../domain/notes';
+import { equal } from '../cloud-journal';
+import { mergeIncomingShared } from '../cloud-merge';
+import { type SharedCatalog, validateShared } from '../cloud-protocol';
 
 // Two devices may append different notes to the same live stream while
 // disconnected. Only combine pure appends. Preserve every cloud position

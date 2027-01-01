@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { channel, serve } from '../scale-app/records/control';
+import { channel, serve } from '../../src/lib/catalog/records/control';
 import { MaintenanceDraftChanged } from '../../src/lib/catalog/cloud-journal';
 import { CatalogSyncError } from '../../src/lib/catalog/cloud-diagnostic-error';
 

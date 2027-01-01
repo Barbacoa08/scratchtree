@@ -1,13 +1,17 @@
-import {
-  runCatalogPass,
-  type PassRequest,
-} from '../../../src/lib/catalog/cloud-pass';
-import type { CatalogIdentity } from '../../../src/lib/catalog/cloud-identity';
-import { CatalogDatabase } from '../../../src/lib/catalog/database';
-import { check } from '../../../src/lib/catalog/transfer-validation';
+import { recordSync } from './profile';
+import { nativeCatalog, webCatalog, permittedIssuer } from '../build-policy';
+import { runCatalogWorker, type PassRequest } from '../cloud-pass';
+import type { CatalogIdentity } from '../cloud-identity';
+import { CatalogDatabase } from '../database';
+import { check } from '../transfer-validation';
 import { type Journal, channel, serve } from './control';
-import { equal } from '../../../src/lib/catalog/cloud-journal';
-import { recordPort, resumeBaseline, checkRecordSnapshot } from './port';
+import { equal } from '../cloud-journal';
+import {
+  recordPort,
+  resumeBaseline,
+  checkRecordSnapshot,
+  hasSuccessor,
+} from './port';
 export { checkRecordSnapshot };
 
 // The cloud add-on observes document visibility. Keep it and its login,
@@ -18,12 +22,13 @@ export async function runRecords(
   request: PassRequest,
   signal: AbortSignal,
   identity: CatalogIdentity,
-  adopt: Parameters<typeof runCatalogPass>[3],
-  progress?: Parameters<typeof runCatalogPass>[4],
+  adopt: Parameters<typeof runCatalogWorker>[3],
+  progress?: Parameters<typeof runCatalogWorker>[4],
 ) {
   check(
-    location.hostname === '127.0.0.1' &&
-      import.meta.env.MODE === 'public-web-catalog' &&
+    recordSync &&
+      (nativeCatalog || webCatalog) &&
+      permittedIssuer(request.url) &&
       identity.withAttempt,
   );
   return identity.withAttempt(request.account, signal, async (attempt) => {
@@ -63,27 +68,23 @@ export async function runRecords(
         type: 'module',
       });
       worker.postMessage({ port: port2 }, [port2]);
-      const unavailable = async (): Promise<never> => {
-        throw Error('The record worker cannot use the block transport.');
-      };
-      const result = await runCatalogPass(
+      const result = await runCatalogWorker(
         { ...request, checked },
         scope.signal,
-        { token: unavailable, addSlot: unavailable },
+        worker,
         adopt,
         progress,
-        undefined,
-        worker,
       );
       scope.check();
-      // A peer can publish while a restarted worker verifies the journal.
-      // Never label the earlier revision current after a changed marker.
+      // A peer can advance during local verification. A restart checked
+      // the marker earlier. A daily pass deferred its one read.
       if (
-        !request.checked &&
         checked &&
         result.status === 'confirmed' &&
         equal(result.head, checked) &&
-        !(await checkRecordSnapshot(scope, checked))
+        (request.checked
+          ? !(await checkRecordSnapshot(scope, checked))
+          : await hasSuccessor(scope, checked))
       )
         return { status: 'pending' as const, head: checked };
       return result;

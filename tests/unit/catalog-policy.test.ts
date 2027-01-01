@@ -1,6 +1,7 @@
 import { test, expect } from 'vitest';
 import {
   catalogSyncConfig,
+  liveSyncConfig,
   nativeCatalogSyncConfig,
   stagingSyncConfig,
 } from '../../scripts/staging-sync.mjs';
@@ -15,6 +16,41 @@ test('the isolated editor requires explicit sync selection and its own worker po
   expect(policy?.register).toBe(false);
   expect(policy?.policy.id).not.toBe(stagingSyncConfig(env)?.policy.id);
   expect(policy?.policy.catalog).toBe(true);
+});
+
+test('record sync changes the Catalog network identity and keeps the same storage and service settings', () => {
+  const selected = {
+    ...env,
+    SCRATCHTREE_CATALOG_SYNC: '1',
+    SCRATCHTREE_NATIVE_CATALOG_SYNC: '1',
+    SCRATCHTREE_STAGING_REGISTRATION: 'off',
+  };
+  const record = { SCRATCHTREE_RECORD_SYNC: '1' };
+  for (const [configure, settings, protocol] of [
+    [catalogSyncConfig, selected, 6],
+    [catalogSyncConfig, { ...selected, SCRATCHTREE_CATALOG_SETUP: '1' }, 6],
+    [nativeCatalogSyncConfig, selected, 6],
+    [liveSyncConfig, {}, 7],
+  ] as const) {
+    const original = configure(settings)!;
+    const candidate = configure({ ...settings, ...record })!;
+    expect(original.policy.protocol).toBe(protocol);
+    expect(candidate.policy.protocol).toBe(8);
+    expect(candidate.policy.id).not.toBe(original.policy.id);
+    expect(candidate).toEqual({
+      ...original,
+      policy: { ...original.policy, protocol: 8, id: candidate.policy.id },
+    });
+    expect(configure({ ...settings, SCRATCHTREE_RECORD_SYNC: '0' })).toEqual(
+      original,
+    );
+  }
+  expect(catalogSyncConfig({ ...env, ...record })).toBeNull();
+  expect(nativeCatalogSyncConfig({ ...env, ...record })).toBeNull();
+  expect(stagingSyncConfig({ ...env, ...record })).toEqual(
+    stagingSyncConfig(env),
+  );
+  expect(() => liveSyncConfig({ ...env, ...record })).toThrow();
 });
 
 test('test-only trial setup changes the network policy without changing the local store', () => {

@@ -7,7 +7,12 @@ const user = 'fixture-user';
 const email = 'fixture@example.test';
 const token = 'fixture-bearer';
 
-export function mockAccount(origin: string, enabled: boolean, now = Date.now) {
+export function mockAccount(
+  origin: string,
+  enabled: boolean,
+  now = Date.now,
+  records = false,
+) {
   const rows = new Map<string, Record<string, unknown>>();
   const slots = new Map<string, Slot>();
   const blocked: string[] = [];
@@ -37,7 +42,10 @@ export function mockAccount(origin: string, enabled: boolean, now = Date.now) {
       authorized
     ) {
       counts.grants++;
+      if (records && req.postDataJSON()?.syncFormat !== 'catalog-v2')
+        return reply({}, 409);
       return reply({
+        ...(records && { syncFormat: 'catalog-v2' }),
         subject: user,
         email,
         state: 'lifetime',
@@ -144,6 +152,7 @@ export function mockAccount(origin: string, enabled: boolean, now = Date.now) {
     route,
     counts,
     blocked,
+    snapshot: () => ({ slots: [...slots.values()], parts: [...rows.values()] }),
     head: () => [...slots.values()].at(-1)?.head,
   };
 }

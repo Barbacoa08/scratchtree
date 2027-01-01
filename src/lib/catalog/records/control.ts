@@ -3,18 +3,15 @@ import type {
   Proposal,
   PublishResult,
   SharedCatalog,
-} from '../../../src/lib/catalog/cloud-protocol';
-import type {
-  RecordChanges,
-  RecordRows,
-} from '../../../src/lib/catalog/record-layout';
-import type { SyncCheckFailure } from '../../../src/lib/diagnostics/sync-check';
+} from '../cloud-protocol';
+import type { RecordChanges, RecordRows } from '../record-layout';
+import type { SyncCheckFailure } from '../../diagnostics/sync-check';
 import {
   CatalogSyncError,
   catalogFailureCategory,
-} from '../../../src/lib/catalog/cloud-diagnostic-error';
-import { MaintenanceDraftChanged } from '../../../src/lib/catalog/cloud-journal';
-import { awaitCatalogSignal } from '../../../src/lib/catalog/cloud-http';
+} from '../cloud-diagnostic-error';
+import { MaintenanceDraftChanged } from '../cloud-journal';
+import { awaitCatalogSignal } from '../cloud-http';
 
 // The worker owns the frozen journal and never receives an account token.
 // A fresh reply port pairs every request, including reentrant page lookups.

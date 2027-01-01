@@ -1,23 +1,16 @@
-import { catalogSlotId } from '../../../src/lib/catalog/cloud-head';
-import { libraryIdForUser } from '../../../src/lib/sync/intents';
+import {
+  catalogSlotId,
+  privateCatalogRow,
+  validateCatalogSlot,
+} from '../cloud-head';
+import { libraryIdForUser } from '../../sync/intents';
 import { guardMaintenance } from './maintenance';
-import { compact } from './receipt';
-import {
-  withCatalogDatabase,
-  type Attempt,
-} from '../../../src/lib/catalog/cloud-publication';
-import {
-  type Head,
-  type Proposal,
-} from '../../../src/lib/catalog/cloud-protocol';
-import { CatalogDatabase } from '../../../src/lib/catalog/database';
-import {
-  activeCatalog,
-  readLedger,
-  equal,
-  segment,
-} from '../../../src/lib/catalog/cloud-journal';
-import { check } from '../../../src/lib/catalog/transfer-validation';
+import { compact, recordSlot, recordTipId } from './receipt';
+import { withCatalogDatabase, type Attempt } from '../cloud-publication';
+import { type Head, type Proposal } from '../cloud-protocol';
+import { CatalogDatabase } from '../database';
+import { activeCatalog, readLedger, equal, segment } from '../cloud-journal';
+import { check } from '../transfer-validation';
 import { readProof, exactRows } from './proof';
 import { records } from './replica';
 import {
@@ -59,13 +52,8 @@ export function recordPort(
     const cursor =
       pending || ledger?.pending ? 'records-reader' : 'records-writer';
     return withCatalogDatabase(scope, cursor, async (db) => {
-      const remote = await records(db, account);
-      const view = await remote.read();
-      const winner =
-        pending && view.head && view.head.revision > pending.base
-          ? await remote.receipt(pending.base + 1)
-          : null;
-      return { view, winner };
+      const remote = await records(db, account, scope.issuer.origin);
+      return remote.read(pending && pending.base + 1);
     });
   }
   return {
@@ -80,12 +68,11 @@ export function recordPort(
         speculative = undefined;
         return known;
       }
-      snapshot = (await inspect()).view;
+      snapshot = await inspect();
       return snapshot.head;
     },
     async get(head, index) {
-      if (!snapshot || !equal(snapshot.head, head))
-        snapshot = (await inspect()).view;
+      if (!snapshot || !equal(snapshot.head, head)) snapshot = await inspect();
       check(snapshot.bytes && equal(snapshot.head, head));
       return segment(snapshot.bytes, index, head);
     },
@@ -99,7 +86,7 @@ export function recordPort(
         scope,
         base && !beforeInsert ? 'records-commit' : 'records-writer',
         async (db, signal, current, warm) => {
-          const remote = await records(db, account);
+          const remote = await records(db, account, scope.issuer.origin);
           const active = await activeCatalog(station);
           const ledger = await readLedger(station, account, active);
           check(
@@ -181,6 +168,13 @@ export function recordPort(
             'catalogParts?publication=' + head.id,
             signal,
           );
+          // A later commit removes the marker from the filtered response.
+          // Prove our exact outcome and the new tip together before settling.
+          if (
+            Array.isArray(rows) &&
+            !rows.some((row) => row?.id === recordTipId(head.library))
+          )
+            return;
           exactRows(rows, change.changes, account);
           current();
           return true;
@@ -196,13 +190,14 @@ export function recordPort(
       // revision. A lost race, abort, or unreadable proof discards it.
       let retained = false;
       try {
-        const { view, winner } = await inspect(p);
+        const view = await inspect(p);
+        const { winner } = view;
         check(winner && view.head);
         published = true;
         snapshot = view;
         if (winner.id !== head.id)
           return { result: { status: 'stale', head: view.head } };
-        check(equal(winner, await compact(head)));
+        check(equal(winner, 'chunks' in winner ? head : await compact(head)));
         scope.check();
         retained = equal(view.head, head);
         return { result: { status: 'accepted', head } };
@@ -214,7 +209,7 @@ export function recordPort(
 }
 
 export async function checkRecordSnapshot(scope: Attempt, head: Head) {
-  const id = 'n2-' + head.library + '-tip';
+  const id = recordTipId(head.library);
   const row = await readProof(scope, 'catalogParts/' + id, scope.signal);
   if (
     !row ||
@@ -225,6 +220,27 @@ export async function checkRecordSnapshot(scope: Attempt, head: Head) {
     return null;
   exactRows([row], [{ id, publication: head.id }], scope.account);
   return head;
+}
+
+// Check the contiguous slot boundary on restart.
+// A valid successor races the earlier tip and requires a new discovery.
+// An old-format successor is never legal after the first record receipt.
+export async function hasSuccessor(scope: Attempt, head: Head) {
+  const next = head.revision + 1;
+  const id = catalogSlotId(await libraryIdForUser(scope.account), next);
+  const slot = await readProof(scope, 'catalogSlots/' + id, scope.signal, true);
+  if (slot === undefined) return false;
+  const successor = recordSlot(
+    privateCatalogRow(slot, id, scope.account),
+    scope.account,
+    next,
+  );
+  check(
+    successor.id === id &&
+      successor.head.library === head.library &&
+      successor.head.id !== head.id,
+  );
+  return true;
 }
 
 // A restart loses the in-memory cursor. Match the durable baseline against
@@ -245,8 +261,16 @@ export async function resumeBaseline(
     await libraryIdForUser(scope.account),
     head.revision,
   );
-  const expected = { id, format: 4, head: await compact(head) };
   const slot = await readProof(scope, 'catalogSlots/' + id, scope.signal);
+  const payload = privateCatalogRow(slot, id, scope.account);
+  if (!Object.hasOwn(payload, 'format')) {
+    // The same journal can end at the exact pre-upgrade block slot. Force
+    // a complete read of its successor before ordinary reconciliation.
+    validateCatalogSlot(payload, id, head.revision, scope.account);
+    check(equal(payload.head, head));
+    return;
+  }
+  const expected = { id, format: 4, head: await compact(head) };
   exactRows([slot], [expected], scope.account);
   return (await checkRecordSnapshot(scope, head)) ?? undefined;
 }

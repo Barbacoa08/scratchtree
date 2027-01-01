@@ -226,7 +226,7 @@ try {
         const proof = cold.filter((b) => b.path.startsWith('/my/'));
         assert.deepEqual(
           proof.map((b) => b.path),
-          ['/my/catalogSlots', '/my/catalogParts', '/my/catalogParts'],
+          ['/my/catalogSlots', '/my/catalogParts', '/my/catalogSlots'],
         );
         const coldBytes = summary(restart).bytes;
         assert(coldBytes > 0 && coldBytes < 10000);
@@ -357,6 +357,68 @@ try {
         ).toBeVisible({ timeout: 25000 });
         await confirmed(resumed);
         assert.equal(transport.commits.length, initial + 13);
+        // Hold the exact receipt while another device catches up and saves.
+        // The first writer must acknowledge its own receipt and follow the peer.
+        transport.afterNextReceipt(async () => {
+          await resumed.evaluate(() =>
+            window.dispatchEvent(new Event('focus')),
+          );
+          await expect(
+            resumed.getByText('Before peer', { exact: true }).first(),
+          ).toBeVisible({ timeout: 20000 });
+          await confirmed(resumed);
+          await change(resumed, 'Later peer');
+          await confirmed(resumed);
+        });
+        await change(verify, 'Before peer');
+        await expect(
+          verify.getByText('Later peer', { exact: true }).first(),
+        ).toBeVisible({ timeout: 25000 });
+        await confirmed(verify);
+        assert.equal(transport.commits.length, initial + 15);
+        // On a new server day, hold the worker reply until a peer has
+        // committed. Even this maintenance pass needs a final live check.
+        transport.advanceDays(1);
+        await verify.evaluate(() => {
+          window.Worker = class extends Worker {
+            constructor(url: string | URL, options?: WorkerOptions) {
+              super(url, options);
+              if (!String(url).includes('records.worker-')) return;
+              const hold = (event: MessageEvent) => {
+                if (event.data?.kind !== 'done') return;
+                event.stopImmediatePropagation();
+                this.removeEventListener('message', hold);
+                document.documentElement.dataset.held = 'true';
+                window.addEventListener(
+                  'resume-worker',
+                  () =>
+                    this.dispatchEvent(
+                      new MessageEvent('message', { data: event.data }),
+                    ),
+                  { once: true },
+                );
+              };
+              this.addEventListener('message', hold);
+              window.Worker = Object.getPrototypeOf(window.Worker);
+            }
+          };
+          window.dispatchEvent(new Event('focus'));
+        });
+        await verify.waitForFunction(
+          () => document.documentElement.dataset.held === 'true',
+          null,
+          { timeout: 15000 },
+        );
+        await change(resumed, 'During daily check');
+        await confirmed(resumed);
+        await verify.evaluate(() =>
+          window.dispatchEvent(new Event('resume-worker')),
+        );
+        await expect(
+          verify.getByText('During daily check', { exact: true }).first(),
+        ).toBeVisible({ timeout: 25000 });
+        await confirmed(verify);
+        assert.equal(transport.commits.length, initial + 16);
         assert.deepEqual(transport.blocked, []);
         console.log(
           JSON.stringify({
@@ -364,7 +426,7 @@ try {
             version: browser.version(),
             release,
             initial,
-            writes: 13,
+            writes: 16,
             observed,
             edit,
             done,
