@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { onMount } from 'svelte';
+  import { onMount, type Snippet } from 'svelte';
   import { version } from '../../../package.json';
   import { diagnostics } from '../diagnostics/runtime';
   import {
@@ -11,6 +11,7 @@
   import Icon from './Icon.svelte';
   import TroubleshootingNotice from './TroubleshootingNotice.svelte';
   let {
+    footer,
     visible,
     blocked,
     onstorage,
@@ -18,6 +19,7 @@
     onactive,
     onopen,
   }: {
+    footer?: Snippet;
     visible: boolean;
     blocked: boolean;
     onstorage?: (source: HTMLButtonElement) => void;
@@ -92,80 +94,83 @@
   hidden={!visible}
   bind:this={rail}
 >
-  <h2>Help &amp; support</h2>
-  <section>
-    <div class="slot">
-      {#if running}
-        <div class="row">
-          <strong>Troubleshooting</strong><time
-            >{Math.floor(remaining / 60)}:{String(remaining % 60).padStart(
-              2,
-              '0',
-            )}</time
-          >
-        </div>
-        <small>{eventCount(total)} recorded</small>
-        <p class="last" aria-live="polite">{latest}</p>
-      {:else}
-        <p>Start a session, then repeat the steps that caused the problem.</p>
-        <small class="caption">Up to 15 minutes · Local only</small>
-      {/if}
-    </div>
-    <button
-      data-session-control
-      class="primary"
-      disabled={blocked}
-      bind:this={control}
-      onclick={toggle}
-    >
-      <span class:reserve={running} aria-hidden={running}
-        >Start troubleshooting</span
-      >
-      {#if running}<span>Stop</span>{/if}
-    </button>
-  </section>
-  {#if onstorage || onaccount}
-    <div class="library destinations">
-      <h3>Library</h3>
-      {#if onstorage}
-        <button
-          aria-haspopup="dialog"
-          disabled={blocked}
-          onclick={(e) => onstorage?.(e.currentTarget)}
-        >
-          <Icon name="storage" /><span>View Storage</span><Icon
-            name="chevron"
-          />
-        </button>
-      {/if}
-      {#if onaccount}
-        <button
-          aria-haspopup="dialog"
-          disabled={blocked}
-          onclick={(e) => onaccount?.(e.currentTarget)}
-        >
-          <Icon name="account" /><span>Account &amp; plan</span><Icon
-            name="chevron"
-          />
-        </button>
-      {/if}
-    </div>
-  {/if}
-  <div class="privacy destinations">
-    <h3>Privacy &amp; diagnostics</h3>
-    {#each diagnosticPages as [label, icon]}
+  <div class="help-body">
+    <h2>Help &amp; support</h2>
+    <section>
+      <div class="slot">
+        {#if running}
+          <div class="row">
+            <strong>Troubleshooting</strong><time
+              >{Math.floor(remaining / 60)}:{String(remaining % 60).padStart(
+                2,
+                '0',
+              )}</time
+            >
+          </div>
+          <small>{eventCount(total)} recorded</small>
+          <p class="last" aria-live="polite">{latest}</p>
+        {:else}
+          <p>Start a session, then repeat the steps that caused the problem.</p>
+          <small class="caption">Up to 15 minutes · Local only</small>
+        {/if}
+      </div>
       <button
-        aria-haspopup="dialog"
+        data-session-control
+        class="primary"
         disabled={blocked}
-        onclick={(e) => onopen(e.currentTarget, label)}
+        bind:this={control}
+        onclick={toggle}
       >
-        <Icon name={icon} /><span>{label}</span><Icon name="chevron" />
+        <span class:reserve={running} aria-hidden={running}
+          >Start troubleshooting</span
+        >
+        {#if running}<span>Stop</span>{/if}
       </button>
-    {/each}
+    </section>
+    {#if onstorage || onaccount}
+      <div class="library destinations">
+        <h3>Library</h3>
+        {#if onstorage}
+          <button
+            aria-haspopup="dialog"
+            disabled={blocked}
+            onclick={(e) => onstorage?.(e.currentTarget)}
+          >
+            <Icon name="storage" /><span>View Storage</span><Icon
+              name="chevron"
+            />
+          </button>
+        {/if}
+        {#if onaccount}
+          <button
+            aria-haspopup="dialog"
+            disabled={blocked}
+            onclick={(e) => onaccount?.(e.currentTarget)}
+          >
+            <Icon name="account" /><span>Account &amp; plan</span><Icon
+              name="chevron"
+            />
+          </button>
+        {/if}
+      </div>
+    {/if}
+    <div class="privacy destinations">
+      <h3>Privacy &amp; diagnostics</h3>
+      {#each diagnosticPages as [label, icon]}
+        <button
+          aria-haspopup="dialog"
+          disabled={blocked}
+          onclick={(e) => onopen(e.currentTarget, label)}
+        >
+          <Icon name={icon} /><span>{label}</span><Icon name="chevron" />
+        </button>
+      {/each}
+    </div>
+    {#if problem}<p role="alert">
+        This device couldn’t save diagnostic history or preferences.
+      </p>{/if}
   </div>
-  {#if problem}<p role="alert">
-      This device couldn’t save diagnostic history or preferences.
-    </p>{/if}
+  {@render footer?.()}
   <small class="version">Scratchtree {version}</small>
 </aside>
 {#if notice}
@@ -186,7 +191,7 @@
     overflow: auto;
     background: var(--panel);
     border-left: 1px solid var(--rail-border);
-    padding: 1rem;
+    padding: 0 1rem 1rem;
     font-size: 0.8rem;
     line-height: 1.45;
     overflow-wrap: anywhere;
@@ -195,6 +200,32 @@
   aside:not([hidden]) {
     display: flex;
     flex-direction: column;
+  }
+  .help-body {
+    display: flex;
+    flex-direction: column;
+    flex: 1 1 auto;
+    min-height: 88px;
+    overflow: auto;
+    margin: 0 -1rem;
+    padding: 1rem;
+    scrollbar-width: thin;
+    scroll-padding-block: 0.5rem;
+  }
+  .help-body > * {
+    flex: none;
+  }
+  /* Soften clipped rows without obscuring keyboard focus or the footer. */
+  .help-body:not(:focus-within) {
+    mask-image: linear-gradient(
+      transparent,
+      black 1rem,
+      black calc(100% - 1rem),
+      transparent
+    );
+  }
+  .privacy.destinations:last-child {
+    margin-bottom: 0;
   }
   h2 {
     font-size: 1rem;
@@ -314,8 +345,17 @@
     color: var(--secondary);
   }
   .version {
-    margin-top: auto;
+    flex: none;
+    margin-top: 0;
     padding-top: 0.75rem;
     border-top: 1px solid var(--divider);
+  }
+  @media (max-height: 420px) {
+    aside {
+      padding-bottom: 6px;
+    }
+    .version {
+      padding-top: 6px;
+    }
   }
 </style>

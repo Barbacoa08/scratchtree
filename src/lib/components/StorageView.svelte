@@ -6,7 +6,6 @@
     STORAGE_LIMIT,
     type StorageDisplay,
   } from '../sync/storage-usage';
-  import Icon from './Icon.svelte';
 
   let {
     storage,
@@ -17,8 +16,6 @@
     blocked,
     focusHelp,
     onmodalchange,
-    dismissed,
-    ondismiss,
   }: {
     storage: StorageDisplay;
     localCatalog: boolean;
@@ -28,21 +25,17 @@
     blocked: boolean;
     focusHelp: () => void;
     onmodalchange: (open: boolean) => void;
-    dismissed: boolean;
-    ondismiss: () => void;
   } = $props();
 
   let open = $state(false);
   let trigger: HTMLButtonElement | undefined;
-  let shortcut = $state<HTMLButtonElement>();
-  let dismissButton = $state<HTMLButtonElement>();
   let heading = $state<HTMLHeadingElement>();
   const headingId = $props.id();
-  const permanent = $derived(
+  const urgent = $derived(
     storage.stage === 'full' || storage.stage === 'paused',
   );
   const message = $derived.by(() => {
-    if (!showAllowance || (!localKnown && !permanent)) return '';
+    if (!showAllowance || (!localKnown && !urgent)) return '';
     switch (storage.stage) {
       case 'normal':
         return 'Storage is within your plan.';
@@ -63,23 +56,6 @@
     }
   });
 
-  const notice = $derived(
-    storage.signedIn && !!message && (!dismissed || permanent),
-  );
-  // A confirmation can remove a focused notice or replace its action.
-  $effect.pre(() => {
-    const active = document.activeElement;
-    if (
-      ((!notice || permanent) && active === dismissButton) ||
-      ((!notice || !permanent) && active === shortcut)
-    ) {
-      void tick().then(() => {
-        if (document.activeElement !== document.body) return;
-        if (shortcut) shortcut.focus();
-        else focusHelp();
-      });
-    }
-  });
   onMount(() => () => onmodalchange(false));
 
   function mountDialog(node: HTMLDialogElement) {
@@ -106,51 +82,6 @@
     });
   }
 </script>
-
-{#if notice}
-  <div class="storage-footer">
-    <div class="summary" class:urgent={permanent}>
-      <div>
-        <p role="status">{message}</p>
-        {#if storage.freeUpBytes > 0}
-          <p class="usage">
-            Free up at least {formatStorage(storage.freeUpBytes, 'up')} to resume
-            sync.
-          </p>
-        {:else if storage.cloudBytes !== null}
-          <p class="usage">
-            {formatStorage(storage.cloudBytes)} last confirmed in the cloud
-          </p>
-        {/if}
-      </div>
-      {#if !permanent}
-        <button
-          bind:this={dismissButton}
-          class="dismiss"
-          type="button"
-          aria-label="Dismiss storage message"
-          onclick={() => {
-            ondismiss();
-            focusHelp();
-          }}>×</button
-        >
-      {/if}
-    </div>
-    {#if permanent}
-      <div class="auth-footer storage-trigger">
-        <button
-          bind:this={shortcut}
-          type="button"
-          aria-haspopup="dialog"
-          disabled={blocked}
-          onclick={(e) => show(e.currentTarget)}
-        >
-          <Icon name="storage" /> View Storage
-        </button>
-      </div>
-    {/if}
-  </div>
-{/if}
 
 {#if open}
   <dialog
@@ -226,10 +157,7 @@
           </p>
         {/if}
       </div>
-      {#if storage.signedIn && message}<p
-          class="notice"
-          class:urgent={permanent}
-        >
+      {#if storage.signedIn && message}<p class="notice" class:urgent>
           {message}
         </p>{/if}
       {#if storage.freeUpBytes > 0}
@@ -251,48 +179,9 @@
 {/if}
 
 <style>
-  .storage-footer {
-    min-width: 0;
-  }
-  .storage-trigger {
-    margin-top: 0;
-  }
-  .summary {
-    display: flex;
-    align-items: start;
-    gap: 0.35rem;
-    margin: 0.5rem 0.5rem 0;
-    padding: 0.5rem;
-    border-radius: 0.4rem;
-    font-size: 0.8125rem;
-    background: light-dark(#e8f0f9, #30455d);
-    color: light-dark(#244e74, #e0efff);
-  }
-  .summary.urgent,
   .notice.urgent {
     background: light-dark(#fbe7e4, #522927);
     color: light-dark(#8c3329, #ffcdc6);
-  }
-  .summary > div {
-    flex: 1;
-    min-width: 0;
-  }
-  .summary p {
-    margin: 0;
-  }
-  .summary .usage {
-    margin-top: 0.2rem;
-  }
-  .summary .dismiss {
-    flex: none;
-    min-width: 1.75rem;
-    min-height: 1.75rem;
-    padding: 0;
-    border: 0;
-    background: transparent;
-    color: inherit;
-    font-size: 1.1rem;
-    line-height: 1;
   }
   .account-body:focus-visible {
     outline: 2px solid currentColor;

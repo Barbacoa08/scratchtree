@@ -558,10 +558,15 @@ test('over allowance at sign-in, continue locally, then resume with the complete
     await page.reload();
     await expect(saved(page, 'AB')).toBeVisible({ timeout: 15000 });
     await expect(saved(page, '雪🌲')).toBeVisible();
-    await button(page, 'View Storage').click();
+    await button(page, 'Show Help & support').click();
+    await page
+      .getByRole('region', { name: 'Sync storage' })
+      .getByRole('button', { name: 'View Storage' })
+      .click();
     const dialog = page.getByRole('dialog', { name: 'View Storage' });
     await expect(dialog).toContainText('Free up at least 9 bytes');
     await button(page, 'Close').click();
+    await button(page, 'Hide Help & support').click();
     expect(await cloud.port.head()).toBeUndefined();
     await saved(page, 'Large notes').dblclick();
     const edit = page.getByRole('textbox', { name: 'Edit Markdown' });
