@@ -78,7 +78,7 @@ A full library can be up to date. Above the allowance, preserve local editing an
 
 ### Changing Catalog sync from blocks to records
 
-**Selected for the next coordinated upgrade.** Retain Dexie, the library identity, device profiles, local drafts, and the existing editor experience. After sync, backup verification, and a coordinated shutdown, append the first record revision to the verified block history. Keep the old journal. Upgrade one closed Mac at a time in place, retaining sign-in and verifying both directions before distribution. Follow the [upgrade rehearsal](tests/scale-app/records/coordinated/README.md) and [release safeguards](docs/RELEASING.md#catalog-block-to-record-upgrade). This decision leaves the release, live transfer, and any rollback subject to separate approval.
+**Adopted in 0.9.0.** Retain Dexie, the library identity, device profiles, local drafts, and the existing editor experience. After sync, backup verification, and a coordinated shutdown, append the first record revision to the verified block history. Keep the old journal. Upgrade one closed Mac at a time in place, retaining sign-in and verifying both directions before distribution. Follow the [upgrade rehearsal](tests/scale-app/records/coordinated/README.md) and [release safeguards](docs/RELEASING.md#catalog-block-to-record-upgrade). This decision leaves the release, live transfer, and any rollback subject to separate approval.
 
 ### Long plain-text previews
 
