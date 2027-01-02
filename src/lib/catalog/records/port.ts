@@ -42,7 +42,7 @@ export function recordPort(
   const writer = snapshots.metadata;
   const reader = snapshots.proof;
   check(writer !== reader);
-  let snapshot: Pick<Snapshot, 'bytes' | 'head'> | undefined;
+  let snapshot: Pick<Snapshot, 'bytes' | 'data' | 'head'> | undefined;
   let speculative = base;
   let published = false;
   async function inspect(pending?: Proposal) {
@@ -62,22 +62,34 @@ export function recordPort(
       );
     const cursor =
       pending || ledger?.pending ? 'records-reader' : 'records-writer';
-    return withCatalogDatabase(scope, cursor, async (db) => {
-      const remote = await records(db, account, scope.issuer.origin);
-      const view = await remote.read(
-        pending ? pending.base + 1 : anchor?.revision,
-      );
-      // A changed marker only signals a possible advance. Prove continuity
-      // from the exact saved receipt in the freshly pulled history.
-      if (anchor)
-        check(
-          view.head &&
-            view.head.library === anchor.library &&
-            view.head.revision > anchor.revision &&
-            equal(view.winner, await compact(anchor)),
+    return withCatalogDatabase(
+      scope,
+      cursor,
+      async (db, signal, current, warm, cache) => {
+        const remote = await records(db, account, scope.issuer.origin);
+        const view = await remote.read(
+          pending ? pending.base + 1 : anchor?.revision,
+          cache,
         );
-      return view;
-    });
+        // A changed marker only signals a possible advance. Prove continuity
+        // from the exact saved receipt in the freshly pulled history.
+        if (anchor)
+          check(
+            view.head &&
+              view.head.library === anchor.library &&
+              view.head.revision > anchor.revision &&
+              equal(view.winner, await compact(anchor)),
+          );
+        // Hold only what the worker can consume. Large record sets and
+        // snapshots over the cache budget keep the chunked read path.
+        return {
+          head: view.head,
+          bytes: view.bytes,
+          winner: view.winner,
+          data: anchor && cache?.after ? view.data : undefined,
+        };
+      },
+    );
   }
   return {
     async head() {
@@ -93,6 +105,12 @@ export function recordPort(
       }
       snapshot = await inspect();
       return snapshot.head;
+    },
+    async verifiedIncoming(head) {
+      if (!prior) return;
+      scope.check();
+      check(!published && snapshot?.bytes && equal(snapshot.head, head));
+      if (snapshot.data) return { data: snapshot.data, bytes: snapshot.bytes };
     },
     async get(head, index) {
       if (!snapshot || !equal(snapshot.head, head)) snapshot = await inspect();

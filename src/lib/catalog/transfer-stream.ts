@@ -2,7 +2,6 @@
 // release files stay separate from one another and from V8 exports.
 import { catalogRelease } from './build-policy';
 import type { Table } from 'dexie';
-import { utf8Bytes } from '../domain/utf8';
 import { itemLabel } from '../domain/hierarchy';
 import {
   matchesSource,
@@ -89,8 +88,14 @@ async function* records(
   db: CatalogDatabase,
   m: Manifest,
   includeDrafts: boolean,
+  validation: TransferValidation,
 ): AsyncGenerator<Row> {
   const { epoch } = m;
+  function validated(row: Row, storedBytes?: number) {
+    const measuredBytes = validation.accept(row);
+    check(storedBytes === undefined || measuredBytes === storedBytes);
+    return row;
+  }
   // Only the skeletal order is retained across pages. Verify the exact
   // owner and persistent rank while joining each header with its source.
   let orderCount = 0;
@@ -131,9 +136,21 @@ async function* records(
         size += page[end++].bytes;
       }
       const headers = page.slice(start, end);
-      const sources = await db.sources.bulkGet(
-        headers.map((h) => [epoch, h.key]),
-      );
+      // Preserve exact-key reads for backups. The frequent saved-only pass
+      // can read the bounded range in one request because both tables share
+      // the same key order. Check every pair and the final counts either way.
+      const sources = includeDrafts
+        ? await db.sources.bulkGet(headers.map((h) => [epoch, h.key]))
+        : await db.sources
+            .where(':id')
+            .between(
+              [epoch, headers[0].key],
+              [epoch, headers.at(-1)!.key],
+              true,
+              true,
+            )
+            .limit(headers.length)
+            .toArray();
       for (let i = 0; i < headers.length; i++) {
         const {
             epoch: stored,
@@ -166,9 +183,9 @@ async function* records(
           position: place.position,
           markdown: source.markdown,
         };
-        check(itemLabel(item) === title && utf8Bytes(item.markdown) === bytes);
+        check(itemLabel(item) === title);
         placements.delete(item.id);
-        yield ['item', item];
+        yield validated(['item', item], bytes);
       }
       start = end;
     }
@@ -178,7 +195,7 @@ async function* records(
     for await (const page of pages(db.drafts, epoch, (d) => d.key, 16)) {
       for (const { epoch: stored, ...draft } of page) {
         check(stored === epoch);
-        yield ['draft', draft];
+        yield validated(['draft', draft]);
       }
     }
   }
@@ -187,14 +204,14 @@ async function* records(
       check(
         tombstone.epoch === epoch && tombstone.key === exactKey(tombstone.id),
       );
-      yield ['purge', tombstone.id, tombstone.purgedAt];
+      yield validated(['purge', tombstone.id, tombstone.purgedAt]);
     }
   }
   const recovery = await db.recovery.where('epoch').equals(epoch).toArray();
   recovery.sort((a, b) => (a.index ?? -1) - (b.index ?? -1));
   for (const [i, r] of recovery.entries()) {
     check(r.id === r.record.id && r.index === i);
-    yield ['recovery', r.record];
+    yield validated(['recovery', r.record]);
   }
 }
 
@@ -219,10 +236,7 @@ export function validatedRecords(
   return { metadata, counts, rows: rows() };
 
   async function* rows() {
-    for await (const row of records(db, m, mode === 'complete')) {
-      validation.accept(row);
-      yield row;
-    }
+    yield* records(db, m, mode === 'complete', validation);
     validation.finish(m.epoch);
     const { drafts, draftBytes, ...saved } = counts;
     for (const key of Object.keys(saved) as (keyof typeof saved)[])

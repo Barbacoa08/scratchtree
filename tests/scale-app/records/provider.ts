@@ -70,7 +70,7 @@ export function provider(origin: string) {
   let afterReceipt: (() => Promise<void>) | undefined;
   let afterMarker: (() => Promise<void>) | undefined;
   let corrupt = false;
-  let nextPull: 'stale' | 'receipt' | undefined;
+  let nextPull: 'stale' | 'receipt' | 'owner' | undefined;
   let damagedCache = false;
   let damagedReceipt = false;
   // Read bodies at the mock provider. Browser response events can omit the
@@ -246,6 +246,26 @@ export function provider(origin: string) {
       if (nextPull === 'stale') {
         result.length = 0;
         revision = since;
+      } else if (nextPull === 'owner') {
+        // Replace an unchanged source page in the SDK pull. Its key, text,
+        // and receipt remain valid, but it no longer belongs to this account.
+        const existing = commits[since - 1]
+          .find((c) => c.table === 'catalogParts')
+          ?.muts.find((m) =>
+            m.values?.some((row) => row.id.includes('-text-')),
+          );
+        const page = existing?.values?.find((row) => row.id.includes('-text-'));
+        assert(existing && page);
+        result.push({
+          table: 'catalogParts',
+          muts: [
+            {
+              ...existing,
+              keys: [page.id],
+              values: [{ ...page, owner: 'different-user' }],
+            },
+          ],
+        });
       } else {
         // Keep a valid, contiguous history and publication ID, but change
         // the commitment in the previously confirmed receipt.
@@ -311,7 +331,7 @@ export function provider(origin: string) {
     damageReceipt: () => {
       damagedReceipt = true;
     },
-    damageNextPull: (fault: 'stale' | 'receipt') => {
+    damageNextPull: (fault: 'stale' | 'receipt' | 'owner') => {
       nextPull = fault;
     },
     damageColdCache: () => {

@@ -8,7 +8,7 @@ import {
   partStart,
   partEnd,
   chunkDigest,
-  decodeShared,
+  decodeSnapshot,
   encodeShared,
   validateHead,
   validateProposal,
@@ -115,8 +115,28 @@ export async function freeze(
   base: number,
   data: SharedCatalog,
   prior?: Frozen,
-): Promise<Frozen> {
-  validateShared(data, library);
+): Promise<Frozen & { sourceBytes: number }> {
+  return freezeValidated(
+    account,
+    library,
+    base,
+    data,
+    validateShared(data, library),
+    prior,
+  );
+}
+
+// For a direct saved snapshot, readLocal already checked every source,
+// purge, group, and ordering constraint through TransferValidation.
+// Never use this for a merge, replacement, or reduction projection.
+export async function freezeValidated(
+  account: string,
+  library: string,
+  base: number,
+  data: SharedCatalog,
+  sourceBytes: number,
+  prior?: Frozen,
+) {
   const bytes = encodeShared(data),
     chunks: string[] = [];
   const ends = prior ? layout(bytes, prior) : undefined;
@@ -136,38 +156,48 @@ export async function freeze(
   for (let i = 0; i < count; i++)
     chunks.push(await chunkDigest(segment(bytes, i, proposal)));
   validateProposal(proposal, account);
-  return { proposal, bytes };
+  return { proposal, bytes, sourceBytes };
 }
 
-export async function assemble(
+type BlockReader = (i: number) => Promise<Uint8Array>;
+
+// With an already validated snapshot, a second read only has to establish
+// that each block still matches its position in the exact same proposal.
+export async function verifyBlocks(
   p: Proposal,
-  read: (i: number) => Promise<Uint8Array>,
+  read: BlockReader,
+  bytes?: Uint8Array,
 ) {
-  const bytes = new Uint8Array(p.size);
   for (const [i, hash] of p.chunks.entries()) {
     const block = await read(i);
     check(
-      block.length === segment(bytes, i, p).length &&
+      block.length === partEnd(p, i) - partStart(p, i) &&
         (await chunkDigest(block)) === hash,
       'Invalid catalog block.',
     );
-    bytes.set(block, partStart(p, i));
+    bytes?.set(block, partStart(p, i));
   }
-  const data = decodeShared(bytes, p.library);
-  if ('bytes' in p)
-    check(
-      validateShared(data, p.library) === p.bytes,
-      'Storage confirmation disagrees.',
-    );
-  return { data, bytes };
 }
 
-export async function stored(db: CatalogDatabase, p: Proposal) {
-  return assemble(p, async (i) => {
+export async function assemble(p: Proposal, read: BlockReader) {
+  const bytes = new Uint8Array(p.size);
+  await verifyBlocks(p, read, bytes);
+  const { data, sourceBytes } = decodeSnapshot(bytes, p.library);
+  if ('bytes' in p)
+    check(sourceBytes === p.bytes, 'Storage confirmation disagrees.');
+  return { data, bytes, sourceBytes };
+}
+
+export function journalReader(db: CatalogDatabase, p: Proposal): BlockReader {
+  return async (i) => {
     const row = await blocks(db).get(part(p, i));
     check(row?.bytes instanceof Uint8Array, 'Incomplete catalog journal.');
     return row.bytes;
-  });
+  };
+}
+
+export function stored(db: CatalogDatabase, p: Proposal) {
+  return assemble(p, journalReader(db, p));
 }
 
 export async function availableCatalog(db: CatalogDatabase) {

@@ -4,6 +4,8 @@ import { CloudAuthController } from '../sync/auth';
 import type { SyncPort, SyncState } from '../sync/service-types';
 import type { syncProfile } from '../sync/sync-profile';
 import type { WorkspaceController } from '../workspace/controller';
+import { recordSync } from './records/profile';
+import { recordWarmup } from './records/warmup';
 import { readLedger } from './cloud-journal';
 import { catalogAccountAccess } from './cloud-account-access';
 import {
@@ -154,7 +156,10 @@ export async function attachCatalogAccount(
   let timer: ReturnType<typeof setTimeout> | undefined;
   let cleanup: Promise<void> | undefined;
 
+  const warmup = recordWarmup();
+
   function localOnly() {
+    warmup.cancel();
     verified = undefined;
     review = undefined;
     expiredSetup = undefined;
@@ -164,6 +169,7 @@ export async function attachCatalogAccount(
     publish({});
   }
   function needsCleanup() {
+    warmup.cancel();
     expiredSetup = undefined;
     billing?.clear();
     publish({
@@ -227,6 +233,7 @@ export async function attachCatalogAccount(
       mergeNotes: () => setup(review),
       signOut: async () => {
         quiescing = true;
+        warmup.cancel();
         clearTimeout(timer);
         active?.cancel.abort();
         billing?.cancel();
@@ -309,6 +316,7 @@ export async function attachCatalogAccount(
   }
   function schedule(ms: number) {
     clearTimeout(timer);
+    warmup.cancel();
     timer = setTimeout(() => void background(), ms);
   }
   function background(manual = false) {
@@ -350,6 +358,7 @@ export async function attachCatalogAccount(
     const done = Promise.resolve()
       .then(() => pass(caller, trigger, owner, consent))
       .finally(() => {
+        warmup.cancel();
         const superseded = active?.saved && state.issue === 'syncFailed';
         active = undefined;
         if (caller.aborted || review || access.marker?.mode !== 'attached')
@@ -410,6 +419,7 @@ export async function attachCatalogAccount(
         controller,
         access,
         authorize,
+        takePrepared: warmup.take,
         url: profile.databaseUrl,
         signal: caller,
         verified: verified?.stale ? undefined : verified,
@@ -558,7 +568,27 @@ export async function attachCatalogAccount(
       detail: null,
     });
     if (active) active.saved = true;
-    else schedule(350);
+    else {
+      schedule(350);
+      // For small libraries the normal worker already finishes quickly.
+      // Reserve speculative local processing for multi-megabyte saves.
+      if (
+        recordSync &&
+        verified &&
+        !verified.stale &&
+        verified.saved.epoch === next.epoch &&
+        verified.head.account === access.marker?.account &&
+        next.bytes >= 4_000_000 &&
+        next.bytes <= ALLOWANCE &&
+        navigator.onLine !== false
+      )
+        warmup.schedule({
+          kind: 'prepare',
+          name: db.name,
+          epoch: next.epoch,
+          base: verified.head,
+        });
+    }
   }
 
   const sync: SyncPort = {
@@ -615,6 +645,7 @@ export async function attachCatalogAccount(
     if (document.visibilityState !== 'hidden') void background();
   }
   function offline() {
+    warmup.cancel();
     if (!automatic()) return;
     active?.cancel.abort();
     publish({ state: 'offline' });
@@ -623,6 +654,7 @@ export async function attachCatalogAccount(
   function close() {
     if (alive.aborted) return;
     lifetime.abort();
+    warmup.cancel();
     clearTimeout(timer);
     signal.removeEventListener('abort', close);
     window.removeEventListener('focus', resume);

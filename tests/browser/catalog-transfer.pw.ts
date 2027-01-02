@@ -355,6 +355,12 @@ test('prior catalog pairs reopen, survive metadata changes, and rejoin on a sour
       const unchanged = await db.sources.get(key);
       if (!unchanged || !old) throw Error('Missing source.');
       const [held] = await readSavedMarkdown(db, s.bound, [id]);
+      await db.headers.put({ ...pinned, bytes: pinned.bytes - 1 });
+      await fails(
+        () => collect(exportLibrary(db, profile, s.bound)),
+        /Invalid catalog transfer/,
+      );
+      await db.headers.put(pinned);
       await db.sources.put({ ...unchanged, version: pinned.version });
       await fails(
         () => readSavedMarkdown(db, s.bound, [id]),
