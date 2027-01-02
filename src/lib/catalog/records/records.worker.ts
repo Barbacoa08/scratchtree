@@ -2,6 +2,7 @@ import { nativeCatalog, webCatalog, permittedIssuer } from '../build-policy';
 import { CatalogDatabase } from '../database';
 import { catalogFailureCategory } from '../cloud-diagnostic-error';
 import { check } from '../transfer-validation';
+import { prepare, type Preparation } from './prepare';
 import { syncCatalog } from '../cloud-sync';
 import type { WorkerReply, WorkerRequest, PassRequest } from '../cloud-pass';
 import { mergeRecords } from './appends';
@@ -52,7 +53,9 @@ function transport(port: MessagePort, signal: AbortSignal): CatalogPort {
   let proposal: Parameters<CatalogPort['publish']>[0] | undefined;
   return {
     provesTipOnPublish: true,
+    recordSnapshots: true,
     head: () => editor('head'),
+    verifiedIncoming: (head) => editor('verifiedIncoming', head),
     async prepare() {
       return [];
     },
@@ -102,9 +105,18 @@ let permit: ((allow: boolean) => void) | undefined;
 let installed: (() => void) | undefined;
 let session: { port: MessagePort } | undefined;
 let started = false;
+let preparing: { name: string; result: ReturnType<typeof prepare> } | undefined;
 self.onmessage = ({
   data,
-}: MessageEvent<WorkerRequest | { port: MessagePort }>) => {
+}: MessageEvent<Preparation | WorkerRequest | { port: MessagePort }>) => {
+  if ('kind' in data && data.kind === 'prepare') {
+    check(!started && !session && !preparing);
+    preparing = {
+      name: data.name,
+      result: prepare(data).catch(() => undefined),
+    };
+    return;
+  }
   if ('port' in data) {
     check(!session && !started);
     session = data;
@@ -148,6 +160,10 @@ async function run(request: PassRequest, session: { port: MessagePort }) {
       {
         signal: owner.signal,
         checked: request.checked,
+        prepared:
+          request.batchBase && preparing?.name === request.name
+            ? await preparing.result
+            : undefined,
         mergeIncoming: mergeRecords,
         expectedEpoch: request.expectedEpoch,
         consent: request.consent,

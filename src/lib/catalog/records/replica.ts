@@ -20,6 +20,10 @@ import {
 } from '../record-layout';
 
 import { recordHistory, retainedRelease } from './history';
+import { recordChangeLimit, type RecordReadCache } from './read-cache';
+
+const cacheWireLimit = 64 * 1024 * 1024;
+const cachePartLimit = 80_000;
 
 export async function records(db: Dexie, account: string, issuer: string) {
   const slots = db.table('catalogSlots');
@@ -31,8 +35,12 @@ export async function records(db: Dexie, account: string, issuer: string) {
     const slot = privateCatalogRow(await slots.get(id), id, account);
     return recordSlot(slot, account, revision).head;
   }
-  async function read(resolveRevision?: number) {
-    const { pointers, history, rows, marker, hasBlocks } = await db.transaction(
+  async function scan(
+    resolveRevision?: number,
+    before?: RecordReadCache['before'],
+    changed?: ReadonlySet<string>,
+  ) {
+    const { pointers, history, rows, marker, blocks } = await db.transaction(
       'r',
       slots,
       parts,
@@ -41,17 +49,17 @@ export async function records(db: Dexie, account: string, issuer: string) {
         const pointers = await libraries.toArray();
         const history = await slots.toArray();
         const rows: RecordRows = new Map();
+        const blocks = new Set<string>();
         let marker: Record<string, unknown> | undefined;
-        let hasBlocks = false;
-        await parts.each((row) => {
-          const payload = privateCatalogRow(row, row.id, account);
-          if (/^p1-[a-f0-9-]{36}-[a-f0-9]{64}$/.test(row.id)) {
+        function admit(row: unknown, id: string) {
+          const payload = privateCatalogRow(row, id, account);
+          if (/^p1-[a-f0-9-]{36}-[a-f0-9]{64}$/.test(id)) {
             check(
               fields(payload, ['id', 'data']) &&
                 typeof payload.data === 'string',
             );
-            hasBlocks = true;
-          } else if (row.id.endsWith('-tip')) {
+            blocks.add(id);
+          } else if (id.endsWith('-tip')) {
             check(!marker);
             marker = payload;
           } else {
@@ -60,13 +68,33 @@ export async function records(db: Dexie, account: string, issuer: string) {
                 typeof payload.publication === 'string' &&
                 typeof payload.data === 'string',
             );
-            rows.set(row.id, payload.data);
+            rows.set(id, payload.data);
           }
-        });
-        return { pointers, history, rows, marker, hasBlocks };
+        }
+        if (before && changed) {
+          const load: string[] = [];
+          for (const id of await parts.toCollection().primaryKeys()) {
+            check(typeof id === 'string');
+            if (!changed.has(id) && before.rows.has(id))
+              rows.set(id, before.rows.get(id)!);
+            else if (!changed.has(id) && before.blocks.has(id)) blocks.add(id);
+            else load.push(id);
+            check(load.length <= recordChangeLimit);
+          }
+          const fetched = await parts.bulkGet(load);
+          for (const [index, id] of load.entries()) admit(fetched[index], id);
+        } else await parts.each((row) => admit(row, row.id));
+        return { pointers, history, rows, marker, blocks };
       },
     );
     const trace = await recordHistory(issuer, account, pointers, history);
+    if (before)
+      check(
+        equal(
+          trace.records[before.head.revision - trace.blocks.length - 1]?.head,
+          await compact(before.head),
+        ),
+      );
     const stamp = trace.records.at(-1)?.head;
     if (!stamp) {
       check(
@@ -74,20 +102,19 @@ export async function records(db: Dexie, account: string, issuer: string) {
           !pointers.length &&
           !rows.size &&
           !marker &&
-          !hasBlocks,
+          !blocks.size,
       );
-      return { head: null, rows };
+      return { head: null, rows, blocks };
     }
     check(
-      (!hasBlocks || trace.blocks.length) &&
+      (!blocks.size || trace.blocks.length) &&
         marker &&
         equal(marker, {
           id: recordTipId(stamp.library),
           publication: stamp.id,
         }),
     );
-    const data = decodeRows(stamp.library, rows);
-    check(validateShared(data, stamp.library) === stamp.bytes);
+    const data = decodeRows(stamp.library, rows, stamp.bytes);
     const bytes = encodeShared(data);
     const head = await reconstruct(stamp, bytes);
     // Interrupted work may predate the format transition. Resolve the exact
@@ -97,7 +124,36 @@ export async function records(db: Dexie, account: string, issuer: string) {
         ? (trace.blocks[resolveRevision - 1]?.head ??
           trace.records[resolveRevision - trace.blocks.length - 1].head)
         : undefined;
-    return { head, rows, data, bytes, winner };
+    return { head, rows, blocks, data, bytes, winner };
+  }
+  async function read(resolveRevision?: number, cache?: RecordReadCache) {
+    const generation = cache?.generation;
+    const changed = cache?.changes?.();
+    let view;
+    if (
+      cache?.before &&
+      !cache.before.invalid &&
+      resolveRevision === cache.before.head.revision &&
+      changed?.has(recordTipId(cache.before.head.library))
+    ) {
+      try {
+        const candidate = await scan(resolveRevision, cache.before, changed);
+        if (generation === cache.generation) view = candidate;
+      } catch {
+        // Unsupported mutations, missed hints, and unreadable rows cannot
+        // settle anything. Retry with the independent full read.
+      }
+    }
+    view ??= await scan(resolveRevision);
+    if (cache)
+      cache.after =
+        generation === cache.generation &&
+        view.head &&
+        view.head.size <= cacheWireLimit &&
+        view.rows.size + view.blocks.size <= cachePartLimit
+          ? { head: view.head, rows: view.rows, blocks: view.blocks }
+          : undefined;
+    return view;
   }
   async function write(
     before: Awaited<ReturnType<typeof read>>,

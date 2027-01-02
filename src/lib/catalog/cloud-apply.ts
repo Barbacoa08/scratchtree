@@ -1,6 +1,7 @@
 import type { Draft, Item } from '../domain/notes';
 import type { RecoveryRecord } from '../sync/backup';
 import { activeCatalog, equal, sameSavedCatalog } from './cloud-journal';
+import { sameCatalogItem } from './cloud-merge';
 import type { SharedCatalog } from './cloud-protocol';
 import {
   splitItem,
@@ -52,7 +53,7 @@ export async function prepareIncoming(
     check(projected.id === item.id);
     const old = before.get(item.id);
     before.delete(item.id);
-    if (old && equal(old, projected)) continue;
+    if (old && sameCatalogItem(old, projected)) continue;
     if (old) touched.add(owner(old));
     touched.add(owner(item));
     const [header, source] = splitItem(epoch, item, revision);

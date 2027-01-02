@@ -60,6 +60,7 @@ interface Options {
   url: string;
   signal: AbortSignal;
   verified?: Confirmation;
+  takePrepared?: () => Worker | undefined;
   consent?: JoinReview;
   restartSetup: boolean;
   granted(remaining: () => number): void;
@@ -85,6 +86,7 @@ export async function confirmCatalogAccount({
   url,
   signal,
   verified,
+  takePrepared,
   consent,
   restartSetup,
   granted,
@@ -315,7 +317,7 @@ export async function confirmCatalogAccount({
           guardedIdentity,
           adopt,
           progress,
-          { stale, expected, transferring },
+          { stale, expected, transferring, takePrepared },
         )
       : runCatalogPass(
           request,
@@ -396,10 +398,11 @@ export async function confirmCatalogAccount({
         head,
         ...(!grant.setup &&
           !consent &&
-          ledger?.baseline &&
-          !ledger.pending &&
-          !ledger.replacing &&
-          equal(ledger.baseline, head) && { checkedDay: day }),
+          !ledger?.pending &&
+          !ledger?.replacing &&
+          (equal(ledger?.baseline, head) || (records && result.trashClear)) && {
+            checkedDay: day,
+          }),
       },
     };
   }

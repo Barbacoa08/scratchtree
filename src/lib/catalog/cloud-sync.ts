@@ -1,3 +1,5 @@
+import { trashCutoff } from '../domain/trash-retention';
+import type { PreparedSave } from './records/prepare';
 import type { Batch, BatchProof } from './cloud-batch';
 import type { CatalogDatabase, Manifest } from './database';
 import { check } from './transfer-validation';
@@ -20,6 +22,8 @@ import {
   readLedger,
   sameSavedCatalog,
   saveLedger,
+  journalReader,
+  verifyBlocks,
   segment,
   stored,
   updateLedger,
@@ -36,10 +40,16 @@ import {
 import { adoptReplacement } from './cloud-restore';
 import { expiredCatalogTrash } from './cloud-maintenance';
 import { retireAbandonedUploads } from './cloud-abandoned';
-import { mergeIncomingShared, safeReductions } from './cloud-merge';
+import {
+  mergeIncomingShared,
+  sameCatalogContents,
+  safeReductions,
+  verifiedPeerAdvance,
+} from './cloud-merge';
 
 interface Options {
   mergeIncoming?: typeof mergeIncomingShared;
+  prepared?: PreparedSave;
   checked?: Head;
   batch?: { base: Head; submit: (batch: Batch) => Promise<BatchProof> };
   expectedEpoch?: string;
@@ -60,7 +70,34 @@ export interface JoinReview {
 }
 export type SyncResult =
   | { status: 'merge'; review: JoinReview }
-  | { status: 'confirmed' | 'pending' | 'paused'; head: Head | null };
+  | {
+      status: 'confirmed' | 'pending' | 'paused';
+      head: Head | null;
+      trashClear?: true;
+    };
+
+// A newly published or adopted revision can settle today's maintenance only
+// if even the earliest explicit deletion cannot expire before tomorrow.
+// Otherwise leave the regular draft-aware sweep in charge.
+function confirmed(
+  head: Head,
+  data: SharedCatalog,
+  sweepAt?: number,
+): SyncResult {
+  const day = 86_400_000;
+  const cutoff =
+    sweepAt === undefined
+      ? Infinity
+      : trashCutoff((Math.floor(sweepAt / day) + 1) * day);
+  const clear = data.items.every(
+    (item) => item.deletedAt === null || item.deletedAt >= cutoff,
+  );
+  return {
+    status: 'confirmed',
+    head,
+    ...(clear && { trashClear: true as const }),
+  };
+}
 
 async function currentCatalog(
   db: CatalogDatabase,
@@ -87,10 +124,18 @@ async function send(
   confirmedBaseline = false,
   batch?: Options['batch'],
   prior?: SharedCatalog,
+  fresh?: {
+    data: SharedCatalog;
+    bytes: Uint8Array;
+    sourceBytes: number;
+    sweepAt?: number;
+  },
 ): Promise<SyncResult> {
   const p = link.pending!;
-  const { data, bytes } = await stored(db, p);
-  const sourceBytes = validateShared(data, p.library);
+  // Only the worker that validated and persisted this exact saved revision
+  // can supply it directly. Retries always reconstruct from the journal.
+  if (fresh) await verifyBlocks(p, journalReader(db, p));
+  const { data, bytes, sourceBytes } = fresh ?? (await stored(db, p));
   check(sourceBytes <= ALLOWANCE);
   signal.throwIfAborted();
   if (!batch && (head?.revision ?? 0) === p.base) {
@@ -119,7 +164,10 @@ async function send(
     equal((await readLocal(db, manifest)).shared, ordered(noteContents(data)));
   const compared =
     port.provesTipOnPublish && !beforeInsert
-      ? await matchesLocal(m)
+      ? fresh
+        ? m.bytes === sourceBytes &&
+          sameSavedCatalog(m, await activeCatalog(db))
+        : await matchesLocal(m)
       : undefined;
   signal.throwIfAborted();
   let proof: BatchProof | undefined;
@@ -188,7 +236,7 @@ async function send(
     equal(accepted, {
       ...p,
       revision: p.base + 1,
-      bytes: validateShared(data, p.library),
+      bytes: sourceBytes,
     }),
     'Unexpected publication receipt.',
   );
@@ -203,7 +251,7 @@ async function send(
   if (latest) {
     check(equal(current, accepted));
     const inherited = new Set(link.baseline?.chunks);
-    await assemble(current, (i) => {
+    await verifyBlocks(current, (i) => {
       signal.throwIfAborted();
       if (snapshot) {
         check(i === 0 && snapshot.bytes);
@@ -251,7 +299,9 @@ async function send(
     sameSavedCatalog(local, await currentCatalog(db, link.account, next)) &&
     !signal.aborted
   )
-    return { status: 'confirmed', head: accepted };
+    return port.recordSnapshots
+      ? confirmed(accepted, data, fresh?.sweepAt)
+      : { status: 'confirmed', head: accepted };
   return {
     status: local.bytes > ALLOWANCE ? 'paused' : 'pending',
     head: accepted,
@@ -297,7 +347,27 @@ async function reconcile(
     stable && options.checked && equal(link?.baseline, options.checked)
       ? options.checked
       : undefined;
-  const head = batch?.base ?? checked ?? (await port.head());
+  // A later draft checkpoint alone cannot change the prepared saved notes.
+  // Recheck the active generation and entire ledger under the sync lock.
+  const prepared =
+    stable &&
+    port.recordSnapshots &&
+    options.prepared &&
+    sameSavedCatalog(options.prepared.manifest, m) &&
+    equal(options.prepared.ledger, link)
+      ? options.prepared
+      : undefined;
+  // The editor reads the disposable replica while its worker verifies the
+  // durable baseline. Neither may change the other or publish on its own.
+  const [head, prefetched, localSnapshot] = await Promise.all([
+    batch?.base ?? checked ?? port.head(),
+    stable && link?.baseline && port.recordSnapshots
+      ? (prepared?.saved ?? stored(db, link.baseline))
+      : undefined,
+    stable && port.recordSnapshots
+      ? (prepared?.local ?? readLocal(db, m))
+      : undefined,
+  ]);
   signal.throwIfAborted();
   if (head !== null) validateHead(head, account);
   if (link?.baseline) {
@@ -349,12 +419,21 @@ async function reconcile(
       );
     return { status: 'paused', head: link?.baseline ?? null };
   }
-  const saved = link?.baseline ? await stored(db, link.baseline) : undefined;
+  const saved =
+    prefetched ??
+    (link?.baseline ? await stored(db, link.baseline) : undefined);
   const base = saved?.data;
   const prior = link?.baseline;
   const byDigest = new Map(prior?.chunks.map((digest, i) => [digest, i]));
+  const advanced = head && !equal(head, prior);
+  const verified =
+    advanced && prior && !paused && !link?.replacing && !options.consent
+      ? await port.verifiedIncoming?.(head)
+      : undefined;
+  signal.throwIfAborted();
   const remote =
-    head && !equal(head, link?.baseline)
+    verified ??
+    (advanced
       ? await assemble(head, (i) => {
           signal.throwIfAborted();
           const match = byDigest.get(head.chunks[i]);
@@ -366,7 +445,7 @@ async function reconcile(
               : undefined,
           );
         })
-      : undefined;
+      : undefined);
   if (base?.generation && remote)
     check(remote.data.generation, 'A newer sync format is required.');
   // An explicit restore only supersedes the particular cloud revision
@@ -400,13 +479,17 @@ async function reconcile(
   // Reconciliation operates on the note contents. The wire marker belongs
   // to the whole history, including later edits and over-limit reductions.
   const shared = remote && noteContents(remote.data);
-  const local = await readLocal(
-    db,
-    m,
-    paused && base ? { base, current: shared ?? base } : undefined,
-  );
+  const ready = advanced ? undefined : prepared;
+  const local =
+    localSnapshot ??
+    (await readLocal(
+      db,
+      m,
+      paused && base ? { base, current: shared ?? base } : undefined,
+    ));
   let candidate = local.shared;
   let recoverySourceIds: ReadonlySet<string> | undefined;
+  let verifiedCandidate = false;
   if (head && remote && shared) {
     const joining = !base && content(local.shared) && content(shared);
     if (joining) {
@@ -421,17 +504,25 @@ async function reconcile(
       if (!equal(options.consent, review)) return { status: 'merge', review };
       candidate = firstJoin(local.shared, shared, library);
     } else if (base) {
-      const incoming = (options.mergeIncoming ?? mergeIncomingShared)(
-        base,
-        local.shared,
-        shared,
-        local.held,
-      );
-      candidate = ordered(incoming.shared);
-      recoverySourceIds = incoming.recoverySourceIds;
+      if (verified && verifiedPeerAdvance(base, local.shared, shared)) {
+        candidate = shared;
+        verifiedCandidate = true;
+      } else {
+        const incoming = (options.mergeIncoming ?? mergeIncomingShared)(
+          base,
+          local.shared,
+          shared,
+          local.held,
+        );
+        candidate = ordered(incoming.shared);
+        recoverySourceIds = incoming.recoverySourceIds;
+      }
     } else candidate = content(local.shared) ? local.shared : ordered(shared);
     check(equal(await port.head(), head), 'The synced library changed.');
-    if (joining || recoverySourceIds?.size || !equal(candidate, local.shared)) {
+    const sameAsLocal = verifiedCandidate
+      ? sameCatalogContents(candidate, local.shared)
+      : equal(candidate, local.shared);
+    if (joining || recoverySourceIds?.size || !sameAsLocal) {
       const latest = await currentCatalog(db, account, link);
       check(
         sameSavedCatalog(m, latest) && (!joining || equal(m, latest)),
@@ -468,7 +559,11 @@ async function reconcile(
       });
       link = next;
     }
-    if (!paused && validateShared(candidate, library) > ALLOWANCE)
+    if (
+      !paused &&
+      !verifiedCandidate &&
+      validateShared(candidate, library) > ALLOWANCE
+    )
       return { status: 'paused', head };
   }
   if (paused) {
@@ -477,25 +572,31 @@ async function reconcile(
   }
   if (generation) candidate = { ...candidate, generation };
   const wire = remote ?? saved;
-  const frozen = await freeze(
-    account,
-    library,
-    head?.revision ?? 0,
-    candidate,
-    port.reuseParts && head && wire
-      ? { proposal: head, bytes: wire.bytes }
-      : undefined,
-  );
+  const frozen = verifiedCandidate
+    ? undefined
+    : (ready?.frozen ??
+      (await freeze(
+        account,
+        library,
+        head?.revision ?? 0,
+        candidate,
+        port.reuseParts && head && wire
+          ? { proposal: head, bytes: wire.bytes }
+          : undefined,
+      )));
   if (
     batch &&
-    (frozen.proposal.chunks.length !== 1 ||
+    (!frozen ||
+      frozen.proposal.chunks.length !== 1 ||
       equal(frozen.proposal.chunks, head?.chunks))
   )
     return reconcile(db, account, port, { ...options, batch: undefined });
   if (
     head &&
-    equal(frozen.proposal.chunks, head.chunks) &&
-    frozen.proposal.size === head.size
+    (verifiedCandidate ||
+      (frozen &&
+        equal(frozen.proposal.chunks, head.chunks) &&
+        frozen.proposal.size === head.size))
   ) {
     check(
       checked || equal(await port.head(), head),
@@ -550,12 +651,32 @@ async function reconcile(
         return send(db, latest, request, port, head, signal, true);
       }
     }
-    return { status: paused ? 'paused' : 'confirmed', head };
+    return paused
+      ? { status: 'paused', head }
+      : port.recordSnapshots
+        ? confirmed(head, candidate, options.sweepAt)
+        : { status: 'confirmed', head };
   }
-  check(validateShared(candidate, library) <= ALLOWANCE);
+  check(frozen);
+  check(frozen.sourceBytes <= ALLOWANCE);
   const next = updateLedger(account, m, head, frozen.proposal, replacing);
   await saveLedger(db, m, link, next, signal, frozen);
-  return send(db, m, next, port, head, signal, false, batch, wire?.data);
+  const fresh =
+    port.recordSnapshots &&
+    port.provesTipOnPublish &&
+    !remote &&
+    !paused &&
+    !replacing &&
+    !batch &&
+    base
+      ? {
+          data: candidate,
+          bytes: frozen.bytes,
+          sourceBytes: frozen.sourceBytes,
+          sweepAt: options.sweepAt,
+        }
+      : undefined;
+  return send(db, m, next, port, head, signal, false, batch, wire?.data, fresh);
 }
 
 // Each pass publishes at most one immutable revision. A retry can advance a

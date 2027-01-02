@@ -201,6 +201,8 @@ try {
             1000,
           );
         }
+        // Cross a real maintenance boundary before A checks and B catches up.
+        transport.advanceDays(1);
         const checked = await unchanged(a);
         await editor(a).fill('Private draft');
         await sleep(800);

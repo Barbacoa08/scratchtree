@@ -6,6 +6,7 @@ import {
 import { scopeIndex } from '../domain/hierarchy';
 import type { Item, NoteGroup } from '../domain/notes';
 import { utf8Bytes } from '../domain/utf8';
+import { equal } from './cloud-journal';
 import { validateShared, type SharedCatalog } from './cloud-protocol';
 import { owner } from './transfer-validation';
 
@@ -24,6 +25,10 @@ function isNote(row: Row): row is Item {
 
 function rows(catalog: SharedCatalog) {
   validateShared(catalog, validationLibrary);
+  return indexRows(catalog);
+}
+
+function indexRows(catalog: SharedCatalog) {
   const index = new Map<string, Row>();
   for (const item of catalog.items) index.set(item.id.toLowerCase(), item);
   for (const purge of catalog.purges) index.set(purge.id.toLowerCase(), purge);
@@ -38,6 +43,41 @@ function checkTransition(base: Map<string, Row>, next: Map<string, Row>) {
       if (isNote(row) && row.createdAt !== prior.createdAt) conflict();
     } else if (isNote(row) || row.purgedAt !== prior.purgedAt) conflict();
   }
+}
+
+// Both items have already passed the exact Item schema. Compare their
+// scalar fields without stringifying the Markdown bodies.
+export function sameCatalogItem(a: Item, b: Item) {
+  return (Object.keys(a) as (keyof Item)[]).every((key) => a[key] === b[key]);
+}
+
+// Saved rows and record snapshots are ordered by their exact indexed keys.
+// The replacement marker is checked separately before comparing contents.
+export function sameCatalogContents(a: SharedCatalog, b: SharedCatalog) {
+  return (
+    a.items.length === b.items.length &&
+    a.items.every((item, i) => sameCatalogItem(item, b.items[i])) &&
+    equal(a.purges, b.purges) &&
+    equal(a.groups, b.groups)
+  );
+}
+
+// Inputs already passed complete local and replica validation. An exact
+// unchanged local branch cannot compete with a peer-only change to notes,
+// groups, or order. Keep the historical identity checks, and leave new
+// permanent deletions to the full reconciliation and recovery policy.
+export function verifiedPeerAdvance(
+  base: SharedCatalog,
+  local: SharedCatalog,
+  remote: SharedCatalog,
+) {
+  if (
+    remote.purges.length !== base.purges.length ||
+    !sameCatalogContents(base, local)
+  )
+    return false;
+  checkTransition(indexRows(base), indexRows(remote));
+  return true;
 }
 
 function mergeValue<T>(

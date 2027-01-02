@@ -6,7 +6,12 @@ import {
   type CatalogDatabase,
   type Manifest,
 } from '../../src/lib/catalog/database';
+import {
+  prepareSave,
+  type PreparedSave,
+} from '../../src/lib/catalog/records/prepare';
 import { syncCatalog } from '../../src/lib/catalog/cloud-sync';
+import * as journal from '../../src/lib/catalog/cloud-journal';
 import {
   freeze,
   MaintenanceDraftChanged,
@@ -155,10 +160,11 @@ function setup(deletedAt: number | null = null) {
     }),
   };
   let beforeAdopt: (() => void) | undefined;
-  const sync = (sweepAt?: number) =>
+  const sync = (sweepAt?: number, prepared?: PreparedSave) =>
     syncCatalog(db, account, port, {
       signal: new AbortController().signal,
       sweepAt,
+      prepared,
       adopt: async (commit) => {
         expect(beforeAdopt).toBeDefined();
         beforeAdopt?.();
@@ -169,6 +175,9 @@ function setup(deletedAt: number | null = null) {
     note,
     port,
     draftTable,
+    manifest,
+    prepare: () => prepareSave(db, epoch, head!),
+    sourceReads: vi.spyOn(db.sources, 'where'),
     sync,
     drafts,
     recovery,
@@ -190,14 +199,18 @@ function setup(deletedAt: number | null = null) {
       };
       manifests.set('active', next);
     },
-    async peerEdit(markdown: string, atPermit: () => void) {
+    async peerEdit(
+      markdown: string,
+      atPermit: () => void,
+      changes: Partial<typeof note> = {},
+    ) {
       beforeAdopt = atPermit;
       const { proposal, bytes } = await freeze(
         account,
         head!.library,
         head!.revision,
         {
-          items: [{ ...note, markdown, updatedAt: 10 }],
+          items: [{ ...note, markdown, updatedAt: 10, ...changes }],
           purges: [],
         },
       );
@@ -207,6 +220,7 @@ function setup(deletedAt: number | null = null) {
         revision: proposal.base + 1,
         bytes: markdown.length,
       };
+      return { data: decodeShared(bytes, head.library), bytes };
     },
     change(key = draft.key) {
       const current = manifests.get('active') as Manifest;
@@ -378,6 +392,77 @@ it('finishes reading stable private drafts before taking the editor permit', asy
   expect(reads).toHaveBeenCalledTimes(1);
 });
 
+it('reuses a proven peer snapshot and does not freeze a duplicate upload', async () => {
+  const catalog = setup();
+  await catalog.sync();
+  const snapshot = await catalog.peerEdit('Peer note', () => catalog.change());
+  const verifiedIncoming = vi.fn(async () => snapshot);
+  Object.assign(catalog.port, { verifiedIncoming });
+  vi.mocked(catalog.port.get).mockClear();
+  const freezeUpload = vi.spyOn(journal, 'freeze');
+  try {
+    await expect(catalog.sync()).resolves.toEqual({
+      status: 'confirmed',
+      head: catalog.head(),
+    });
+    expect(verifiedIncoming).toHaveBeenCalledExactlyOnceWith(catalog.head());
+    expect(catalog.port.get).not.toHaveBeenCalled();
+    expect(freezeUpload).not.toHaveBeenCalled();
+    expect(catalog.port.publish).toHaveBeenCalledTimes(1);
+    expect(catalog.drafts[0].markdown).toMatch(/^Private draft/);
+  } finally {
+    freezeUpload.mockRestore();
+  }
+});
+
+it('rejects a peer snapshot that changed an existing note identity', async () => {
+  const catalog = setup();
+  await catalog.sync();
+  const snapshot = await catalog.peerEdit(
+    'Peer note',
+    () => expect.unreachable('A changed identity cannot be installed'),
+    { createdAt: catalog.note.createdAt + 1 },
+  );
+  Object.assign(catalog.port, { verifiedIncoming: async () => snapshot });
+  await expect(catalog.sync()).rejects.toThrow(
+    'The saved catalogs contain incompatible changes.',
+  );
+  expect(catalog.port.publish).toHaveBeenCalledTimes(1);
+});
+
+it('merges a same-sized local change through ordinary reconciliation', async () => {
+  const catalog = setup();
+  await catalog.sync();
+  catalog.replaceSaved('Local note');
+  const snapshot = await catalog.peerEdit('Saved note', () => {}, {
+    done: true,
+  });
+  Object.assign(catalog.port, { verifiedIncoming: async () => snapshot });
+  await expect(catalog.sync()).resolves.toMatchObject({ status: 'confirmed' });
+  expect(catalog.port.publish).toHaveBeenCalledTimes(2);
+  expect(catalog.published().items[0]).toMatchObject({
+    markdown: 'Local note',
+    done: true,
+  });
+});
+
+it('rechecks the tip after installing an already verified peer snapshot', async () => {
+  const catalog = setup();
+  await catalog.sync();
+  const snapshot = await catalog.peerEdit('Peer note', () => {});
+  const adopted = catalog.head();
+  Object.assign(catalog.port, { verifiedIncoming: async () => snapshot });
+  vi.mocked(catalog.port.head)
+    .mockResolvedValueOnce(adopted)
+    .mockResolvedValueOnce(adopted)
+    .mockImplementationOnce(async () => {
+      await catalog.peerEdit('Newer note', () => {});
+      return catalog.head();
+    });
+  await expect(catalog.sync()).rejects.toThrow('The synced library changed.');
+  expect(catalog.port.publish).toHaveBeenCalledTimes(1);
+});
+
 it('discards stale draft recovery prepared before the permit', async () => {
   const catalog = setup();
   await catalog.sync();
@@ -387,4 +472,106 @@ it('discards stale draft recovery prepared before the permit', async () => {
   expect(catalog.recovery.map(({ record }) => record)).toEqual([
     expect.objectContaining({ markdown: 'Private draft 1' }),
   ]);
+});
+
+it('uses the saved revision once for a fresh record publication and reads it again on retry', async () => {
+  const c = setup();
+  Object.assign(c.port, { provesTipOnPublish: true, recordSnapshots: true });
+  await c.sync();
+  c.replaceSaved('Edited note');
+  c.sourceReads.mockClear();
+  vi.mocked(c.port.publish).mockRejectedValueOnce(Error('lost response'));
+  await expect(c.sync()).rejects.toThrow('lost response');
+  expect(
+    c.sourceReads.mock.calls.filter(([key]) => Object.is(key, ':id')),
+  ).toHaveLength(1);
+  await expect(c.sync()).resolves.toMatchObject({ status: 'confirmed' });
+  expect(
+    c.sourceReads.mock.calls.filter(([key]) => Object.is(key, ':id')),
+  ).toHaveLength(2);
+  expect(c.published().items[0].markdown).toBe('Edited note');
+});
+
+it('rejects a damaged fresh journal before publishing a saved record', async () => {
+  const c = setup();
+  Object.assign(c.port, { provesTipOnPublish: true, recordSnapshots: true });
+  await c.sync();
+  c.replaceSaved('Edited note');
+  const put = c.manifest.bulkPut;
+  c.manifest.bulkPut = async (values) => {
+    await put(values);
+    const block = values[0] as { key: string; bytes: Uint8Array };
+    const damaged = { ...block, bytes: new Uint8Array(block.bytes.length) };
+    await put([damaged]);
+  };
+  await expect(c.sync()).rejects.toThrow('Invalid catalog block');
+  expect(c.port.publish).toHaveBeenCalledTimes(1);
+});
+
+it.each([
+  [null, true],
+  [21 * 86_400_000, true],
+  [21 * 86_400_000 - 1, false],
+  [1, false],
+] as const)(
+  'reports whether a new record can skip the daily sweep for deletion %s',
+  async (deletedAt, clear) => {
+    const c = setup(deletedAt);
+    Object.assign(c.port, { provesTipOnPublish: true, recordSnapshots: true });
+    await c.sync();
+    c.replaceSaved('Updated note');
+    const result = await c.sync(200 * 86_400_000);
+    expect(result.status).toBe('confirmed');
+    expect('trashClear' in result).toBe(clear);
+  },
+);
+
+it('reuses read-only preparation across a private draft but discards it after another save', async () => {
+  const c = setup();
+  Object.assign(c.port, { provesTipOnPublish: true, recordSnapshots: true });
+  await c.sync();
+  c.replaceSaved('Prepared');
+  const ready = await c.prepare();
+  expect(ready).toBeDefined();
+  expect(c.port.publish).toHaveBeenCalledTimes(1);
+  c.change();
+  await expect(c.sync(undefined, ready)).resolves.toMatchObject({
+    status: 'confirmed',
+    head: { id: ready!.frozen.proposal.id },
+  });
+  expect(c.published().items[0].markdown).toBe('Prepared');
+  c.replaceSaved('Stale');
+  const stale = await c.prepare();
+  expect(stale).toBeDefined();
+  c.replaceSaved('Most recent');
+  await expect(c.sync(undefined, stale)).resolves.toMatchObject({
+    status: 'confirmed',
+  });
+  expect(c.head()!.id).not.toEqual(stale!.frozen.proposal.id);
+  expect(c.published().items[0].markdown).toBe('Most recent');
+});
+
+it('never prepares over a pending upload, even if the saved content matches', async () => {
+  const c = setup();
+  Object.assign(c.port, { provesTipOnPublish: true, recordSnapshots: true });
+  await c.sync();
+  c.replaceSaved('Waiting for proof');
+  const earlier = await c.prepare();
+  vi.mocked(c.port.publish).mockRejectedValueOnce(Error('reply lost'));
+  await expect(c.sync()).rejects.toThrow('reply lost');
+  await expect(c.prepare()).resolves.toBeUndefined();
+  await expect(c.sync(undefined, earlier)).resolves.toMatchObject({
+    status: 'confirmed',
+  });
+  expect(c.head()!.id).not.toBe(earlier!.frozen.proposal.id);
+});
+
+it('does not infer daily maintenance eligibility from publication proof alone', async () => {
+  const c = setup();
+  Object.assign(c.port, { provesTipOnPublish: true });
+  await c.sync();
+  c.replaceSaved('Ordinary publication');
+  const result = await c.sync(200 * 86_400_000);
+  expect(result.status).toBe('confirmed');
+  expect(result).not.toHaveProperty('trashClear');
 });

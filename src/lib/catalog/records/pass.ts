@@ -1,3 +1,4 @@
+import { recordWorker } from './warmup';
 import { recordSync } from './profile';
 import { nativeCatalog, webCatalog, permittedIssuer } from '../build-policy';
 import { runCatalogWorker, type PassRequest } from '../cloud-pass';
@@ -32,6 +33,7 @@ export async function runRecords(
   progress: Parameters<typeof runCatalogWorker>[4],
   peer: {
     stale?: Head;
+    takePrepared?: () => Worker | undefined;
     expected: Manifest;
     transferring(reason: 'peer'): void;
   },
@@ -74,9 +76,7 @@ export async function runRecords(
           ),
           scope.signal,
         );
-        worker = new Worker(new URL('./records.worker.ts', import.meta.url), {
-          type: 'module',
-        });
+        worker = (request.batchBase && peer.takePrepared?.()) ?? recordWorker();
         worker.postMessage({ port: port2 }, [port2]);
         return await runCatalogWorker(
           { ...request, checked },

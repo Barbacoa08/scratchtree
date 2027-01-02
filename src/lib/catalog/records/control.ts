@@ -17,6 +17,9 @@ import { awaitCatalogSignal } from '../cloud-http';
 // A fresh reply port pairs every request, including reentrant page lookups.
 export interface Editor {
   head(): Promise<Head | null>;
+  verifiedIncoming(
+    head: Head,
+  ): Promise<{ data: SharedCatalog; bytes: Uint8Array } | undefined>;
   get(head: Head, index: number): Promise<Uint8Array>;
   publish(
     proposal: Proposal,

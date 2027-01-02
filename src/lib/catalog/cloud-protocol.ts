@@ -37,7 +37,15 @@ export interface CatalogPort {
   // The publication result includes the current provider tip. Compare the
   // frozen local snapshot before publishing, then fence it by manifest.
   readonly provesTipOnPublish?: boolean;
+  // Opt in to parallel saved-state reads and evidence for daily record
+  // maintenance independently of how publication proves its current tip.
+  readonly recordSnapshots?: true;
   head(): Promise<Head | null>;
+  // A private record reader can hand off the canonical snapshot it already
+  // validated and reconstructed against the exact receipt for this head.
+  verifiedIncoming?(
+    head: Head,
+  ): Promise<{ data: SharedCatalog; bytes: Uint8Array } | undefined>;
   prepare(proposal: Proposal): Promise<number[]>;
   put(proposal: Proposal, index: number, bytes: Uint8Array): Promise<void>;
   // Run the final local guard after staging, immediately before an insertion.
@@ -182,6 +190,10 @@ export function decodeShared(
   bytes: Uint8Array,
   library: string,
 ): SharedCatalog {
+  return decodeSnapshot(bytes, library).data;
+}
+
+export function decodeSnapshot(bytes: Uint8Array, library: string) {
   check(
     bytes instanceof Uint8Array &&
       bytes.length > 0 &&
@@ -192,9 +204,9 @@ export function decodeShared(
     ignoreBOM: true,
   }).decode(bytes);
   const data: SharedCatalog = JSON.parse(text);
-  validateShared(data, library);
+  const sourceBytes = validateShared(data, library);
   check(canonicalJson(data) === text);
-  return data;
+  return { data, sourceBytes };
 }
 export async function chunkDigest(bytes: Uint8Array): Promise<string> {
   check(bytes.byteLength > 0 && bytes.byteLength <= CHUNK_BYTES);

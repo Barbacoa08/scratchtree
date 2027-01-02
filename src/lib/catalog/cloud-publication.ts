@@ -5,6 +5,11 @@ import type { Slot } from './cloud-dexie';
 import { CatalogSyncError } from './cloud-diagnostic-error';
 import { awaitCatalogSignal } from './cloud-http';
 import {
+  observeRecordChanges,
+  type CachedRecords,
+  type RecordReadCache,
+} from './records/read-cache';
+import {
   catalogPublicationName,
   isPublicationName,
 } from './cloud-publication-names';
@@ -24,6 +29,7 @@ export class SnapshotCursor {
     token: string;
     login: number;
     expires: number;
+    records?: CachedRecords;
   };
   take(account: string, token: string, login: number) {
     const saved = this.saved;
@@ -36,17 +42,24 @@ export class SnapshotCursor {
     ) {
       clearTimeout(this.timer);
       this.saved = undefined;
-      return saved.name;
+      return { name: saved.name, records: saved.records };
     }
     this.clear();
   }
-  keep(name: string, account: string, token: string, login: number) {
+  keep(
+    name: string,
+    account: string,
+    token: string,
+    login: number,
+    records?: CachedRecords,
+  ) {
     this.clear();
     const next = {
       name,
       account,
       token,
       login,
+      records,
       expires: Date.now() + (this.ttl ?? Infinity),
     };
     this.saved = next;
@@ -142,6 +155,7 @@ export function withCatalogDatabase<T>(
     signal: AbortSignal,
     current: () => void,
     warm: boolean,
+    recordCache?: RecordReadCache,
   ) => Promise<T>,
 ) {
   return navigator.locks.request(
@@ -159,6 +173,7 @@ async function openOnce<T>(
     signal: AbortSignal,
     current: () => void,
     warm: boolean,
+    recordCache?: RecordReadCache,
   ) => Promise<T>,
 ) {
   owner.throwIfAborted();
@@ -179,14 +194,21 @@ async function openOnce<T>(
   // Another tab can sweep a closed cursor. A cold open already pulls.
   // Leave the expiry timer in place until the cancellable lookup succeeds.
   let previous: string | undefined;
+  // Only the incoming editor replica can reuse decoded rows. Recovery,
+  // independent publication proof, and commits always inspect their own rows.
+  const recordCache: RecordReadCache | undefined =
+    replica && scope === 'records-writer' ? {} : undefined;
   if (source && snapshots) {
     const databases = await awaitCatalogSignal(owner, () =>
       indexedDB.databases(),
     );
     owner.throwIfAborted();
     check();
-    const name = source.take(account, credential.token, snapshots.login);
-    if (name && databases.some((db) => db.name === name)) previous = name;
+    const saved = source.take(account, credential.token, snapshots.login);
+    if (saved && databases.some((db) => db.name === saved.name)) {
+      previous = saved.name;
+      if (recordCache) recordCache.before = saved.records;
+    }
   }
   let retained = false;
   const db = new Dexie(previous ?? catalogPublicationName(issuer.hostname), {
@@ -196,6 +218,7 @@ async function openOnce<T>(
   const cloud = db.cloud;
   const failure = new AbortController();
   const signal = AbortSignal.any([owner, failure.signal]);
+  if (recordCache) recordCache.changes = observeRecordChanges(db, recordCache);
   let subscription: { unsubscribe(): void } | undefined;
   let closed = false;
   const unavailable = () =>
@@ -269,7 +292,7 @@ async function openOnce<T>(
           !(warmWriter && cloud.syncState.getValue().phase === 'initial'))
       )
         throw unavailable();
-      const result = await use(db, signal, current, !!warmWriter);
+      const result = await use(db, signal, current, !!warmWriter, recordCache);
       current();
       const keep =
         replica ??
@@ -279,7 +302,13 @@ async function openOnce<T>(
             ? snapshots?.proof
             : undefined);
       if (keep && snapshots) {
-        keep.keep(db.name, account, credential.token, snapshots.login);
+        keep.keep(
+          db.name,
+          account,
+          credential.token,
+          snapshots.login,
+          recordCache?.after,
+        );
         retained = true;
       }
       return result;

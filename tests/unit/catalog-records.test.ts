@@ -132,6 +132,25 @@ it('preserves exact source through repeated UTF-8 page boundary edits', () => {
   }
 });
 
+it('keeps the established page boundaries for ASCII and multibyte source', () => {
+  const pageKey = 'n2-' + library + '-text-' + uuid(1) + '-';
+  for (const [first, second] of [
+    ['a'.repeat(1536), 'b'.repeat(768)],
+    ['a'.repeat(1152), 'b'.repeat(1151)],
+    ['a'.repeat(1150), '🌲' + 'b'.repeat(1149)],
+    ['a'.repeat(1535), '🌲' + 'b'.repeat(800)],
+    ['a'.repeat(1533) + '\ud800', 'b'.repeat(768)],
+  ]) {
+    const rows = encodeRows(library, {
+      items: [item(1, first + second)],
+      purges: [],
+    });
+    expect(rows.get(pageKey + '0')).toBe(JSON.stringify([1, first]));
+    expect(rows.get(pageKey + '1')).toBe(JSON.stringify([null, second]));
+    expect(rows.has(pageKey + '2')).toBe(false);
+  }
+});
+
 it('round-trips saved UTF-16 units, even when later edits complete a pair', () => {
   const state = (text: string) => ({ items: [item(1, text)], purges: [] });
   const prefix = 'x'.repeat(1533) + '\ud800';

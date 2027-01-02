@@ -17,7 +17,7 @@ function fixture() {
 
 it('hands off a proof only once and cancels its cleanup when the writer takes ownership', () => {
   const { cursor, removed } = fixture();
-  expect(cursor.take('account', 'token', 1)).toBe('proof');
+  expect(cursor.take('account', 'token', 1)?.name).toBe('proof');
   expect(cursor.take('account', 'token', 1)).toBeUndefined();
   vi.advanceTimersByTime(60_000);
   expect(removed).not.toHaveBeenCalled();

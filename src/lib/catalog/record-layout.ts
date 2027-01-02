@@ -35,6 +35,7 @@ export function changedRows(
 const pageBytes = 1536;
 // Allow for a four-byte character crossing the midpoint.
 const minimum = pageBytes / 2 - 3;
+const pageEncoder = new TextEncoder();
 const splitsPair = (s: string, at: number) =>
   s.charCodeAt(at - 1) >= 0xd800 &&
   s.charCodeAt(at - 1) <= 0xdbff &&
@@ -91,26 +92,26 @@ function pieces(text: string) {
   let remaining = utf8Bytes(text);
   if (remaining <= pageBytes) return [text];
   const result: string[] = [];
-  let start = 0,
-    offset = 0,
-    length = 0;
-  for (const char of text) {
-    const code = char.codePointAt(0)!;
-    const bytes = code < 128 ? 1 : code < 2048 ? 2 : code <= 65535 ? 3 : 4;
+  // ASCII has one byte per code unit, so it needs no encoder buffer.
+  const buffer =
+    remaining === text.length ? undefined : new Uint8Array(pageBytes);
+  let start = 0;
+  while (remaining > pageBytes) {
     // Balance the final pair so an inserted character never creates a tiny
     // interior page. All other pages can use their full capacity.
     const limit =
-      remaining > pageBytes && remaining < pageBytes * 1.5
-        ? Math.ceil(remaining / 2)
-        : pageBytes;
-    if (length + bytes > limit) {
-      remaining -= length;
-      result.push(text.slice(start, offset));
-      start = offset;
-      length = 0;
-    }
-    offset += char.length;
-    length += bytes;
+      remaining < pageBytes * 1.5 ? Math.ceil(remaining / 2) : pageBytes;
+    // Allow one extra input unit so encodeInto can see a pair across the
+    // input slice boundary. It consumes only complete characters that fit.
+    const { read, written } = buffer
+      ? pageEncoder.encodeInto(
+          text.slice(start, start + limit + 1),
+          buffer.subarray(0, limit),
+        )
+      : { read: limit, written: limit };
+    result.push(text.slice(start, start + read));
+    remaining -= written;
+    start += read;
   }
   result.push(text.slice(start));
   return result;
@@ -245,6 +246,7 @@ export function encodeRows(
   data: SharedCatalog,
   prior?: RecordRows,
 ) {
+  validateShared(data, library);
   return encodeSelection(library, data, prior);
 }
 
@@ -257,7 +259,6 @@ function encodeSelection(
   // long value needs the physical page identities from the writer.
   metadata?: RecordRows,
 ) {
-  validateShared(data, library);
   const { items, purges, ...header } = data;
   const rows: RecordRows = new Map();
   const prefix = recordPrefix(library);
@@ -298,7 +299,11 @@ function encodeSelection(
   return rows;
 }
 
-export function decodeRows(library: string, rows: RecordRows): SharedCatalog {
+export function decodeRows(
+  library: string,
+  rows: RecordRows,
+  expectedBytes?: number,
+): SharedCatalog {
   const prefix = recordPrefix(library);
   const used = new Set<string>();
   const raw = readMetadata(rows, prefix + 'header', used);
@@ -374,10 +379,13 @@ export function decodeRows(library: string, rows: RecordRows): SharedCatalog {
         : 0;
   data.items.sort(byId);
   data.purges.sort(byId);
-  validateShared(data, library);
+  const sourceBytes = validateShared(data, library);
+  check(expectedBytes === undefined || sourceBytes === expectedBytes);
   return data;
 }
 
+// Both snapshots come from the same worker pass. The journal decoder
+// validated the baseline and freeze validated the exact saved proposal.
 // Only the exact confirmed baseline can supply the unchanged sources.
 // For each changed or deleted note, verify its physical page chain against
 // that baseline before reusing page numbers or computing any removals.
