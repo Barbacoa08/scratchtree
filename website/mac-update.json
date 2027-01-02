@@ -1,10 +1,10 @@
 {
-  "version": "0.8.2",
-  "notes": "Using 0.7.1 or earlier? Choose Later and arrange a backup and transfer before installing. From 0.8.0 or 0.8.1, update normally. This patch fixes draft-related sync warnings, reduces routine requests, and improves troubleshooting reports.",
+  "version": "0.9.0",
+  "notes": "Back up before updating. If you have previously synced notes, choose Later until the maintainer confirms your cloud transfer. On 0.7.1 or earlier, arrange a transfer first. Scratchtree 0.9.0 syncs individual records to reduce data use when editing notes in large libraries.",
   "platforms": {
     "darwin-aarch64": {
-      "url": "https://github.com/Barbacoa08/scratchtree/releases/download/v0.8.2/Scratchtree-0.8.2-aarch64.app.tar.gz",
-      "signature": "dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIHRhdXJpIHNlY3JldCBrZXkKUlVUaW83ZFZDaDRveEoxUHFxUmRtbXRsNkIvdUJja1lKb08yeE8yem0vU2UweHRsZEh2Nk5aaEpzODlKaGc4TW1ja1JDOXk2dXBJNlR0WmF3dDNSM1k4b3A5aE9FM21kakFFPQp0cnVzdGVkIGNvbW1lbnQ6IHRpbWVzdGFtcDoxNzk4ODE3NjIwCWZpbGU6U2NyYXRjaHRyZWUtMC44LjItYWFyY2g2NC5hcHAudGFyLmd6CXZlcnNpb246MC44LjIKaDNiK3dwcml3bk9PaXBKZmVlSnZVaGIwL2R4alNwb3k1WEhEa1Q1MGFHejVxTmxtcy84YlF5ZzFzZWYraEw0RnZOMTVYQm13VzVMM3FDK2c5V3UwRGc9PQo="
+      "url": "https://github.com/Barbacoa08/scratchtree/releases/download/v0.9.0/Scratchtree-0.9.0-aarch64.app.tar.gz",
+      "signature": "dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIHRhdXJpIHNlY3JldCBrZXkKUlVUaW83ZFZDaDRveEdVZFdXTk5XbU9PT2JUYzFmeldHb2RmUUg1N3hOSHBsN1c3c1pYTnRwYU5XMlhpTkUvZGlBZTFsR3FTUHh4STZuZ2RXUWNBTWFsWVd4NlNSM09xZHdjPQp0cnVzdGVkIGNvbW1lbnQ6IHRpbWVzdGFtcDoxNzk4ODQ2MzIxCWZpbGU6U2NyYXRjaHRyZWUtMC45LjAtYWFyY2g2NC5hcHAudGFyLmd6CXZlcnNpb246MC45LjAKU3pvZXBabWszaUdaL3cxb3g0aTVjYVhhQjhkazNoZTk2TWtYN2syN2UrSGVsLzg2TWN0ZGcwak5GTE9jZXU0a1lxWEk1WjN3TjRMaW1IUFJCWER6QkE9PQo="
     }
   }
 }
