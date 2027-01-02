@@ -70,6 +70,7 @@ export function provider(origin: string) {
   let afterReceipt: (() => Promise<void>) | undefined;
   let afterMarker: (() => Promise<void>) | undefined;
   let corrupt = false;
+  let nextPull: 'stale' | 'receipt' | undefined;
   let damagedCache = false;
   let damagedReceipt = false;
   // Read bodies at the mock provider. Browser response events can omit the
@@ -238,7 +239,29 @@ export function provider(origin: string) {
         return r.abort();
       }
     }
+    let revision = commits.length;
     const result = structuredClone(changes);
+    if (nextPull && !writes.length) {
+      assert(since && since < revision);
+      if (nextPull === 'stale') {
+        result.length = 0;
+        revision = since;
+      } else {
+        // Keep a valid, contiguous history and publication ID, but change
+        // the commitment in the previously confirmed receipt.
+        const slot = structuredClone(
+          commits[since - 1].find((c) => c.table === 'catalogSlots'),
+        );
+        const head = slot?.muts[0].values?.[0].head;
+        assert(
+          slot && head && 'digest' in head && typeof head.digest === 'string',
+        );
+        head.digest =
+          (head.digest[0] === 'a' ? 'b' : 'a') + head.digest.slice(1);
+        result.unshift(slot);
+      }
+      nextPull = undefined;
+    }
     for (const { muts, table } of result)
       for (const mut of muts) {
         if (mut.values) {
@@ -258,7 +281,7 @@ export function provider(origin: string) {
       json: {
         dbId: 'fixture-db',
         schema: body.schema,
-        serverRevision: String(commits.length),
+        serverRevision: String(revision),
         changes: result,
         realms: [user],
         inviteRealms: [],
@@ -287,6 +310,9 @@ export function provider(origin: string) {
     },
     damageReceipt: () => {
       damagedReceipt = true;
+    },
+    damageNextPull: (fault: 'stale' | 'receipt') => {
+      nextPull = fault;
     },
     damageColdCache: () => {
       damagedCache = true;

@@ -11,6 +11,7 @@ import { type Head, type Proposal } from '../cloud-protocol';
 import { CatalogDatabase } from '../database';
 import { activeCatalog, readLedger, equal, segment } from '../cloud-journal';
 import { check } from '../transfer-validation';
+import { uuid } from '../../domain/validation';
 import { readProof, exactRows } from './proof';
 import { records } from './replica';
 import {
@@ -31,7 +32,10 @@ export function recordPort(
   station: CatalogDatabase,
   scope: Attempt,
   journal: ReturnType<typeof channel<Journal>>,
-  base?: Head,
+  {
+    base,
+    prior,
+  }: { base?: Head; prior?: never } | { prior: Head; base?: never },
 ): Editor {
   const { account, snapshots } = scope;
   check(snapshots);
@@ -42,6 +46,7 @@ export function recordPort(
   let speculative = base;
   let published = false;
   async function inspect(pending?: Proposal) {
+    const anchor = pending ? undefined : prior;
     // A normal incoming pull can advance the confirmed writer. A pending
     // proposal always needs a separate, read-only authority.
     const ledger = await readLedger(
@@ -49,11 +54,29 @@ export function recordPort(
       account,
       await activeCatalog(station),
     );
+    if (anchor)
+      check(
+        !ledger?.pending &&
+          !ledger?.replacing &&
+          equal(ledger?.baseline, anchor),
+      );
     const cursor =
       pending || ledger?.pending ? 'records-reader' : 'records-writer';
     return withCatalogDatabase(scope, cursor, async (db) => {
       const remote = await records(db, account, scope.issuer.origin);
-      return remote.read(pending && pending.base + 1);
+      const view = await remote.read(
+        pending ? pending.base + 1 : anchor?.revision,
+      );
+      // A changed marker only signals a possible advance. Prove continuity
+      // from the exact saved receipt in the freshly pulled history.
+      if (anchor)
+        check(
+          view.head &&
+            view.head.library === anchor.library &&
+            view.head.revision > anchor.revision &&
+            equal(view.winner, await compact(anchor)),
+        );
+      return view;
     });
   }
   return {
@@ -211,15 +234,10 @@ export function recordPort(
 export async function checkRecordSnapshot(scope: Attempt, head: Head) {
   const id = recordTipId(head.library);
   const row = await readProof(scope, 'catalogParts/' + id, scope.signal);
-  if (
-    !row ||
-    typeof row !== 'object' ||
-    !('publication' in row) ||
-    row.publication !== head.id
-  )
-    return null;
-  exactRows([row], [{ id, publication: head.id }], scope.account);
-  return head;
+  const { publication } = privateCatalogRow(row, id, scope.account);
+  check(uuid(publication) && publication === publication.toLowerCase());
+  exactRows([row], [{ id, publication }], scope.account);
+  return publication === head.id ? head : null;
 }
 
 // Check the contiguous slot boundary on restart.

@@ -2,10 +2,16 @@ import { recordSync } from './profile';
 import { nativeCatalog, webCatalog, permittedIssuer } from '../build-policy';
 import { runCatalogWorker, type PassRequest } from '../cloud-pass';
 import type { CatalogIdentity } from '../cloud-identity';
-import { CatalogDatabase } from '../database';
+import type { Head } from '../cloud-protocol';
+import { CatalogDatabase, type Manifest } from '../database';
 import { check } from '../transfer-validation';
 import { type Journal, channel, serve } from './control';
-import { equal } from '../cloud-journal';
+import {
+  equal,
+  sameSavedCatalog,
+  availableCatalog,
+  readLedger,
+} from '../cloud-journal';
 import {
   recordPort,
   resumeBaseline,
@@ -23,7 +29,12 @@ export async function runRecords(
   signal: AbortSignal,
   identity: CatalogIdentity,
   adopt: Parameters<typeof runCatalogWorker>[3],
-  progress?: Parameters<typeof runCatalogWorker>[4],
+  progress: Parameters<typeof runCatalogWorker>[4],
+  peer: {
+    stale?: Head;
+    expected: Manifest;
+    transferring(reason: 'peer'): void;
+  },
 ) {
   check(
     recordSync &&
@@ -46,52 +57,92 @@ export async function runRecords(
     check(
       scope.issuer.origin === request.url && scope.account === request.account,
     );
-    let worker: Worker | undefined;
-    const { port1, port2 } = new MessageChannel();
     const station = new CatalogDatabase(request.name);
+    async function run(checked?: Head, stale?: Head) {
+      check(!stale || (!checked && !request.batchBase && !request.consent));
+      const { port1, port2 } = new MessageChannel();
+      let worker: Worker | undefined;
+      try {
+        const journal = channel<Journal>(port1, scope.signal);
+        serve(
+          port1,
+          recordPort(
+            station,
+            scope,
+            journal,
+            stale ? { prior: stale } : { base: request.batchBase ?? checked },
+          ),
+          scope.signal,
+        );
+        worker = new Worker(new URL('./records.worker.ts', import.meta.url), {
+          type: 'module',
+        });
+        worker.postMessage({ port: port2 }, [port2]);
+        return await runCatalogWorker(
+          { ...request, checked },
+          scope.signal,
+          worker,
+          adopt,
+          progress,
+        );
+      } finally {
+        port1.close();
+        worker?.terminate();
+      }
+    }
+    async function discover(prior: Head) {
+      // A local reservation can land while the marker is in flight.
+      // Defer to the normal scheduler without reporting a sync failure.
+      const eligible = await station.transaction(
+        'r',
+        station.manifest,
+        station.holds,
+        async () => {
+          const active = await availableCatalog(station);
+          if (!active || !sameSavedCatalog(peer.expected, active)) return false;
+          const ledger = await readLedger(station, scope.account, active);
+          return (
+            !ledger?.pending &&
+            !ledger?.replacing &&
+            equal(ledger?.baseline, prior)
+          );
+        },
+      );
+      scope.check();
+      if (!eligible) return { status: 'pending' as const, head: prior };
+      return run(undefined, prior);
+    }
     try {
       await station.open();
       scope.check();
+      if (peer.stale) return await discover(peer.stale);
       const checked =
         request.checked ??
         (!request.batchBase && !request.consent && request.sweepAt !== undefined
           ? await resumeBaseline(station, scope, request.expectedEpoch)
           : undefined);
       scope.check();
-      const journal = channel<Journal>(port1, scope.signal);
-      serve(
-        port1,
-        recordPort(station, scope, journal, request.batchBase ?? checked),
-        scope.signal,
-      );
-      worker = new Worker(new URL('./records.worker.ts', import.meta.url), {
-        type: 'module',
-      });
-      worker.postMessage({ port: port2 }, [port2]);
-      const result = await runCatalogWorker(
-        { ...request, checked },
-        scope.signal,
-        worker,
-        adopt,
-        progress,
-      );
+      const result = await run(checked);
       scope.check();
-      // A peer can advance during local verification. A restart checked
-      // the marker earlier. A daily pass deferred its one read.
       if (
         checked &&
         result.status === 'confirmed' &&
-        equal(result.head, checked) &&
-        (request.checked
-          ? !(await checkRecordSnapshot(scope, checked))
-          : await hasSuccessor(scope, checked))
-      )
-        return { status: 'pending' as const, head: checked };
+        equal(result.head, checked)
+      ) {
+        // A daily check defers its first live read until after maintenance.
+        // A peer advance can continue once under this same bounded grant.
+        if (request.checked) {
+          if (!(await checkRecordSnapshot(scope, checked))) {
+            peer.transferring('peer');
+            return await discover(checked);
+          }
+        } else if (await hasSuccessor(scope, checked)) {
+          return { status: 'pending' as const, head: checked };
+        }
+      }
       return result;
     } finally {
       lifetime.abort();
-      port1.close();
-      worker?.terminate();
       station.close();
     }
   });

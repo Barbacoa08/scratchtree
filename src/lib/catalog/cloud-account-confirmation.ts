@@ -64,7 +64,7 @@ interface Options {
   restartSetup: boolean;
   granted(remaining: () => number): void;
   merged(): void;
-  transferring(): void;
+  transferring(reason?: 'peer'): void;
   progress?: SyncCheckProgress;
 }
 
@@ -174,6 +174,7 @@ export async function confirmCatalogAccount({
     const day = Math.floor(grant.serverTime / 86_400_000);
     let checked: Head | undefined;
     let batchBase: Head | undefined;
+    let stale: Head | undefined;
     const ordinary =
       !grant.setup &&
       !consent &&
@@ -226,6 +227,7 @@ export async function confirmCatalogAccount({
           );
       grant.current();
       if (equal(head, verified.head)) checked = verified.head;
+      else if (records && attempt) stale = verified.head;
       if (checked && verified.checkedDay === day) {
         progress?.('confirmation');
         const current = await db.manifest.get('active');
@@ -245,7 +247,7 @@ export async function confirmCatalogAccount({
     )
       batchBase = verified.head;
 
-    if (!checked) transferring();
+    if (!checked) transferring(stale ? 'peer' : undefined);
     grant.current();
     progress?.('reconciliation');
     const deferred = Error('Waiting for a private draft checkpoint.');
@@ -313,6 +315,7 @@ export async function confirmCatalogAccount({
           guardedIdentity,
           adopt,
           progress,
+          { stale, expected, transferring },
         )
       : runCatalogPass(
           request,

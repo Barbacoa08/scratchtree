@@ -170,13 +170,16 @@ export async function stored(db: CatalogDatabase, p: Proposal) {
   });
 }
 
-export async function activeCatalog(db: CatalogDatabase) {
+export async function availableCatalog(db: CatalogDatabase) {
   const m = await db.manifest.get('active');
   verifyManifest(m, { kind: 'local' });
-  check(
-    !(await db.holds.where('epoch').equals(m.epoch).count()),
-    'A note is still being saved.',
-  );
+  if (await db.holds.where('epoch').equals(m.epoch).count()) return;
+  return m;
+}
+
+export async function activeCatalog(db: CatalogDatabase) {
+  const m = await availableCatalog(db);
+  check(m, 'A note is still being saved.');
   return m;
 }
 export async function readLedger(

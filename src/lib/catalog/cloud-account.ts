@@ -149,7 +149,7 @@ export async function attachCatalogAccount(
     | { cancel: AbortController; done: Promise<Review | null>; saved: boolean }
     | undefined;
   let review: JoinReview | undefined;
-  let verified: Confirmation | undefined;
+  let verified: (Confirmation & { stale?: true }) | undefined;
   let expiredSetup: { owner: PassOwner; canRestart: boolean } | undefined;
   let timer: ReturnType<typeof setTimeout> | undefined;
   let cleanup: Promise<void> | undefined;
@@ -412,7 +412,7 @@ export async function attachCatalogAccount(
         authorize,
         url: profile.databaseUrl,
         signal: caller,
-        verified,
+        verified: verified?.stale ? undefined : verified,
         consent,
         restartSetup: restart,
         progress: check?.stage,
@@ -423,7 +423,11 @@ export async function attachCatalogAccount(
           review = undefined;
           auth.clearJoinReview();
         },
-        transferring: () => {
+        transferring: (reason) => {
+          // Keep the confirmed binding for desktop update eligibility, but
+          // retry an interrupted discovery from the durable receipt.
+          if (reason === 'peer' && verified)
+            verified = { ...verified, stale: true };
           expiredSetup = undefined;
           publish({
             state: 'syncing',
