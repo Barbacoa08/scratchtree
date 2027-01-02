@@ -10,6 +10,7 @@ import { chromium, expect, type Page } from '@playwright/test';
 import { button, signIn } from '../integrated/mock-account.ts';
 import { issuer } from '../integrated/build.ts';
 import { observe } from './observe.ts';
+import { exercisePeer } from './peer.ts';
 import { pressure } from './pressure.ts';
 import { provider } from './provider.ts';
 
@@ -121,7 +122,9 @@ try {
         await confirmed(page);
       }
       const a = await client();
-      if (process.argv[3] === 'pressure') {
+      if (process.argv[3] === 'peer') {
+        await exercisePeer(a, transport, client, save, confirmed);
+      } else if (process.argv[3] === 'pressure') {
         const count = Number(process.argv[4] ?? 6);
         assert(Number.isSafeInteger(count) && count > 0 && count <= 39);
         await pressure(a, count, () => transport.commits.length);
@@ -201,11 +204,13 @@ try {
         const checked = await unchanged(a);
         await editor(a).fill('Private draft');
         await sleep(800);
+        const dailyStart = transport.requests.length;
         await b.evaluate(() => window.dispatchEvent(new Event('focus')));
         await expect(
           b.getByText('Synthetic saved note', { exact: true }).first(),
         ).toBeVisible();
         await confirmed(b);
+        const dailyCatchup = summary(dailyStart);
         const warmSave = await measure(
           async () => {
             await change(b, 'Independent note');
@@ -214,11 +219,15 @@ try {
           4,
           20000,
         );
+        const warmStart = transport.requests.length;
         await a.evaluate(() => window.dispatchEvent(new Event('focus')));
         await expect(
           a.getByText('Independent note', { exact: true }).first(),
         ).toBeVisible();
         await expect(editor(a)).toHaveText('Private draft');
+        await confirmed(a);
+        const warmCatchup = summary(warmStart);
+        assert.deepEqual([dailyCatchup.requests, warmCatchup.requests], [5, 5]);
         const restart = transport.requests.length;
         await a.reload();
         await confirmed(a);
@@ -431,6 +440,8 @@ try {
             edit,
             done,
             refused: transport.refused,
+            dailyCatchup,
+            warmCatchup,
             warmSave,
             firstSave,
             checked,
